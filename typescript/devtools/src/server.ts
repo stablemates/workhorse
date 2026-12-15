@@ -7,35 +7,16 @@ import { createAccess, type Pairing } from "./access.js";
 import { createEvidence, evidenceRequest, linkRequest } from "./evidence.js";
 import { inspectionReader } from "./inspector.js";
 import { parseProfile, type InspectionProfile } from "./profile.js";
+import { adapterKeySchema, bodyLimit, host, localOrigin } from "./settings.js";
 import { createStreams, eventSink, streamRequest } from "./streams.js";
 
-const host = "127.0.0.1";
-const localOrigin = z
-  .string()
-  .max(512)
-  .refine((value) => {
-    if (!URL.canParse(value)) return false;
-    const url = new URL(value);
-    return (
-      url.origin === value &&
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      url.port !== "0" &&
-      (url.hostname === host ||
-        url.hostname === "[::1]" ||
-        url.hostname === "localhost" ||
-        /^(?:[a-z0-9-]+\.)+localhost$/.test(url.hostname))
-    );
-  });
 const settings = z.strictObject({
   extensionOrigin: z.string().regex(/^chrome-extension:\/\/[a-p]{32}$/),
   origins: z.array(localOrigin).min(1).max(32),
   port: z.int().min(0).max(65535),
   certificate: z.string().min(1),
   privateKey: z.string().min(1),
-  adapterKey: z
-    .string()
-    .regex(/^[\w-]{43}$/)
-    .optional(),
+  adapterKey: adapterKeySchema.optional(),
 });
 export interface DevToolsOptions extends z.infer<typeof settings> {
   profile: InspectionProfile;
@@ -44,7 +25,7 @@ export interface DevToolsOptions extends z.infer<typeof settings> {
 
 async function body(request: IncomingMessage) {
   const size = Number(request.headers["content-length"]);
-  if (request.headers["content-type"] !== "application/json" || !(size > 0 && size <= 4096))
+  if (request.headers["content-type"] !== "application/json" || !(size > 0 && size <= bodyLimit))
     throw new Error();
   const chunks: Buffer[] = [];
   for await (const chunk of request) chunks.push(chunk);

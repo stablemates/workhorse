@@ -1,10 +1,6 @@
 import { z } from "zod";
+import { profileName as name } from "./settings.js";
 
-const name = z
-  .string()
-  .min(1)
-  .max(256)
-  .regex(/^[^\0]+$/);
 const scope = z.strictObject({
   application: name,
   workspace: name,

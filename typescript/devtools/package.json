@@ -11,6 +11,11 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./adapter": {
+      "workhorse-source": "./src/adapter.ts",
+      "types": "./dist/adapter.d.ts",
+      "import": "./dist/adapter.js"
+    },
     "./browser": {
       "workhorse-source": "./src/browser.ts",
       "types": "./dist/browser.d.ts",

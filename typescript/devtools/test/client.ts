@@ -7,7 +7,7 @@ import { request } from "node:https";
 export const extensionOrigin = `chrome-extension://${"a".repeat(32)}`;
 export const tabOrigin = "https://shop.localhost:8443";
 
-export function localTLS() {
+export function localTLS(issuer?: string) {
   const pem = execFileSync(
     "openssl",
     [
@@ -21,7 +21,8 @@ export function localTLS() {
       "-days",
       "1",
       "-subj",
-      "/CN=DevTools",
+      issuer ? "/CN=DevTools Server" : "/CN=DevTools",
+      ...(issuer ? ["-CA", issuer, "-addext", "basicConstraints=critical,CA:FALSE"] : []),
       "-addext",
       "subjectAltName=IP:127.0.0.1",
       "-keyout",

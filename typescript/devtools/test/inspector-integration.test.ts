@@ -8,6 +8,7 @@ import {
   WORKHORSE_SCHEMA_VERSION,
 } from "../../core/src/queue/sql-catalogue.generated.js";
 import { createDatabaseTestHarness } from "../../core/test/support/db.js";
+import { createRequestAdapter } from "../src/adapter.js";
 import {
   createTaskInspector,
   startDevTools,
@@ -182,6 +183,90 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
       await owners([scope, other]);
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("links reverse commits and drops rolled back requests including replays", async () => {
+    const tls = localTLS();
+    const adapterKey = randomBytes(32).toString("base64url");
+    const server = await startDevTools({
+      ...tls,
+      profile,
+      extensionOrigin,
+      adapterKey,
+      origins: [tabOrigin],
+      port: 0,
+      confirm: async () => true,
+    });
+    try {
+      const adapter = createRequestAdapter({
+        endpoint: server.endpoint,
+        certificate: tls.certificate,
+        adapterKey,
+        instance: server.instance,
+        requestOrigin: tabOrigin,
+        application: scope.application,
+        workspace: scope.workspace,
+      });
+      const post = httpsClient(server.endpoint, tls.certificate);
+      const key = await installation(server.instance);
+      const challenge = JSON.parse((await post("challenge", key.challenge)).text);
+      const session = JSON.parse((await post("session", await key.sign(challenge.nonce))).text);
+      const headers = { authorization: `Bearer ${session.token}` };
+      const requestIds: string[] = [];
+      async function begin() {
+        const response = await post("requests", { tabOrigin, requestOrigin: tabOrigin }, headers);
+        const { requestId } = JSON.parse(response.text);
+        requestIds.push(requestId);
+        return adapter.forRequest({ headersDistinct: { "x-workhorse-request-id": [requestId] } });
+      }
+      async function read() {
+        const response = await post("links", { tabOrigin, requestIds }, headers);
+        return JSON.parse(response.text).requests;
+      }
+      const first = await begin();
+      const second = await begin();
+      const options = { queue: "orders", idempotency: { key: randomUUID() } };
+      const transaction = await pool.connect();
+      try {
+        await transaction.query("BEGIN");
+        const order = await queue.enqueueWithResult("order", {}, options, transaction);
+        const receipt = await queue.enqueueWithResult("receipt", {}, { queue: "receipts" });
+        const hidden = await queue.enqueueWithResult("charge", {}, { queue: "charges" });
+        expect(await second.committed([receipt, hidden])).toBe(true);
+        const pending = { state: "pending", matches: [] };
+        const received = { state: "reported", matches: [receipt] };
+        expect(await read()).toMatchObject([pending, received]);
+        await transaction.query("COMMIT");
+        expect(await first.committed([order])).toBe(true);
+
+        const cancelled = await begin();
+        await transaction.query("BEGIN");
+        const replay = await queue.enqueueWithResult("order", {}, options, transaction);
+        const discarded = await queue.enqueueWithResult(
+          "discard",
+          {},
+          { queue: "orders" },
+          transaction,
+        );
+        await transaction.query("ROLLBACK");
+        cancelled.discard();
+        expect(replay.outcome).toBe("replayed");
+        expect(await cancelled.committed([replay, discarded])).toBe(false);
+        const retry = await begin();
+        const committed = await queue.enqueueWithResult("order", {}, options);
+        expect(await retry.committed([committed])).toBe(true);
+        expect(await read()).toMatchObject([
+          { state: "reported", matches: [order] },
+          received,
+          pending,
+          { state: "reported", matches: [{ taskId: order.taskId, outcome: "replayed" }] },
+        ]);
+      } finally {
+        transaction.release(true);
+      }
     } finally {
       await server.close();
     }
