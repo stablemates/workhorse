@@ -9,17 +9,33 @@ const capacity = z.strictObject({
   limited: z.boolean(),
   consumed: z.array(z.uuidv4()).max(4),
 });
+const actionSchema = z.strictObject({
+  type: z.enum(["click", "submit", "keydown"]),
+  action: z.int().positive(),
+  request: z.int().min(1).max(8),
+});
+type Action = z.infer<typeof actionSchema>;
+const withActions = capacity
+  .extend({
+    capture: z.uuidv4(),
+    actions: z.array(actionSchema.nullable()).max(4),
+  })
+  .refine((batch) => batch.consumed.length === batch.actions.length);
+const reply = z.union([withActions, capacity]);
 
 export interface Links {
   status: "starting" | "active" | "missing" | "stopped";
   limited: boolean;
   pending: number;
   outcomes: Map<string, Set<string>>;
+  actions?: Map<string, { action?: Action; outcome: string }[]>;
   thisTab: boolean;
 }
 
-function exchange(origin: string, documentId?: string, ids?: string[] | null) {
-  const args = documentId ? JSON.stringify([documentId, ids]) : "[]";
+function exchange(origin: string, documentId?: string, ids?: string[] | null, capture?: string) {
+  const args = documentId
+    ? JSON.stringify(capture ? [documentId, ids, capture] : [documentId, ids])
+    : "[]";
   const expression = `window.location.origin === ${JSON.stringify(origin)} && (window.workhorseRequestLinksV1?.(...${args}) ?? null)`;
   return new Promise<unknown>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error()), 2000);
@@ -34,6 +50,7 @@ function exchange(origin: string, documentId?: string, ids?: string[] | null) {
 export async function linkRequests(
   client: Client,
   signal: AbortSignal,
+  includeActions: boolean,
   publish: (state: Omit<Links, "thisTab">) => void,
 ) {
   const origin = client.tabOrigin;
@@ -44,10 +61,11 @@ export async function linkRequests(
     return;
   }
   const documentId = installed.data;
+  const capture = includeActions ? crypto.randomUUID() : undefined;
   const evidence = client.evidence();
   const issued = new Map<string, number>();
-  const pending = new Set<string>();
-  const reported = new Map<string, Matches>();
+  const pending = new Map<string, Action | undefined>();
+  const reported = new Map<string, { matches: Matches; action?: Action }>();
   const seen = new Set<string>();
   let limited = false;
   let nextIssue = 0;
@@ -55,23 +73,29 @@ export async function linkRequests(
 
   function update(status: "active" | "stopped" = "active") {
     const outcomes = new Map<string, Set<string>>();
-    for (const matches of reported.values()) {
+    const actions: Links["actions"] = capture ? new Map() : undefined;
+    for (const { matches, action } of reported.values()) {
       for (const { taskId, outcome } of matches) {
         const labels = outcomes.get(taskId) ?? new Set<string>();
         labels.add(outcome);
         outcomes.set(taskId, labels);
+        if (actions) {
+          const entries = actions.get(taskId) ?? [];
+          entries.push({ action, outcome });
+          actions.set(taskId, entries);
+        }
       }
     }
-    publish({ status, limited, pending: pending.size, outcomes });
+    publish({ status, limited, pending: pending.size, outcomes, actions });
   }
 
-  function consume(id: string) {
+  function consume(id: string, action?: Action) {
     if (!issued.has(id) || seen.has(id) || performance.now() >= issued.get(id)!) {
       pending.delete(id);
       reported.delete(id);
       limited = true;
     } else {
-      pending.add(id);
+      pending.set(id, action);
       seen.add(id);
     }
   }
@@ -87,17 +111,19 @@ export async function linkRequests(
     const offer = async (ids: string[]) => {
       signal.throwIfAborted();
       if (client.remaining() <= 0) throw new Error();
-      const response = await exchange(origin, documentId, ids).catch(() => null);
+      const response = await exchange(origin, documentId, ids, capture).catch(() => null);
       signal.throwIfAborted();
-      const parsed = capacity.safeParse(response);
-      if (!parsed.success) {
+      const parsed = reply.safeParse(response);
+      if (!parsed.success || ("capture" in parsed.data && parsed.data.capture !== capture)) {
         limited = true;
         pending.clear();
         update("stopped");
         return 0;
       }
       const result = parsed.data;
-      for (const id of result.consumed) consume(id);
+      const associations = "actions" in result ? result.actions : undefined;
+      if (capture && !associations) limited = true;
+      result.consumed.forEach((id, index) => consume(id, associations?.[index] ?? undefined));
       limited ||= result.limited;
       return result.capacity;
     };
@@ -131,16 +157,18 @@ export async function linkRequests(
       await offer(fresh);
     else if (needed) limited = true;
     signal.throwIfAborted();
-    const ids = [...pending].slice(0, 8);
+    const ids = [...pending.keys()].slice(0, 8);
     if (ids.length) {
       const results = await evidence.links(ids, signal);
       signal.throwIfAborted();
       for (const { requestId, state, matches } of results) {
+        const action = pending.get(requestId);
         if (!pending.delete(requestId)) continue;
-        if (state === "pending") pending.add(requestId);
+        if (state === "pending") pending.set(requestId, action);
         else {
           if (state !== "reported") limited = true;
-          if (matches.length) reported.set(requestId, matches);
+          if (matches.length)
+            reported.set(requestId, { matches, action: state === "reported" ? action : undefined });
           if (reported.size > 64) {
             reported.delete(reported.keys().next().value!);
             limited = true;

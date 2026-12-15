@@ -214,16 +214,18 @@ async function recording(requestLinks = false) {
 
 const tick = () => vi.advanceTimersByTimeAsync(1000);
 
-async function linking() {
+async function linking(legacy = false) {
   vi.useFakeTimers();
   const test = await recording(true);
   const documentId = crypto.randomUUID();
   const pool: string[] = [];
   const consumed: string[] = [];
+  const actions: unknown[] = [];
+  const captures = new Set<string>();
   const evaluate = vi.fn<(expression: string, reply: (value: unknown) => void) => void>(
     (expression, reply) => {
       expect(expression).toContain(`window.location.origin === "${tabOrigin}"`);
-      const [target, ids] = JSON.parse(expression.split("?.(...")[1]!.split(") ??")[0]!);
+      const [target, ids, capture] = JSON.parse(expression.split("?.(...")[1]!.split(") ??")[0]!);
       if (!target) return reply(documentId);
       expect(target).toBe(documentId);
       if (ids === null) {
@@ -231,17 +233,119 @@ async function linking() {
         return reply(null);
       }
       pool.push(...ids);
-      reply({ capacity: 4 - pool.length, consumed: consumed.splice(0), limited: false });
+      const batch = { capacity: 4 - pool.length, consumed: consumed.splice(0), limited: false };
+      if (capture) captures.add(capture);
+      reply(capture && !legacy ? { ...batch, capture, actions: actions.splice(0) } : batch);
     },
   );
   Object.assign(chrome, { devtools: { inspectedWindow: { eval: evaluate } } });
   await test.liveStream();
   expect(evaluate).not.toHaveBeenCalled();
   expect(test.issue).not.toHaveBeenCalled();
-  return { ...test, pool, consumed, evaluate };
+  return { ...test, pool, consumed, evaluate, actions, captures };
 }
 
 describe("request links", () => {
+  it("shows actions only for verified matches, even when reports arrive out of order", async () => {
+    const { panel, links, pool, consumed, actions, captures, updates } = await linking();
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    expect(captures.size).toBe(1);
+    const click = { type: "click", action: 1, request: 1 };
+    const submit = { type: "submit", action: 2, request: 1 };
+    consumed.push(...pool.splice(0));
+    actions.push(click, submit, { ...click, request: 2 }, null);
+    links.mockImplementationOnce(async (ids) =>
+      Response.json({
+        requests: ids.map((requestId, index) => ({
+          requestId,
+          state: index === 0 ? "pending" : "reported",
+          matches: index === 0 ? [] : [{ taskId: row.id, outcome: "accepted" }],
+        })),
+      }),
+    );
+    await tick();
+    const verified = [
+      { action: submit, outcome: "accepted" },
+      { action: { ...click, request: 2 }, outcome: "accepted" },
+      { action: undefined, outcome: "accepted" },
+    ];
+    expect(updates.at(-1)).toMatchObject({
+      recording: { links: { pending: 1, actions: new Map([[row.id, verified]]) } },
+    });
+    await tick();
+    panel.pause();
+    expect(updates.at(-1)).toMatchObject({
+      recording: {
+        links: {
+          actions: new Map([[row.id, [...verified, { action: click, outcome: "replayed" }]]]),
+        },
+      },
+    });
+    expect(JSON.stringify(links.mock.calls)).not.toMatch(/action|submit|click/);
+    panel.thisTab(true);
+    const save = vi.fn<(json: string) => void>();
+    await panel.exportRows("", save);
+    expect(save.mock.calls[0]![0]).not.toMatch(/"action|"submit"|"click"|replayed|accepted/);
+    panel.disconnect();
+  });
+
+  it("keeps request-only helpers compatible and replaces consent on restart", async () => {
+    const { panel, pool, captures, consumed, updates } = await linking(true);
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    consumed.push(pool.shift()!);
+    await tick();
+    expect(updates.at(-1)).toMatchObject({
+      recording: {
+        links: {
+          limited: true,
+          actions: new Map([[row.id, [{ action: undefined, outcome: "replayed" }]]]),
+        },
+      },
+    });
+    panel.unlink();
+    panel.link(true);
+    await tick();
+    expect(captures.size).toBe(2);
+    expect(updates.at(-1)).toMatchObject({ recording: { links: { actions: new Map() } } });
+    panel.disconnect();
+  });
+
+  it.each([
+    [],
+    [{ type: "click", action: 1, request: 1, key: "private" }],
+    [{ type: "input", action: 1, request: 1 }],
+    [{ type: "submit", action: 1, request: 9 }],
+  ])("stops malformed action handoffs without stopping the recording (%#)", async (...invalid) => {
+    const { panel, pool, consumed, actions, updates, links } = await linking();
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    consumed.push(pool.shift()!);
+    actions.push(...invalid);
+    await tick();
+    expect(links).not.toHaveBeenCalled();
+    expect(updates.at(-1)).toMatchObject({
+      recording: { status: "live", links: { status: "stopped", actions: new Map() } },
+    });
+    panel.disconnect();
+  });
+
+  it("discards associations for repeated and unissued tickets", async () => {
+    const { panel, pool, consumed, actions, updates, links } = await linking();
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    const id = pool.shift()!;
+    consumed.push(id, id, crypto.randomUUID());
+    actions.push(...[1, 2, 3].map((request) => ({ type: "click", action: 1, request })));
+    await tick();
+    expect(links).not.toHaveBeenCalled();
+    expect(updates.at(-1)).toMatchObject({
+      recording: { links: { limited: true, actions: new Map() } },
+    });
+    panel.disconnect();
+  });
+
   it.each(["removed", "error"])(
     "keeps recording when the page helper reports %s",
     async (reason) => {
@@ -266,8 +370,19 @@ describe("request links", () => {
   );
 
   it("links only consumed IDs, retries pending reports and exports only matching rows", async () => {
-    const { panel, pool, consumed, evaluate, links, grants, epoch, send, updates, calls } =
-      await linking();
+    const {
+      panel,
+      pool,
+      consumed,
+      evaluate,
+      links,
+      grants,
+      epoch,
+      send,
+      updates,
+      calls,
+      captures,
+    } = await linking();
     panel.link();
     await vi.waitFor(() => expect(pool).toHaveLength(4));
     expect(links).not.toHaveBeenCalled();
@@ -291,6 +406,7 @@ describe("request links", () => {
     });
     expect(JSON.stringify(evaluate.mock.calls)).not.toContain(grants[0]);
     expect(JSON.stringify(evaluate.mock.calls)).not.toContain(row.id);
+    expect(captures.size).toBe(0);
     panel.thisTab(true);
     panel.pause();
     await tick();

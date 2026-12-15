@@ -56,7 +56,7 @@ export function createController(origin: () => Promise<string>, getKey = install
     });
   }
 
-  function link() {
+  function link(includeActions = false) {
     if (
       !client?.scope.requestLinks ||
       view.phase !== "connected" ||
@@ -83,7 +83,7 @@ export function createController(origin: () => Promise<string>, getKey = install
     cleanup = cleanup
       .then(async () => {
         if (signal.aborted) return;
-        await linkRequests(connection, signal, (state) => {
+        await linkRequests(connection, signal, includeActions, (state) => {
           if (signal.aborted || view.phase !== "connected" || !view.recording?.links) return;
           if (state.status !== "active") stopLinks();
           update({
