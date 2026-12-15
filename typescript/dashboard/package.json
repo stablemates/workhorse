@@ -1,6 +1,6 @@
 {
   "name": "@stablemates/workhorse-dashboard",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Compatibility facade for the Workhorse dashboard application",
   "homepage": "https://workhorse.run",
   "bugs": {

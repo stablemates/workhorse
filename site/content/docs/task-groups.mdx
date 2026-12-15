@@ -9,7 +9,7 @@ example, it imports 20,000 rows as 20,000 tasks and then sends one report. A
 small number of tasks.
 
 A task group is a set of full-tier tasks that Workhorse tracks as one unit. A member task is a task
-in a task group. A callback is a task that Workhorse enqueues one time, when every member task is
+in a task group. A callback is a task that Workhorse can enqueue after every member task is
 finished. The group does not decide the order of its member tasks, and the member tasks do not wait
 for each other.
 
@@ -236,17 +236,17 @@ A group has three callbacks, and each one is optional:
 - `onFailure` runs when the group finishes with the result `failed`.
 
 A callback is an ordinary enqueue request. It can be on any queue, the fast tier included. Workhorse
-tries to enqueue it one time, in the transaction that finishes the group. If that enqueue fails,
-the group still finishes, and the group snapshot shows the failure on the callback. A callback task is not
-a member task. If a group has no member tasks at the seal, it finishes at once with the result
-`succeeded`.
+first tries to enqueue it when the group finishes. If the snapshot shows an enqueue failure,
+Workhorse can retry the missing callback without repeating a successful enqueue. A retry can run
+after another callback. Make the handler safe to repeat. A callback task is not a member task.
+If a group has no member tasks at the seal, it finishes at once with the result `succeeded`.
 
 <details>
 <summary>Reference: create a group and its callbacks</summary>
 
 **States.** `open` accepts tasks. `sealed` accepts tasks only from a running member task, until a
 cancel. A canceled group is `sealed` until it finishes, and it accepts no task.
-`finished` means every member task is finished and the callbacks are enqueued.
+`finished` means every member task is finished. A callback can still wait for an enqueue retry.
 
 **Calls**
 
@@ -269,9 +269,12 @@ then `on_success` or `on_failure`, each in a subtransaction:
 - If the enqueue fails with a SQLSTATE that starts with `40` or `57`, the error rolls back the whole
   transaction, the last member outcome included.
 - If the enqueue fails with any other SQLSTATE, Workhorse writes a `callback_failed` event, and the
-  last member outcome still commits. Workhorse does not try the callback again. The group snapshot
-  shows the failure on the callback, with the SQLSTATE, the error message, and the time. Retention
-  deletes this record with the group after the outcome cutoff.
+  last member outcome still commits. From schema 139, worker ticks retry new failures up to 10 times.
+  The snapshot shows the latest failure until the enqueue succeeds. Retention keeps the group while
+  `callback_retry_at` is set. If it is null, correct the cause and check that the work is still necessary.
+  To restart retries for missing callbacks, call `SELECT workhorse.retry_task_group_callbacks_v1($1::uuid)`.
+  This internal helper is specific to the schema. Check its signature after an upgrade.
+  This also applies to failures from before the migration. The migration does not replay them.
 
 **Limits**
 
@@ -747,7 +750,7 @@ a group that is not finished. The cancel has the same result as `Admin.cancelTas
 reason.
 
 If a finished group could not enqueue a callback, the detail shows that the enqueue failed, when it
-failed, and the error code and error message. Workhorse does not try that callback again. A callback that
+failed, and the error code and error message. A successful retry clears the failure. A callback that
 the result does not select shows no failure.
 
 <details>

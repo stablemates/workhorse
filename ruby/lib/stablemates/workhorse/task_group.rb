@@ -9,12 +9,12 @@ module Stablemates
 
     # Why a finished group did not enqueue a callback. The enqueue at the finish failed, for example
     # because an operator moved the callback queue to the fast tier and the request has a
-    # concurrency key. Workhorse does not try the callback again. Retention deletes this record with
-    # the group. +code+ is the SQLSTATE of the enqueue error.
+    # concurrency key. A successful enqueue retry clears the failure.
+    # +code+ is the SQLSTATE of the enqueue error.
     TaskGroupCallbackFailure = Data.define(:code, :message, :failed_at)
 
     # A requested callback of a task group. +kind+ is :on_finish, :on_success, or :on_failure.
-    # +task_id+ is nil until the group finishes, and stays nil for the callback that the result
+    # +task_id+ is nil until the enqueue succeeds, and stays nil for the callback that the result
     # does not select. +failure+ is a TaskGroupCallbackFailure only when the finished group failed
     # to enqueue this callback, and nil otherwise.
     TaskGroupCallback = Data.define(:kind, :task_id, :failure) do
@@ -132,7 +132,7 @@ module Stablemates
       ROLES = %i[member callback].freeze
       ACTIONS = %i[recounted finished].freeze
       EVENT_TYPES = %i[created sealed canceled finished callback_enqueued callback_failed counter_repaired].freeze
-      # The callback kinds in the order a group enqueues them, by their wire names.
+      # The callback kinds in the order a group first tries them, by their wire names.
       CALLBACK_KINDS = {"on_finish" => :on_finish, "on_success" => :on_success, "on_failure" => :on_failure}.freeze
       # The keys create_task_group_v2 takes for the callback requests.
       CALLBACK_KEYS = {on_finish: "onFinish", on_success: "onSuccess", on_failure: "onFailure"}.freeze

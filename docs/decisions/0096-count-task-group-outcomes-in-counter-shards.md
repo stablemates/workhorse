@@ -22,7 +22,8 @@ The maintainer decided to add counter shards before the task group release. The 
 the guarantees of ADR 0095:
 
 - Workhorse counts each member outcome one time.
-- Only the change from `sealed` to `finished` enqueues the callbacks, so each callback runs one time.
+- The change from `sealed` to `finished` makes the first enqueue attempt. Each selected callback
+  kind produces at most one task, even after a [retry under ADR 0095](0095-add-task-groups-with-completion-callbacks.md#amendment-retry-failed-callback-enqueues-2026-12-15).
 - A seal and the last member outcome can occur at the same time, and the group still finishes.
 
 The task group feature is not in a published release. Migration 0066 is on `main`, so the change is

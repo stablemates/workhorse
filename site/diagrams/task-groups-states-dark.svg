@@ -56,7 +56,7 @@
 <text x="564" y="298" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">for each pending member</text>
 <rect x="704" y="264" width="232" height="44" rx="6" fill="#04080e"/>
 <rect x="704" y="264" width="232" height="44" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="820" y="284" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">callbacks enqueued</text>
-<text x="820" y="298" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">one time</text>
+<text x="820" y="284" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">callback enqueue</text>
+<text x="820" y="298" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">can retry</text>
 <text x="24" y="352" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">If the app does not seal the group, the callbacks never run.</text>
 </svg>

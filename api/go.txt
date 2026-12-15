@@ -8,12 +8,6 @@
 # the baseline and empties the list. An addition is compatible and is never listed, so adding
 # never asks for a regeneration.
 
-baseline github.com/stablemates/workhorse/go@v1.3.0 (tag go/v1.3.0)
+baseline github.com/stablemates/workhorse/go@v1.4.1 (tag go/v1.4.1)
 
-- ./dashboard.DashboardSettingsPage.Workers: changed from []struct{ID string "json:\"id\""; Queue string "json:\"queue\""; Queues []string "json:\"queues\""; Concurrency float64 "json:\"concurrency\""; LeaseMs *float64 "json:\"leaseMs\""; HeartbeatMs *float64 "json:\"heartbeatMs\""; PollMs *float64 "json:\"pollMs\""; MaintenanceIntervalMs *float64 "json:\"maintenanceIntervalMs\""; MaintenanceRoutinePollMs *float64 "json:\"maintenanceRoutinePollMs\""; RegistryIntervalMs *float64 "json:\"registryIntervalMs\""; LastSeenAt string "json:\"lastSeenAt\""} to []struct{ID string "json:\"id\""; WorkerName *string "json:\"workerName,omitempty\""; Queue string "json:\"queue\""; Queues []string "json:\"queues\""; Concurrency float64 "json:\"concurrency\""; LeaseMs *float64 "json:\"leaseMs\""; HeartbeatMs *float64 "json:\"heartbeatMs\""; PollMs *float64 "json:\"pollMs\""; MaintenanceIntervalMs *float64 "json:\"maintenanceIntervalMs\""; MaintenanceRoutinePollMs *float64 "json:\"maintenanceRoutinePollMs\""; RegistryIntervalMs *float64 "json:\"registryIntervalMs\""; LastSeenAt string "json:\"lastSeenAt\""}
-- ./dashboard.SettingsOutput.Workers: changed from []struct{ID string "json:\"id\""; Queue string "json:\"queue\""; Queues []string "json:\"queues\""; Concurrency float64 "json:\"concurrency\""; LeaseMs *float64 "json:\"leaseMs\""; HeartbeatMs *float64 "json:\"heartbeatMs\""; PollMs *float64 "json:\"pollMs\""; MaintenanceIntervalMs *float64 "json:\"maintenanceIntervalMs\""; MaintenanceRoutinePollMs *float64 "json:\"maintenanceRoutinePollMs\""; RegistryIntervalMs *float64 "json:\"registryIntervalMs\""; LastSeenAt string "json:\"lastSeenAt\""} to []struct{ID string "json:\"id\""; WorkerName *string "json:\"workerName,omitempty\""; Queue string "json:\"queue\""; Queues []string "json:\"queues\""; Concurrency float64 "json:\"concurrency\""; LeaseMs *float64 "json:\"leaseMs\""; HeartbeatMs *float64 "json:\"heartbeatMs\""; PollMs *float64 "json:\"pollMs\""; MaintenanceIntervalMs *float64 "json:\"maintenanceIntervalMs\""; MaintenanceRoutinePollMs *float64 "json:\"maintenanceRoutinePollMs\""; RegistryIntervalMs *float64 "json:\"registryIntervalMs\""; LastSeenAt string "json:\"lastSeenAt\""}
-- Version: value changed from "1.3.0" to "1.4.1"
-- WorkerOptions.WorkerID: removed
-- package github.com/stablemates/workhorse/go/examples/bun: removed
-- package github.com/stablemates/workhorse/go/examples/gorm: removed
-- package github.com/stablemates/workhorse/go/examples/sqlx: removed
+- Version: value changed from "1.4.1" to "1.4.2"

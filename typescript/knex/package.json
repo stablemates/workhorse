@@ -1,6 +1,6 @@
 {
   "name": "@stablemates/workhorse-knex",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "PostgreSQL Knex provider for Workhorse",
   "homepage": "https://workhorse.run",
   "bugs": {

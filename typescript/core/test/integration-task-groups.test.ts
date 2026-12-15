@@ -52,6 +52,42 @@ async function eventTypes(groupId: string): Promise<string[]> {
   return (await admin.listTaskGroupEvents(groupId)).map((event) => event.type);
 }
 
+async function failCallbackEnqueue(withSibling = false): Promise<string> {
+  // The create accepts the request. An operator then moves its empty queue to the fast tier,
+  // which refuses a concurrency key, so the enqueue at the finish fails (SM-1955).
+  const created = await pool.query<{ gid: string }>(
+    "SELECT DISTINCT group_id AS gid FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, true)",
+    [
+      JSON.stringify({
+        onFinish: {
+          queue: "lost-callbacks",
+          type: "done",
+          payload: {},
+          concurrencyKey: "tenant-7",
+        },
+        ...(withSibling && {
+          onSuccess: { queue: "siblings", type: "success", payload: {} },
+          onFailure: { queue: "siblings", type: "failure", payload: {} },
+        }),
+      }),
+      JSON.stringify([{ queue: "lost-callback-members", type: "work", payload: {} }]),
+    ],
+  );
+  const groupId = created.rows[0]!.gid;
+  await admin.setQueueTier("lost-callbacks", "fast", adminAudit("move to the fast tier"));
+  await completeAll("lost-callback-members");
+  return groupId;
+}
+
+async function makeRetryDue(groupId: string): Promise<void> {
+  const result = await pool.query(
+    `UPDATE workhorse.task_group SET callback_retry_at = clock_timestamp()
+      WHERE id = $1 AND callback_retry_at IS NOT NULL`,
+    [groupId],
+  );
+  expect(result.rowCount).toBe(1);
+}
+
 describe("task groups", () => {
   it("creates, adds, and seals in one transaction, then enqueues onFinish and onSuccess", async () => {
     const { group, tasks } = await queue.taskGroup(callbacks("block-callbacks"), (builder) => {
@@ -1024,26 +1060,131 @@ describe("task groups", () => {
     ).resolves.toMatchObject({ rows: [{ count: 1 }] });
   });
 
-  it("shows a callback that failed to enqueue until retention deletes the group", async () => {
-    // The create accepts the request. An operator then moves its empty queue to the fast tier,
-    // which refuses a concurrency key, so the enqueue at the finish fails (SM-1955).
-    const created = await pool.query<{ gid: string }>(
-      "SELECT DISTINCT group_id AS gid FROM workhorse.create_task_group_v1($1::jsonb, $2::jsonb, true)",
-      [
-        JSON.stringify({
-          onFinish: {
-            queue: "lost-callbacks",
-            type: "done",
-            payload: {},
-            concurrencyKey: "tenant-7",
-          },
-        }),
-        JSON.stringify([{ queue: "lost-callback-members", type: "work", payload: {} }]),
-      ],
+  it("retries only the missing callback and skips a locked group", async () => {
+    const groupId = await failCallbackEnqueue(true);
+    await expect(callbackTypes("siblings")).resolves.toEqual(["success"]);
+    await makeRetryDue(groupId);
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await expect(
+      pool.query(
+        `SELECT callback_failures, callback_retry_at > clock_timestamp() + interval '5 seconds' AS delayed
+           FROM workhorse.task_group WHERE id = $1`,
+        [groupId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ callback_failures: 2, delayed: true }] });
+    await admin.setQueueTier("lost-callbacks", "full", adminAudit("restore full tier"));
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual([]);
+    await makeRetryDue(groupId);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN");
+      await holder.query("SELECT id FROM workhorse.task_group WHERE id = $1 FOR UPDATE", [groupId]);
+      await pool.query("SELECT * FROM workhorse.tick_v1()");
+      await expect(callbackTypes("lost-callbacks")).resolves.toEqual([]);
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual(["done"]);
+    await expect(callbackTypes("siblings")).resolves.toEqual(["success"]);
+    const group = await queue.getTaskGroup(groupId);
+    expect(group!.callbacks[0]!.taskId).toEqual(expect.any(String));
+    expect(group!.callbacks[0]!.failure).toBeUndefined();
+    expect((await eventTypes(groupId)).filter((type) => type === "callback_failed")).toHaveLength(
+      2,
     );
-    const groupId = created.rows[0]!.gid;
-    await admin.setQueueTier("lost-callbacks", "fast", adminAudit("move to the fast tier"));
-    await completeAll("lost-callback-members");
+    await expect(
+      pool.query("SELECT workhorse.retry_task_group_callbacks_v1($1) AS scheduled", [groupId]),
+    ).resolves.toMatchObject({ rows: [{ scheduled: false }] });
+  });
+
+  it("defers a busy enqueue without using a retry or leaving an orphan task", async () => {
+    const groupId = await failCallbackEnqueue();
+    await admin.setQueueTier("lost-callbacks", "full", adminAudit("restore full tier"));
+    await makeRetryDue(groupId);
+    const holder = await pool.connect();
+    try {
+      await holder.query("BEGIN ISOLATION LEVEL REPEATABLE READ");
+      await holder.query("SELECT * FROM workhorse.tick_v1()");
+      await holder.query("COMMIT");
+      await expect(callbackTypes("lost-callbacks")).resolves.toEqual([]);
+      await holder.query("BEGIN");
+      await holder.query("LOCK TABLE workhorse.task_group_callback IN SHARE MODE");
+      await pool.query("SELECT * FROM workhorse.tick_v1()");
+    } finally {
+      await holder.query("ROLLBACK");
+      holder.release();
+    }
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual([]);
+    await expect(
+      pool.query(
+        `SELECT callback_failures, callback_retry_at > clock_timestamp() AS delayed
+           FROM workhorse.task_group WHERE id = $1`,
+        [groupId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ callback_failures: 1, delayed: true }] });
+    await makeRetryDue(groupId);
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual(["done"]);
+  });
+
+  it("records a callback transaction error without reporting a lease recovery error", async () => {
+    const groupId = await failCallbackEnqueue();
+    await admin.setQueueTier("lost-callbacks", "full", adminAudit("restore full tier"));
+    await makeRetryDue(groupId);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const completion = `SELECT last_completed_at::text FROM workhorse.maintenance_state
+                           WHERE routine_name = 'tick'`;
+      const before = await client.query(completion);
+      await client.query(`CREATE FUNCTION pg_temp.reject_callback() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'callback conflict' USING ERRCODE = '40001'; END; $$;
+        CREATE TRIGGER reject_callback BEFORE INSERT ON workhorse.task_group_callback
+        FOR EACH ROW EXECUTE FUNCTION pg_temp.reject_callback()`);
+      const phases = await client.query(
+        "SELECT error, expired_leases FROM workhorse.tick_v1() WHERE phase = 'recover'",
+      );
+      expect(phases.rows).toEqual([{ error: null, expired_leases: 0 }]);
+      expect((await client.query(completion)).rows).toEqual(before.rows);
+      const history = await client.query(
+        `SELECT outcome, phases->1 AS recovery FROM workhorse.maintenance_run
+          WHERE routine_name = 'tick' ORDER BY started_at DESC LIMIT 1`,
+      );
+      expect(history.rows).toMatchObject([
+        {
+          outcome: "failed",
+          recovery: {
+            phase: "recover",
+            error: null,
+            callbackError: { code: "40001", message: "callback conflict" },
+          },
+        },
+      ]);
+      await client.query("DROP TRIGGER reject_callback ON workhorse.task_group_callback");
+      await client.query("COMMIT");
+    } finally {
+      await client.query("ROLLBACK");
+      client.release();
+    }
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual([]);
+    await expect(
+      pool.query(
+        `SELECT callback_failures, callback_retry_at > clock_timestamp() AS delayed
+           FROM workhorse.task_group WHERE id = $1`,
+        [groupId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ callback_failures: 1, delayed: true }] });
+    await makeRetryDue(groupId);
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    await expect(callbackTypes("lost-callbacks")).resolves.toEqual(["done"]);
+  });
+
+  it("holds the failure through retries and permits retention after exhaustion", async () => {
+    const groupId = await failCallbackEnqueue();
 
     const snapshot = await pool.query<{ state: string; result: string; callbacks: unknown }>(
       "SELECT state, result, callbacks FROM workhorse.get_task_group_v1($1)",
@@ -1101,7 +1242,20 @@ describe("task groups", () => {
     await expect(
       pool.query("SELECT callbacks FROM workhorse.get_task_group_v1($1)", [groupId]),
     ).resolves.toMatchObject({ rows: [{ callbacks: snapshot.rows[0]!.callbacks }] });
-    // After the cutoff, retention deletes the group, and the record with it.
+    await pool.query("SELECT workhorse.maintain_task_groups_v1($1::timestamptz, 100)", [
+      new Date(event.rows[0]!.occurred_at.getTime() + 60_000),
+    ]);
+    await expect(queue.getTaskGroup(groupId)).resolves.not.toBeNull();
+    for (let retry = 0; retry < 10; retry++) {
+      await makeRetryDue(groupId);
+      await pool.query("SELECT * FROM workhorse.tick_v1()");
+    }
+    await expect(
+      pool.query(
+        "SELECT callback_retry_at, callback_failures FROM workhorse.task_group WHERE id = $1",
+        [groupId],
+      ),
+    ).resolves.toMatchObject({ rows: [{ callback_retry_at: null, callback_failures: 11 }] });
     await pool.query("SELECT workhorse.maintain_task_groups_v1($1::timestamptz, 100)", [
       new Date(event.rows[0]!.occurred_at.getTime() + 60_000),
     ]);

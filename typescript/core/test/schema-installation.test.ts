@@ -913,6 +913,7 @@ describe("schema installation", () => {
       { version: 136, description: "record the queue on full-tier task outcomes" },
       { version: 137, description: "index and count dashboard outcomes by state and queue" },
       { version: 138, description: "bound the dashboard activity lookup by task and attempt" },
+      { version: 139, description: "retry failed task group callback enqueues" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 138. It owns one question: which language can use which capability today. What each
+version 139. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1216,6 +1216,13 @@ Group members and callbacks cannot opt in. They can report the same error as an 
 Only a tick delivers requests. The TypeScript `Queue.recoverExpired` call does not deliver them.
 No SDK adds a log record or a span for delivery. The usual cancellation and
 recovery records still apply. See [ADR 0140](decisions/0140-request-cancellation-on-selected-child-edges.md).
+
+### Task group callback retries
+
+All seven SDKs use the same [callback retries](architecture/task-groups.md#create-and-callbacks).
+Only a tick runs them. TypeScript `Queue.recoverExpired` does not. No SDK adds a span or log record.
+The failure shows the last enqueue error, not the retry schedule. The schedule and the operator
+request to restart retries are available only in SQL.
 
 ### Named budget costs
 

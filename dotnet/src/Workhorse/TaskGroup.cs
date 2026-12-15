@@ -9,7 +9,7 @@ public enum TaskGroupState
     /// <summary>The group accepts tasks only from a running member task.</summary>
     Sealed,
 
-    /// <summary>Every member task is finished.</summary>
+    /// <summary>Every member task is finished. A callback can still wait for an enqueue retry.</summary>
     Finished,
 }
 
@@ -23,16 +23,16 @@ public enum TaskGroupResult
     Failed,
 }
 
-/// <summary>A callback of a task group, in the order a group enqueues them.</summary>
+/// <summary>The callback kinds in the order a group first tries them.</summary>
 public enum TaskGroupCallbackKind
 {
-    /// <summary>Enqueued when the group finishes.</summary>
+    /// <summary>Selected when the group finishes.</summary>
     OnFinish,
 
-    /// <summary>Enqueued when the group succeeds.</summary>
+    /// <summary>Selected when the group succeeds.</summary>
     OnSuccess,
 
-    /// <summary>Enqueued when the group fails.</summary>
+    /// <summary>Selected when the group fails.</summary>
     OnFailure,
 }
 
@@ -56,7 +56,7 @@ public sealed record TaskGroupCallback
     public required TaskGroupCallbackKind Kind { get; init; }
 
     /// <summary>
-    /// The callback task. It is <c>null</c> until the group finishes, and <c>null</c> for a
+    /// The callback task. It is <c>null</c> until the enqueue succeeds, and <c>null</c> for a
     /// callback that the result does not select.
     /// </summary>
     public Guid? TaskId { get; init; }
@@ -71,7 +71,7 @@ public sealed record TaskGroupCallback
 /// <summary>
 /// Why a finished group did not enqueue a callback. The enqueue at the finish failed, for example
 /// because an operator moved the callback queue to the fast tier and the request has a concurrency
-/// key. Workhorse does not try the callback again. Retention deletes this record with the group.
+/// key. A successful enqueue retry clears the failure.
 /// </summary>
 public sealed record TaskGroupCallbackFailure
 {

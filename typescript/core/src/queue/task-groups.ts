@@ -37,7 +37,7 @@ export const MAX_TASK_GROUP_DRIFT_LIMIT = 10_000;
 
 /**
  * `open` accepts tasks. `sealed` accepts tasks only from a running member task. `finished` means
- * every member task is finished and the callbacks are enqueued.
+ * every member task is finished. A callback can still wait for an enqueue retry.
  */
 export type TaskGroupState = "open" | "sealed" | "finished";
 /** `succeeded` when every member task succeeded, otherwise `failed`. */
@@ -80,7 +80,7 @@ export interface TaskGroupCounts {
 /**
  * Why a finished group did not enqueue a callback. The enqueue at the finish failed, for example
  * because an operator moved the callback queue to the fast tier and the request has a concurrency
- * key. Workhorse does not try the callback again. Retention deletes this record with the group.
+ * key. A successful enqueue retry clears the failure.
  */
 export interface TaskGroupCallbackFailure {
   /** The SQLSTATE of the enqueue error. */
@@ -92,7 +92,7 @@ export interface TaskGroupCallbackFailure {
 /** A requested callback, and the task the finished group enqueued for it. */
 export interface TaskGroupCallback {
   kind: TaskGroupCallbackKind;
-  /** Null until the group finishes, and null for the callback that the result does not select. */
+  /** Null until the enqueue succeeds. Stays null if the result does not select this callback. */
   taskId: string | null;
   /** Present only when the finished group failed to enqueue this callback. */
   failure?: TaskGroupCallbackFailure;

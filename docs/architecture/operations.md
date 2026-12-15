@@ -155,6 +155,9 @@ These failures stop the worker. `run()` rejects, and the process runner starts i
 
 These failures do not stop the worker:
 
+- A transaction error during a group callback retry. The tick records `callbackError` in the
+  failed maintenance run. It does not advance `last_completed_at`, so repeated errors can make
+  the tick overdue. Check the [callback recovery procedure](task-groups.md#create-and-callbacks).
 - A failed registration write. The worker keeps its last pause value and calls
   `onRegistrationError`.
 - A failed notification listener. The worker polls and calls `onNotificationError`.
@@ -1021,6 +1024,9 @@ Include writable dashboard and maintenance roles that can finish a group. A miss
 cause SQLSTATE `42501` or a `callback_failed` event instead of a callback task.
 See the [upgrade grants](../upgrading.md#function-grants-for-restricted-callers) for the checks.
 
+Migration 0140 lets a tick enqueue a missing callback. Check the [tick caller's grants](../upgrading.md#upgrade-from-141-to-142)
+even if you keep the earlier worker version.
+
 For migration 0137, check column grants for full-tier outcome writers. For migration 0138,
 check the [column and function grants](../upgrading.md#function-grants-for-restricted-callers)
 for both read-only and writable dashboard roles. Grant access even on a small installation.
@@ -1040,11 +1046,11 @@ This section states the limits and defaults that operators must know.
 
 ### Schema and PostgreSQL
 
-- The canonical artifact installs version 138, the whole current schema. The SDKs require schema
+- The canonical artifact installs version 139, the whole current schema. The SDKs require schema
   version 134 or later and use SQL protocol 5.
 - Version 6 is the migration baseline. Its frozen copy is `sql/releases/0006.sql`.
 - A schema change is an upgrade, not a reinstall. `migrateSchema` applies the ordered steps under
-  `sql/migrations/`, which run from 6 to 138.
+  `sql/migrations/`, which run from 6 to 139.
 - Workhorse does not upgrade a database below 6
   ([ADR 0073](../decisions/0073-prune-the-migration-chain-to-the-0-2-0-baseline.md)).
 - Workhorse requires only plain PostgreSQL 15+. Workhorse installs no extension beyond the default

@@ -10,6 +10,23 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## 1.4.2 — 2026-12-15
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v134**, .NET **10** or newer, and PostgreSQL **15** or newer.
+
+### Retry missing task group callbacks
+
+A worker tick now retries a failed callback enqueue up to 10 times. The group stays finished.
+Workhorse skips each callback that already has a task. A callback can run late, so make any
+cleanup action safe to repeat with the callback before you migrate.
+
+Run `npx --package @stablemates/workhorse@1.4.2 workhorse schema migrate` to apply migration 0140
+(schema 139). SQL protocol 5 does not change. Earlier failures need an explicit recovery request.
+See the [upgrade notes](../docs/upgrading.md#upgrade-from-141-to-142).
+
 ## 1.4.1 — 2026-12-15
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

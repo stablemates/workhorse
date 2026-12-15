@@ -19,7 +19,7 @@
 <rect x="112" y="136" width="264" height="42" rx="6" fill="#f9fafb"/>
 <rect x="112" y="136" width="264" height="42" rx="6" fill="rgba(213,92,19,0.08)" stroke="#aa4515" stroke-width="1.4"/>
 <text x="244" y="155" fill="#1a2027" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">the last member is finished</text>
-<text x="244" y="169" fill="#4e5359" font-size="9" font-family="Geist Mono" text-anchor="middle">callbacks enqueued one time</text>
+<text x="244" y="169" fill="#4e5359" font-size="9" font-family="Geist Mono" text-anchor="middle">callback enqueue can retry</text>
 <text x="24" y="200" fill="#4e5359" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">An open group cannot finish. If the app</text>
 <text x="24" y="215" fill="#4e5359" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">does not seal it, the callbacks never run.</text>
 </svg>

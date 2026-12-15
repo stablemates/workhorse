@@ -95,9 +95,9 @@ supported PostgreSQL major.
 [ADR 0103](decisions/0103-shape-the-jvm-sdk-as-a-java-core-with-kotlin-and-spring-boot-modules.md)
 records these floors.
 
-A Gradle build adds the core with `implementation("run.workhorse:workhorse:1.4.1")`. A Maven
+A Gradle build adds the core with `implementation("run.workhorse:workhorse:1.4.2")`. A Maven
 build adds
-`<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.4.1</version></dependency>`.
+`<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.4.2</version></dependency>`.
 For the Kotlin module or the starter, replace the artifact ID with `workhorse-kotlin` or
 `workhorse-spring-boot-starter`. `support.json` states the two commands as `install.gradle` and
 `install.maven`.
@@ -470,7 +470,7 @@ lack the inbox or named joins, or ignore the child cancellation policy.
 Their version numbers still match the npm packages, because every line releases from one commit.
 
 Every release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
-Central, and nuget.org from one source commit. The current release is `1.4.1`. 1.0.0 was the first
+Central, and nuget.org from one source commit. The current release is `1.4.2`. 1.0.0 was the first
 stable release. At 1.0.0 the “public beta” label of the 0.x releases retired, and “stable” replaced
 it. See [What SemVer governs](versioning.md) for the rule and the breaking changes after 1.3.x.
 
@@ -481,7 +481,7 @@ dashboard it shipped beside. From 1.0.0 the dashboard's peer range on `@stablema
 covers the major line, `>=1.0.0 <2.0.0`; see
 [Retention and removal](versioning.md#retention-and-removal).
 
-Before you deploy the TypeScript dashboard 1.4.1 with core 1.0.x through 1.3.x, migrate with 1.4.1.
+Before you deploy the TypeScript dashboard 1.4.2 with core 1.0.x through 1.3.x, migrate with 1.4.2.
 The host checks the minimum schema version of the installed core. An earlier core does not supply
 the original delivery on a signal conflict or the source task ID on a redrive size error.
 The host returns HTTP 500 in both cases. See the [upgrade order](upgrading.md#upgrade-order).
@@ -491,7 +491,7 @@ host supplies its own published version when it renders the application. Thus th
 the package that serves it. A version-only release does not change the bundle.
 
 While the line was `0.x`, any minor release could make a breaking change in behaviour.
-For the changes in 1.4.1, see [the upgrade notes](upgrading.md#upgrade-from-140-to-141).
+For the changes in 1.4.2, see [the upgrade notes](upgrading.md#upgrade-from-141-to-142).
 A schema upgrade is not a breaking change: from
 `0.1.0` every release ships ordered, immutable migrations, and inside a major line a migration only
 adds, so a client built against schema version N accepts any installed

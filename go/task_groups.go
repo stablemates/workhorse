@@ -26,7 +26,7 @@ const (
 
 // TaskGroupState is the lifecycle state of a task group. An open group accepts tasks. A sealed
 // group accepts tasks only from a running member task. A finished group has every member task
-// finished and its callbacks enqueued.
+// finished. A callback can still wait for an enqueue retry.
 type TaskGroupState string
 
 const (
@@ -90,8 +90,7 @@ type TaskGroupCounts struct {
 
 // TaskGroupCallbackFailure tells why a finished group did not enqueue a callback. The enqueue at the
 // finish failed, for example because an operator moved the callback queue to the fast tier and the
-// request has a concurrency key. Workhorse does not try the callback again. Retention deletes this
-// record with the group.
+// request has a concurrency key. A successful enqueue retry clears the failure.
 type TaskGroupCallbackFailure struct {
 	// Code is the SQLSTATE of the enqueue error.
 	Code     string
@@ -102,8 +101,7 @@ type TaskGroupCallbackFailure struct {
 // TaskGroupCallback is a requested callback and the task the finished group enqueued for it.
 type TaskGroupCallback struct {
 	Kind TaskGroupCallbackKind
-	// TaskID is nil until the group finishes, and nil for a callback that the result does not
-	// select.
+	// TaskID is nil until the enqueue succeeds. It stays nil if the result does not select this callback.
 	TaskID *string
 	// Failure is set only when the finished group failed to enqueue this callback.
 	Failure *TaskGroupCallbackFailure

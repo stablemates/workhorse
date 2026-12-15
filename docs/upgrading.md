@@ -7,6 +7,37 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.4.1 to 1.4.2
+
+Before migration, make any cleanup action safe to repeat with a late callback.
+Run `workhorse schema migrate`. The command applies migration 0140 and leaves the schema at version 139.
+This change does not raise the floor, so it stays 134. SQL protocol 5 does not change.
+
+| Migration                             | Schema | Change                                   |
+| ------------------------------------- | ------ | ---------------------------------------- |
+| `0140-retry-task-group-callbacks.sql` | 139    | Retry missing callbacks on worker ticks. |
+
+The migration waits up to 5 seconds for the lock to add two nullable columns to `workhorse.task_group`.
+The runner's lock timeout option does not change this limit. The migration then builds a partial
+index concurrently. The step is not atomic. If it stops, check for an invalid `task_group_callback_retry_idx`.
+Before you drop the index, make sure no other migrator is building it. Follow the
+[recovery steps](schema-lifecycle.md#non-transactional-steps) before you rerun the migration.
+
+If you grant access by column, pause affected callers
+before migration. Grant `SELECT` and `UPDATE` on `callback_failures` and `callback_retry_at` to
+each role that can finish a group, run a tick or restart retries. Retention also needs `SELECT`
+on `callback_retry_at`. Without `SELECT` on both new columns, a group finish can roll back the
+last member outcome even if the callback would succeed.
+
+Tick callers need the same grants as a caller that enqueues group callbacks. They also need
+`EXECUTE` on `workhorse.retry_due_task_group_callbacks_internal_v1(integer)`. Verify the grants
+before you resume the callers.
+
+New failures can retry as soon as the functions change, even with older workers. Check that a worker
+runs maintenance at read committed. The migration does not replay old failures. To recover one,
+first confirm that your application did not replace the work. Follow the
+[callback recovery procedure](architecture/task-groups.md#create-and-callbacks) before retention deletes the group.
+
 ## Upgrade from 1.4.0 to 1.4.1
 
 Run `workhorse schema migrate` before you deploy the dashboard. The command applies migration 0139 and leaves the schema at version 138.
@@ -309,8 +340,8 @@ SQLSTATE `42501`. In addition to their existing grants, these callers need `INSE
 - Callers that add group members or enqueue group callbacks. They also need `SELECT (id)`
   on `workhorse.task`. Include any role that can finish a group, such as a worker, a maintenance
   process or a writable dashboard that cancels a task. A group can finish without its callback.
-  Check for a `callback_failed` group event with code `42501`. A later grant does not retry it.
-  Check whether the work is still necessary before you enqueue a replacement task.
+  Check for a `callback_failed` group event with code `42501`. Before schema 139, a later grant
+  does not retry it. Check the retry schedule before you enqueue a replacement task.
 
 After the table exists, check `has_table_privilege(current_user, 'workhorse.task_fork_barrier', 'INSERT')`
 as each affected role. For groups, also check `has_column_privilege(current_user, 'workhorse.task', 'id', 'SELECT')`.
