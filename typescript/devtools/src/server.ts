@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { createServer } from "node:https";
 import { z } from "zod";
 import { createAccess, type Pairing } from "./access.js";
+import { createEvidence, evidenceRequest, linkRequest } from "./evidence.js";
 import { inspectionReader } from "./inspector.js";
 import { parseProfile, type InspectionProfile } from "./profile.js";
 import { createStreams, eventSink, streamRequest } from "./streams.js";
@@ -31,6 +32,10 @@ const settings = z.strictObject({
   port: z.int().min(0).max(65535),
   certificate: z.string().min(1),
   privateKey: z.string().min(1),
+  adapterKey: z
+    .string()
+    .regex(/^[\w-]{43}$/)
+    .optional(),
 });
 export interface DevToolsOptions extends z.infer<typeof settings> {
   profile: InspectionProfile;
@@ -70,11 +75,23 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
     application,
     workspace,
     queues,
+    ...(config.data.adapterKey ? { requestLinks: true } : {}),
   };
   const server = localServer(certificate, privateKey);
   const inspector = inspectionReader(profile);
   const streams = createStreams(inspector.sample, () => access.revokeAll());
-  const access = createAccess(scope, confirm, () => read(inspector.check), streams.end);
+  const evidence = config.data.adapterKey
+    ? createEvidence(scope, config.data.adapterKey)
+    : undefined;
+  const access = createAccess(
+    scope,
+    confirm,
+    () => read(inspector.check),
+    (grant) => {
+      evidence?.end(grant);
+      streams.end(grant);
+    },
+  );
   let authority: string;
   let closing: Promise<void> | undefined;
 
@@ -93,14 +110,21 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
     if (
       request.method !== "POST" ||
       headers.host !== authority ||
-      headers.origin !== extensionOrigin ||
       headersDistinct.host?.length !== 1 ||
-      headersDistinct.origin?.length !== 1 ||
       (headersDistinct.authorization?.length ?? 0) > 1
     )
       return denied();
     const disconnected = new AbortController();
     response.once("close", () => disconnected.abort());
+    if (url === "/devtools/v1/evidence") {
+      if (!evidence || headersDistinct.origin || !evidence.authorized(headers.authorization))
+        return denied();
+      const report = await body(request);
+      if (closing || disconnected.signal.aborted) return denied();
+      evidence.receive(report);
+      return send(response, 204);
+    }
+    if (headers.origin !== extensionOrigin || headersDistinct.origin?.length !== 1) return denied();
     const data = await body(request);
     if (closing || disconnected.signal.aborted) return denied();
     if (url === "/devtools/v1/capabilities") {
@@ -113,10 +137,31 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
       return result ? send(response, 200, result) : denied();
     }
     const stream = url === "/devtools/v1/events" ? streamRequest.parse(data) : undefined;
-    const { tabOrigin } = stream ?? z.strictObject({ tabOrigin: z.string() }).parse(data);
+    const ticket = url === "/devtools/v1/requests" ? evidenceRequest.parse(data) : undefined;
+    const query = url === "/devtools/v1/links" ? linkRequest.parse(data) : undefined;
+    const { tabOrigin } =
+      stream ?? ticket ?? query ?? z.strictObject({ tabOrigin: z.string() }).parse(data);
     const authorize = () => access.authorize(headers.authorization, tabOrigin);
     const grant = authorize();
     if (!grant) return denied();
+    if (ticket || query || url === "/devtools/v1/forget") {
+      if (!evidence) return send(response, 404);
+      if (ticket) {
+        await read(inspector.check);
+        if (disconnected.signal.aborted || authorize() !== grant) return denied();
+        const issued = evidence.issue(grant, access.sessionDeadline(grant)!, ticket.requestOrigin);
+        return issued ? send(response, 200, issued) : send(response, 429);
+      }
+      if (query) {
+        const links = await evidence.links(grant, query.requestIds, (ids) =>
+          read(() => inspector.visible(ids)),
+        );
+        if (disconnected.signal.aborted || authorize() !== grant) return denied();
+        return send(response, 200, links);
+      }
+      evidence.end(grant);
+      return send(response, 204);
+    }
     if (stream) {
       await read(inspector.check);
       if (disconnected.signal.aborted || authorize() !== grant) return denied();

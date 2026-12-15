@@ -24,6 +24,7 @@ import {
   tabOrigin,
 } from "./client.js";
 
+const unavailable = (requestId: string) => ({ requestId, state: "unavailable", matches: [] });
 const cluster = new Pool({ connectionString: localDatabaseUrl("test"), max: 1 });
 const { rows } = await cluster.query<{ allowed: boolean; rolsuper: boolean; maintain: boolean }>(
   `SELECT rolsuper OR rolcreaterole AS allowed, rolsuper,
@@ -128,6 +129,14 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
         streaming: true,
       });
       const denied = { status: 403, text: "" };
+      const adapter = httpsClient(server.endpoint, tls.certificate, null);
+      expect(
+        await adapter(
+          "evidence",
+          {},
+          { authorization: `Workhorse-Adapter ${randomBytes(32).toString("base64url")}` },
+        ),
+      ).toEqual(denied);
       expect(await post("capabilities", {}, { host: "127.0.0.1:1" })).toEqual(denied);
       expect(await post("capabilities", {}, { origin: tabOrigin })).toEqual(denied);
       expect(await post("capabilities", "a".repeat(4096))).toEqual(denied);
@@ -145,6 +154,9 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(await post("session", proof)).toEqual(denied);
       const { token, grantId } = JSON.parse(session.text);
       const headers = { authorization: `Bearer ${token}` };
+      expect(
+        (await post("requests", { tabOrigin, requestOrigin: tabOrigin }, headers)).status,
+      ).toBe(404);
       const snapshot = await post("snapshot", { tabOrigin }, headers);
       expect(JSON.parse(snapshot.text)).toEqual(await open().page());
       expect(snapshot.text).not.toContain("prohibited");
@@ -170,6 +182,187 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
       await owners([scope, other]);
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("links only independently visible enqueue results through the write-only adapter", async () => {
+    const tls = localTLS();
+    const requestOrigin = "https://api.localhost";
+    const adapterKey = randomBytes(32).toString("base64url");
+    const server = await startDevTools({
+      ...tls,
+      profile,
+      extensionOrigin,
+      adapterKey,
+      origins: [tabOrigin, requestOrigin],
+      port: 0,
+      confirm: async (pairing) => pairing.requestLinks === true,
+    });
+    const post = httpsClient(server.endpoint, tls.certificate);
+    const adapter = httpsClient(server.endpoint, tls.certificate, null);
+    const credentials = { authorization: `Workhorse-Adapter ${adapterKey}` };
+    const { instance } = server;
+    const deny = { status: 403, text: "" };
+    const accepted = { status: 204, text: "" };
+    async function pair(key: Awaited<ReturnType<typeof installation>>, grantId?: string) {
+      const prompt = JSON.parse((await post("challenge", { ...key.challenge, grantId })).text);
+      const session = JSON.parse(
+        (await post("session", await key.sign(prompt.nonce, grantId))).text,
+      );
+      return {
+        headers: { authorization: `Bearer ${session.token}` },
+        grantId: session.grantId as string,
+      };
+    }
+    try {
+      expect(JSON.parse((await post("capabilities")).text)).toEqual({
+        ...scope,
+        instance,
+        extensionOrigin,
+        origins: [tabOrigin, requestOrigin],
+        disclosure: "metadata",
+        streaming: true,
+        requestLinks: true,
+      });
+      const key = await installation(instance);
+      const initial = await pair(key);
+      let headers = initial.headers;
+      const issue = async () => {
+        const response = await post("requests", { tabOrigin, requestOrigin }, headers);
+        expect(response.status).toBe(200);
+        return JSON.parse(response.text).requestId as string;
+      };
+      const links = async (requestIds: string[], auth = headers) => {
+        const response = await post("links", { tabOrigin, requestIds }, auth);
+        expect(response.status).toBe(200);
+        return JSON.parse(response.text).requests;
+      };
+      const report = (requestId: string, ...results: { taskId: string; outcome: string }[]) => ({
+        instance,
+        workspace: scope.workspace,
+        application: scope.application,
+        requestId,
+        requestOrigin,
+        committed: true,
+        limited: false,
+        results: results.map(({ taskId, outcome }, ordinal) => ({ taskId, outcome, ordinal })),
+      });
+
+      const first = await issue();
+      const second = await issue();
+      const rolledBack = await issue();
+      const replay = await issue();
+      const ids = [first, second, rolledBack, replay];
+      const options = { queue: "orders", idempotency: { key: randomUUID() } };
+      const order = { hidden: "prohibited" };
+      const transaction = await pool.connect();
+      try {
+        await transaction.query("BEGIN");
+        const pending = await queue.enqueueWithResult("order", order, options, transaction);
+        const visible = await queue.enqueueWithResult("receipt", {}, { queue: "receipts" });
+        const hidden = await queue.enqueueWithResult("charge", {}, { queue: "charges" });
+        const data = report(second.toUpperCase(), visible, hidden);
+        expect(await post("evidence", data, credentials)).toEqual(deny);
+        expect(await adapter("evidence", data, headers)).toEqual(deny);
+        expect(await adapter("evidence", data)).toEqual(deny);
+        expect(await adapter("evidence", data, { ...credentials, host: "127.0.0.1:1" })).toEqual(
+          deny,
+        );
+        expect(await adapter("snapshot", { tabOrigin }, credentials)).toEqual(deny);
+        expect(await post("links", { tabOrigin, requestIds: ids }, credentials)).toEqual(deny);
+        expect(
+          await post("requests", { tabOrigin, requestOrigin: "https://other.localhost" }, headers),
+        ).toEqual(deny);
+        for (const change of [
+          { instance: randomUUID() },
+          { workspace: "other" },
+          { application: "other" },
+          { payload: order },
+          { results: [{ ...visible, ordinal: 0, key: "prohibited" }] },
+          { results: [{ ...visible, ordinal: 0, outcome: "unknown" }] },
+          { results: Array.from({ length: 17 }, (_, ordinal) => ({ ...visible, ordinal })) },
+        ])
+          expect(await adapter("evidence", { ...data, ...change }, credentials)).toEqual(deny);
+        expect(await adapter("evidence", data, credentials)).toEqual(accepted);
+        expect(await adapter("evidence", report(first, pending), credentials)).toEqual(accepted);
+        const receipt = {
+          requestId: second,
+          state: "reported",
+          matches: [{ taskId: visible.taskId, outcome: "accepted" }],
+        };
+        expect(await links([first, second.toUpperCase(), second])).toEqual([
+          { requestId: first, state: "reported", matches: [] },
+          receipt,
+        ]);
+        expect(await links(ids, (await pair(await installation(instance))).headers)).toEqual(
+          ids.map(unavailable),
+        );
+        await transaction.query("COMMIT");
+        const created = {
+          requestId: first,
+          state: "reported",
+          matches: [{ taskId: pending.taskId, outcome: "accepted" }],
+        };
+        expect(await links([first, second])).toEqual([created, receipt]);
+
+        await transaction.query("BEGIN");
+        const discarded = await queue.enqueueWithResult(
+          "discard",
+          {},
+          { queue: "orders" },
+          transaction,
+        );
+        const existing = await queue.enqueueWithResult("order", order, options, transaction);
+        await transaction.query("ROLLBACK");
+        expect(existing.outcome).toBe("replayed");
+        expect(await adapter("evidence", report(rolledBack, discarded), credentials)).toEqual(
+          accepted,
+        );
+        expect(
+          await adapter("evidence", { ...report(replay, existing), committed: false }, credentials),
+        ).toEqual(deny);
+        const absent = { requestId: rolledBack, state: "reported", matches: [] };
+        expect(await links([rolledBack, replay])).toEqual([
+          absent,
+          { requestId: replay, state: "pending", matches: [] },
+        ]);
+        const committed = await queue.enqueueWithResult("order", order, options);
+        expect(await adapter("evidence", report(replay, committed), credentials)).toEqual(accepted);
+        expect(await links(ids)).toEqual([
+          created,
+          receipt,
+          absent,
+          {
+            requestId: replay,
+            state: "reported",
+            matches: [{ taskId: pending.taskId, outcome: "replayed" }],
+          },
+        ]);
+        expect(await post("forget", { tabOrigin }, headers)).toEqual(accepted);
+        expect(await adapter("evidence", data, credentials)).toEqual(accepted);
+        expect(await links(ids)).toEqual(ids.map(unavailable));
+        const fresh = await issue();
+        expect(await adapter("evidence", report(fresh, visible), credentials)).toEqual(accepted);
+        expect(await links([fresh])).toEqual([{ ...receipt, requestId: fresh }]);
+        headers = (await pair(key, initial.grantId)).headers;
+        expect(await links([fresh])).toEqual([unavailable(fresh)]);
+        expect(await post("links", { tabOrigin, requestIds: [fresh] }, initial.headers)).toEqual(
+          deny,
+        );
+        for (let index = 0; index < 64; index++) await issue();
+        expect(await post("requests", { tabOrigin, requestOrigin }, headers)).toEqual({
+          status: 429,
+          text: "",
+        });
+        await owners([other]);
+        expect(await post("links", { tabOrigin, requestIds: [fresh] }, headers)).toEqual(deny);
+        await owners([scope, other]);
+        expect(await post("links", { tabOrigin, requestIds: [fresh] }, headers)).toEqual(deny);
+      } finally {
+        transaction.release(true);
+      }
     } finally {
       await server.close();
     }

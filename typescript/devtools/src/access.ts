@@ -13,6 +13,7 @@ interface Scope {
   instance: string;
   extensionOrigin: string;
   origins: string[];
+  requestLinks?: boolean;
   application: string;
   workspace: string;
   queues: string[];

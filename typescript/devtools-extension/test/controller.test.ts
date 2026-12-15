@@ -508,6 +508,7 @@ describe("Workhorse panel", () => {
     { origins: ["http://localhost"] },
     { extensionOrigin: "chrome-extension://other" },
     { disclosure: "values" },
+    { requestLinks: true },
   ])("does not send proof after a change to %o", async (change) => {
     const { panel, scope, calls, updates } = await setup();
     await panel.review(address);

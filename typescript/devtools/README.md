@@ -60,6 +60,7 @@ This package is not published. It does not include the browser extension.
 | `port`                      | A local port number. Use `0` to let the system select a port.                                                                 |
 | `extensionOrigin`           | `chrome-extension://` and the exact extension ID from Chromium. Do not add a final slash.                                     |
 | `origins`                   | Exact HTTP or HTTPS origins for the application. For example, use `["https://shop.localhost:8443", "http://127.0.0.1:3000"]`. |
+| `adapterKey`                | Optional. A separate secret for the application to report committed enqueue results. Omit it to disable request links.        |
 
 4. In a Unix terminal, run `node typescript/devtools/dist/cli.js /path/to/profile.json`.
 5. Select the endpoint that the terminal shows. Check the instance, application, workspace, queues, and origins before you approve access.
@@ -116,3 +117,48 @@ If another client continues monitoring, a disconnected session can resume for up
 When the last client leaves, polling stops and the server discards all buffers. A later resume request gets a gap and a new snapshot.
 Renewal, expiry, or revocation ends the previous stream and discards its buffer. A database check failure ends all streams.
 The server closes a stream if its output queue would exceed 2 MiB. Reconnect with the last applied position to report the gap.
+
+## Link requests to committed tasks
+
+This optional server protocol does not start browser capture. The current panel records task metadata only.
+Use the same HTTPS endpoint and JSON format as for inspection. The adapter and the extension have different credentials.
+
+Generate a separate random 32-byte key for each local application. Encode it as unpadded base64url in `adapterKey`.
+Give the application adapter this key, the server address, instance ID, workspace and application name.
+Configure the adapter to trust the server certificate or its issuing authority. Verify the certificate for `127.0.0.1`. Never disable TLS checks or follow redirects.
+Each restart changes the instance ID. Update the adapter before you send new reports.
+Keep the key in a private file. Never send it to the extension or the inspected page.
+If the server supports links, `capabilities` and the pairing prompt include `requestLinks: true`. Pairing does not give consent to capture requests.
+
+1. After the developer consents to request capture, the extension sends `tabOrigin` and `requestOrigin` to `requests` with its session token.
+   Use the exact destination origin from the approved list. The server returns a random `requestId` for one request.
+2. Pass only that ID to the approved application with the request. Do not forward it on redirects or replace application trace headers.
+   Never reuse an ID. If the application loses the request context, omit the link.
+3. The trusted application adapter collects exact enqueue results for that request. Wait for the transaction owner to confirm commit, including for existing tasks.
+   If the transaction rolls back or commit status is unknown, send no report. If the request succeeds without enqueues, send `results: []`.
+   Do not delay or fail application work if tracing fails.
+4. The adapter sends one `POST /devtools/v1/evidence` without an `Origin` header. Set `Authorization: Workhorse-Adapter <adapterKey>`.
+   Set `Content-Type: application/json` without parameters. Set `Content-Length` to the body size in bytes. Do not use chunked transfer encoding.
+   Send `instance`, `workspace`, `application`, `requestOrigin`, `requestId`, `committed: true`, `limited` and `results`.
+   For each result send only `ordinal` (a unique zero-based position in the request), `taskId` and `outcome`.
+   Use `accepted`, `replayed`, `coalesced`, `replaced` or `non_replaceable`. Do not send keys, trace headers, payloads or URLs.
+   Send at most 16 results within the 4,096-byte body limit. If results do not fit, omit excess results and set `limited` to `true`.
+   Otherwise set it to `false`. A valid report returns `204` even if no request matches. Do not retry.
+   The extension must use each ID only once. A second report invalidates subsequent lookups. The server cannot retract matches it already returned.
+5. With the original session token, send `tabOrigin` and `requestIds` (one to eight IDs) to `links`.
+   The server checks task visibility in the enrolled database on every lookup. It returns a `requests` array in input order, with each distinct ID once.
+   Each item contains `requestId`, `state` and `matches`. Each match contains `taskId` and `outcome` in ordinal order. UUIDs use lowercase in replies.
+   Missing and unauthorized tasks produce no match. No match does not prove that no task exists.
+6. To discard all pending IDs and results for the session, send `tabOrigin` to `forget`. Session renewal, revocation and expiry also discard them.
+
+Check only `pending` IDs again. A `reported` request has a report, possibly with no visible matches.
+For `limited`, the adapter omitted results or the server detected duplicate reports or ordinals. Treat coverage as incomplete.
+An `unavailable` ID is unknown, expired, from another session or no longer in memory.
+
+Each session can hold 64 request IDs. Each ID and its results expire at most 60 seconds after issue, even without a lookup.
+If `requests` returns `429`, report limited coverage and continue without a link.
+If the adapter is disabled, `requests`, `links` and `forget` return `404` to an authorized extension.
+
+Only `accepted` identifies a new task. A visible existing task cannot prove that a replay or replacement committed.
+The server trusts the adapter for the request association, outcome and commit confirmation. It cannot detect a dishonest adapter.
+An adapter credential or a request ID alone never authorizes a task read. Timing and shared trace IDs are not evidence of a link.

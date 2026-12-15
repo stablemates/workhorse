@@ -27,6 +27,7 @@ describe("DevTools input", () => {
     { origins: ["http://192.168.0.1"] },
     { extensionOrigin: tabOrigin },
     { extensionOrigin: "chrome-extension://*" },
+    { adapterKey: "short" },
     { host: "0.0.0.0" },
     { port: 65536 },
   ])("rejects invalid server settings %# before connection", async (overrides) => {

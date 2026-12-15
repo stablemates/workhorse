@@ -42,6 +42,7 @@ const capabilities = z.strictObject({
   queues: z.array(name).min(1).max(64),
   disclosure: z.literal("metadata"),
   streaming: z.literal(true),
+  requestLinks: z.boolean().optional(),
 });
 const secret = z.string().regex(/^[\w-]{43}$/);
 const challenge = z.strictObject({ nonce: secret, code: z.string().regex(/^\d{6}$/) });
