@@ -912,6 +912,7 @@ describe("schema installation", () => {
       { version: 135, description: "bound the first dashboard task cursor page" },
       { version: 136, description: "record the queue on full-tier task outcomes" },
       { version: 137, description: "index and count dashboard outcomes by state and queue" },
+      { version: 138, description: "bound the dashboard activity lookup by task and attempt" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

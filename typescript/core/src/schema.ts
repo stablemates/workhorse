@@ -991,6 +991,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     kind: "additive",
     execution: "nontransactional",
   },
+  {
+    fromVersion: 137,
+    toVersion: 138,
+    file: "0139-bound-dashboard-worker-activity.sql",
+    description: "bound the dashboard activity lookup by task and attempt",
+    kind: "additive",
+  },
 ];
 
 /**

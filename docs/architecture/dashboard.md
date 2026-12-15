@@ -1117,6 +1117,15 @@ the full task table.
 2. It selects tasks whose runtime or outcome changed inside the window.
 3. It applies `filter`, `groupBy`, `tags`, `queue`, and `worker`.
 
+On schema 138, PostgreSQL plans the read with the start time of the requested period.
+The chart reads the queue from the runtime or outcome row. For a full-tier outcome without a queue,
+it reads the task identity. A tag filter checks the tags on the identity.
+
+For task groups, the chart reads the type from a fast-tier outcome or the identity of a live task.
+For full-tier outcomes, it joins `dashboard_task_query_v1` on the task ID for tasks created in the period.
+If the task is older or the routing row is missing, the chart reads the identity by ID.
+With a worker filter, the chart reads task types from identities after it selects the worker.
+
 For a worker filter or worker groups, the chart uses the same worker as the task lists:
 
 1. Use the current worker from the runtime row.
@@ -1124,10 +1133,15 @@ For a worker filter or worker groups, the chart uses the same worker as the task
 3. Otherwise, use the worker of the highest attempt number in `dashboard_attempt_history_v1` for the task.
 4. If none of these rows gives a worker, the chart uses `unassigned`.
 
-For a live task, the chart checks the previous attempt. For a terminal task, it checks the
-final attempt. If that row is missing, the chart checks for the newest earlier attempt on the
-same task. Without a worker filter or worker groups, the chart skips both the durable wait and
-attempt lookups.
+For a full-tier outcome, the chart joins `attempt_history` on task ID, final attempt number and update time.
+The join starts at the beginning of the period. PostgreSQL can read the two time indexes in order
+or look up an individual attempt. The chart counts each outcome once, even if two rows match.
+For a fast-tier outcome with a claim, the chart uses the worker on the outcome itself.
+
+If no worker matches, the chart checks the newest retained attempt for the same task.
+It checks up to the previous attempt for a live task and the final attempt for a terminal task.
+This lookup can check every history partition. The attempt can predate the chart window.
+Without a worker filter or worker groups, the chart skips both the durable wait and attempt lookups.
 
 The function returns the complete version 1 activity JSON document.
 `dashboard_iso_v1` renders the UTC bucket timestamps. The wire validator limits each string filter
