@@ -74,8 +74,32 @@ header span::before {
   margin-bottom: 10px;
   border-block: 1px solid var(--line);
 }
-.recorder span {
+.recorder span,
+.links span {
   flex: 1 1 260px;
+}
+.links {
+  padding: 9px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+}
+.links strong {
+  color: var(--ink);
+}
+.switch {
+  display: flex;
+  gap: 3px;
+  background: var(--surface);
+  border-radius: 7px;
+  padding: 3px;
+}
+.switch button[aria-pressed="false"] {
+  background: transparent;
+  border-color: transparent;
+}
+.switch button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 600;
 }
 .recorder label {
   margin: 0;

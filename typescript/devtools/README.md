@@ -120,7 +120,7 @@ The server closes a stream if its output queue would exceed 2 MiB. Reconnect wit
 
 ## Link requests to committed tasks
 
-This optional server protocol does not start browser capture. The current panel records task metadata only.
+This optional server protocol does not start browser capture. The [Chrome panel](../devtools-extension/README.md#link-requests-from-this-tab) asks separately for consent.
 Use the same HTTPS endpoint and JSON format as for inspection. The adapter and the extension have different credentials.
 
 Generate a separate random 32-byte key for each local application. Encode it as unpadded base64url in `adapterKey`.
@@ -162,3 +162,25 @@ If the adapter is disabled, `requests`, `links` and `forget` return `404` to an 
 Only `accepted` identifies a new task. A visible existing task cannot prove that a replay or replacement committed.
 The server trusts the adapter for the request association, outcome and commit confirmation. It cannot detect a dishonest adapter.
 An adapter credential or a request ID alone never authorizes a task read. Timing and shared trace IDs are not evidence of a link.
+
+## Enable the browser integration
+
+Use the private workspace build for local development. There is no published package. Import the browser entry point in the top-level application page only.
+Install it once per document. Importing the module does not start the integration or change global `fetch`.
+
+```ts
+import { installRequestLinks } from "@stablemates/workhorse-devtools/browser";
+
+const links = installRequestLinks();
+const request = new Request("/orders", { method: "POST", redirect: "error" });
+const response = await links.fetch(request);
+```
+
+Use the helper only for requests that already reject redirects. Call `links.close()` when you remove the integration.
+The helper adds `X-Workhorse-Request-Id` only to supported HTTP or HTTPS requests to the same origin. It does not replace existing headers.
+It skips requests with `no-cors` mode, a used body, or an existing ID. Do not reuse or forward the header, including in service workers.
+Do not log this header. The application adapter must read it from the individual request and follow the report procedure above.
+If the helper has no ID, it sends the original request without waiting. It never retries an application request.
+
+The page exposes `workhorseRequestLinksV1` for the DevTools handoff. Only use this integration with a trusted local application.
+Page scripts can see or copy IDs. An ID cannot read tasks, but a dishonest page or adapter can misattribute a request.

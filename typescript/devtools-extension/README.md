@@ -1,6 +1,6 @@
 # Workhorse for Chrome DevTools
 
-Use this development build to inspect task metadata from one local Workhorse application. It does not record browser activity or change tasks.
+Use this development build to inspect task metadata from one local Workhorse application. It cannot change tasks. Request linking is optional.
 
 ## Load the extension
 
@@ -29,7 +29,7 @@ The panel shows all tasks in the approved queues, not only tasks from this tab. 
 Connecting does not start a recording. The extension never starts one automatically on a later visit.
 
 1. Check the application and queues. Select **Record tasks** to replace the manual snapshot and start sampling.
-2. Keep DevTools open. Recording continues when you select a different panel. The extension does not capture clicks, requests, or page content.
+2. Keep DevTools open. Recording continues when you select a different panel. Recording alone does not link requests.
 3. To keep the recording during a reload, select **Keep on same-origin navigation**. Otherwise navigation stops and clears the recording. A different origin always ends the connection.
 4. Select **Pause** to close the stream and freeze the rows. If a task finishes later, its row does not change.
 5. To save rows, filter the paused view and select **Export visible JSON**. The extension checks access again before it starts the download.
@@ -44,10 +44,32 @@ If replay is unavailable, the panel reports a gap and replaces the rows. Each se
 About every five minutes, session renewal causes a gap. The new snapshot replaces the rows with up to 200 tasks.
 If the server refuses access or recovery fails, the panel clears the recording and disconnects.
 
-Filters do not limit collection. The JSON file contains only the matching rows, the gap count, the sampling indicator and the task limit flag.
+Filters do not limit collection. The JSON file contains the matching rows, the gap count, the sampling indicator and the task limit flag.
+An export from **This tab** also marks request coverage as partial. It omits request IDs and enqueue outcomes.
 The file includes task IDs, types and queue names. Check these fields before you share the file.
 The file does not include the filter, connection settings, credentials, or payloads.
 Clearing, navigating, disconnecting or reaching the paused session deadline cancels a pending export. The extension cannot remove an existing download.
+
+## Link requests from this tab
+
+Use a trusted local application. Configure the [application adapter and browser helper](../devtools/README.md#link-requests-to-committed-tasks) first.
+The server shows the option only if it has an adapter key. The page and the adapter must preserve the correct request ID.
+
+1. Start a task recording. Check the exact origin next to **Link requests**. Select that button to share temporary IDs with the page.
+2. Send requests through the browser helper. Only requests to the same origin that reject redirects can receive an ID.
+3. Select **This tab** for sampled tasks with a matching ID and an authorized report. Select **All tasks** to see the full sample.
+4. Select **Stop and clear links** to discard the links without stopping the task recording.
+
+Only `accepted` identifies a new task. A replay or replacement can link an existing task. The table shows distinct outcomes, not the number of requests.
+Task metadata comes from the approved queues. Links do not add tasks to the sample. Missing links do not prove that a request created no tasks.
+The extension does not read the network log, URLs of application requests, request bodies, cookies, clicks or key presses.
+It exchanges IDs with the helper in the inspected document. It checks only IDs that it issued and the helper consumed.
+
+The helper holds up to four IDs for 20 seconds. Without contact from DevTools, it stops adding IDs after three seconds.
+The extension checks up to eight pending IDs each second. It tracks up to 48 issued IDs for 60 seconds and keeps matches for the last 64 linked requests.
+Slow reports, bursts of requests and the last 65 seconds of a session can limit coverage. The extension does not issue new IDs during that interval.
+Pause, stream recovery and session renewal stop linking. They keep verified matches. Select **Start new links** to replace them and give consent again.
+Navigation clears all links even if you keep the task recording. Revocation, disconnect and **Stop and clear** clear both.
 
 ## Access and storage
 
