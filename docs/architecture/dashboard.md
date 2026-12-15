@@ -1631,8 +1631,8 @@ the full name. The full group ID shows under the title. The detail shows these p
    who canceled it and why. An open group shows that it cannot finish until the application seals
    it.
 2. Callbacks: a link to each callback task, or the reason that the callback has no task yet. If
-   the callback has `failure`, the row says in red text that the enqueue failed at `failedAt` and
-   that Workhorse does not try it again. Under that text, it shows `code` and `message` as text.
+   the callback has `failure`, the row shows the time of the last failed enqueue in red text.
+   Under that text, it shows `code` and `message` as text.
    React escapes the error message, as it escapes each other stored error on the page.
 3. Member tasks: the columns #, Task, Type, Queue, State, Counted outcome, and Added, with pages
    of `pageSize` members.

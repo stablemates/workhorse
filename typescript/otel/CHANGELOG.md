@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.2 — 2026-12-15
+
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit. This release changes only the version of the OpenTelemetry package.
+The peer range on `@stablemates/workhorse` stays `>=1.0.0 <2.0.0`.
+
 ## 1.4.1 — 2026-12-15
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

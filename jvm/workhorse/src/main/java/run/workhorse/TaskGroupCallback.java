@@ -7,8 +7,8 @@ import org.jspecify.annotations.Nullable;
  * A requested callback of a task group.
  *
  * @param kind the callback kind
- * @param taskId the callback task, {@code null} until the group finishes, and {@code null} for the
- *     callback that the result does not select
+ * @param taskId the callback task, {@code null} until the enqueue succeeds, and {@code null} for
+ *     the callback that the result does not select
  * @param failure why the finished group did not enqueue this callback, or {@code null} when it did
  *     not fail
  */

@@ -1609,7 +1609,7 @@ export interface DashboardTaskGroupCallback {
   taskId: string | null;
   /**
    * Why the finished group could not enqueue this callback, from its newest `callback_failed`
-   * event. No routine tries the callback again (ADR 0095). Only the group detail and the cancel
+   * event. A successful retry clears the failure. Only the group detail and the cancel
    * answer carry it, and only for a callback with no task. Absent when the installed schema
    * predates version 97, and in the group list.
    */

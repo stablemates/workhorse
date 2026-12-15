@@ -556,7 +556,7 @@ describe("task group pages", () => {
     );
     const summary = callbackFailureSummary({ code: "0A000", message: "", failedAt });
     expect(summary).toBe(
-      `Not enqueued. The enqueue failed at ${formatExact(failedAt)}, and Workhorse does not try it again.`,
+      `Not enqueued. The last enqueue attempt failed at ${formatExact(failedAt)}.`,
     );
     expect(markup).toContain(summary);
     expect(markup).toContain("0A000</code>");
@@ -566,7 +566,7 @@ describe("task group pages", () => {
     expect(markup).toContain(`/workhorse/task?id=${callbackId}`);
     // The result selects no onFailure callback, so it has no failure.
     expect(markup).toContain("Not enqueued, because every member task succeeded");
-    expect(markup.match(/Not enqueued\. The enqueue failed/g)).toHaveLength(1);
+    expect(markup.split(summary)).toHaveLength(2);
   });
 
   it("shows no failure for a callback read from a schema below version 97", () => {
@@ -589,7 +589,7 @@ describe("task group pages", () => {
       }),
     );
     expect(markup).toContain("Not enqueued. The group events tell why.");
-    expect(markup).not.toContain("The enqueue failed");
+    expect(markup).not.toContain("The last enqueue attempt failed");
   });
 
   it("does not restart an in-flight cancel capability probe when the list refreshes with the same group", async () => {

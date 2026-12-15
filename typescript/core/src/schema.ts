@@ -998,6 +998,14 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "bound the dashboard activity lookup by task and attempt",
     kind: "additive",
   },
+  {
+    fromVersion: 138,
+    toVersion: 139,
+    file: "0140-retry-task-group-callbacks.sql",
+    description: "retry failed task group callback enqueues",
+    kind: "additive",
+    execution: "nontransactional",
+  },
 ];
 
 /**

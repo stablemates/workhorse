@@ -450,7 +450,7 @@ _MAX_TASK_GROUP_ADD = 1_000
 type TaskGroupState = Literal["open", "sealed", "finished"]
 """``open`` accepts tasks. ``sealed`` accepts tasks only from a running member task.
 
-``finished`` means every member task is finished and the callbacks are enqueued.
+``finished`` means every member task is finished. A callback can still wait for an enqueue retry.
 """
 type TaskGroupResult = Literal["succeeded", "failed"]
 type TaskGroupCallbackKind = Literal["on_finish", "on_success", "on_failure"]
@@ -483,8 +483,8 @@ class TaskGroupCallbackFailure:
     """Why a finished group did not enqueue a callback.
 
     The enqueue at the finish failed, for example because an operator moved the callback queue to
-    the fast tier and the request has a concurrency key. Workhorse does not try the callback again.
-    Retention deletes this record with the group.
+    the fast tier and the request has a concurrency key. A successful enqueue retry clears the
+    failure.
     """
 
     # The SQLSTATE of the enqueue error.
@@ -498,7 +498,7 @@ class TaskGroupCallback:
     """A requested callback, and the task the finished group enqueued for it."""
 
     kind: TaskGroupCallbackKind
-    # None until the group finishes, and None for the callback that the result does not select.
+    # None until the enqueue succeeds. Stays None if the result does not select this callback.
     task_id: str | None
     # Set only when the finished group failed to enqueue this callback.
     failure: TaskGroupCallbackFailure | None = None

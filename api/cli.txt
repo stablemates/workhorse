@@ -1345,7 +1345,7 @@ interface TaskGroup {
 
 interface TaskGroupCallback {
   kind: TaskGroupCallbackKind;
-  /** Null until the group finishes, and null for the callback that the result does not select. */
+  /** Null until the enqueue succeeds. Stays null if the result does not select this callback. */
   taskId: string | null;
   /** Present only when the finished group failed to enqueue this callback. */
   failure?: TaskGroupCallbackFailure;

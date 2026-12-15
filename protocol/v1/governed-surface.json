@@ -4401,6 +4401,8 @@
       "retire_history_day_v1",
       "retire_history_partitions_v1",
       "retry_delay_v1",
+      "retry_due_task_group_callbacks_internal_v1",
+      "retry_task_group_callbacks_v1",
       "revert_queue_health_policy_v1",
       "save_terminal_hold_ends_internal_v1",
       "seal_task_group_internal_v1",

@@ -35,7 +35,7 @@ const identity = `
     )`;
 
 export const compatibility = `
-  SELECT ARRAY(SELECT version FROM workhorse.schema_version) = ARRAY[138]
+  SELECT ARRAY(SELECT version FROM workhorse.schema_version) = ARRAY[139]
      AND ARRAY(SELECT version FROM workhorse.protocol_version) = ARRAY[5] AS supported`;
 
 export function inspectionDatabase(input: InspectionProfile) {

@@ -2,10 +2,10 @@
 
 ## Current policy
 
-Schema version 6 is the migration baseline and schema version 138 is current. `sql/schema/current.sql` is the tracked source and
+Schema version 6 is the migration baseline and schema version 139 is current. `sql/schema/current.sql` is the tracked source and
 `sql/schema.sql` is a build artifact for published packages. `sql/releases/` holds the frozen
 clean-install artifact of every supported published release: `0006.sql` is 0.2.0, `0009.sql` is
-0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, `0112.sql` is 1.3.0, `0137.sql` is 1.4.0, and `0138.sql` is 1.4.1.
+0.2.1, `0023.sql` is 0.3.0, `0024.sql` is 0.4.0, `0043.sql` is 0.5.0, `0052.sql` is 0.6.0, `0064.sql` is 0.7.0, `0071.sql` is 0.8.0, `0073.sql` is 0.9.0, `0086.sql` is 0.10.0, `0089.sql` is 0.11.0, `0091.sql` is 0.12.0, `0104.sql` is 0.14.0, `0105.sql` is 0.15.0, `0106.sql` is 0.16.0, 0.17.0, and 1.0.0, `0109.sql` is 1.1.0, `0111.sql` is 1.2.0, `0112.sql` is 1.3.0, `0137.sql` is 1.4.0, `0138.sql` is 1.4.1, and `0139.sql` is 1.4.2.
 `sql/migrations/` holds the ordered steps that carry a baseline installation forward to the current
 version; each new schema version adds one more step there.
 
@@ -222,13 +222,20 @@ Migration 0138 sends a `DO` statement outside a transaction. The `COMMIT` inside
 ends each batch of up to 5,000 outcomes. It is not a top-level transaction command.
 If the step stops, the version stays at 136. A retry skips outcomes that already have a queue name.
 
+Migration 0140 waits up to 5 seconds for the lock to add two nullable columns to `task_group`.
+The statement sets this limit even if you configure a different lock timeout in the runner.
+The error message can show the configured timeout instead of the 5-second limit.
+It releases the lock before it builds `task_group_callback_retry_idx` concurrently. It checks for
+an invalid index before and after the build. If the step stops, the version stays at 138. A rerun
+keeps the columns, a valid index and any retry schedule that a group already has.
+
 Such a step buys availability with atomicity, and the resume semantics follow from that:
 
 1. The starting-version guard runs first, so a database at the wrong version is never touched. It
    cannot be held across the body, because the body runs outside the transaction that would hold
    it.
-2. The runner sends each statement of the body on its own, outside any transaction. `lock_timeout`
-   is not set, because the statements such a step exists for take a lock that does not block writes.
+2. The runner sends each statement of the body on its own, outside an explicit transaction.
+   The runner does not set `lock_timeout` for the body. A statement can set its own local limit.
 3. Bookkeeping runs last, in its own transaction, behind the advisory lock and behind a repeat of
    the guard. A peer migrator that got there first wins the step; this one fails the guard, and the
    runner accepts that outcome as the peer's success.

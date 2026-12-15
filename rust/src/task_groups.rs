@@ -31,7 +31,7 @@ pub const MAX_TASK_GROUP_DRIFT_LIMIT: u32 = 10_000;
 
 string_enum!(
     /// `open` accepts tasks. `sealed` accepts tasks only from a running member task. `finished`
-    /// means every member task is finished and the callbacks are enqueued.
+    /// means every member task is finished. A callback can still wait for an enqueue retry.
     #[non_exhaustive]
     TaskGroupState {
         Open => "open",
@@ -139,7 +139,7 @@ pub struct TaskGroupCounts {
 
 /// Why a finished group did not enqueue a callback. The enqueue at the finish failed, for example
 /// because an operator moved the callback queue to the fast tier and the request has a concurrency
-/// key. Workhorse does not try the callback again. Retention deletes this record with the group.
+/// key. A successful enqueue retry clears the failure.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TaskGroupCallbackFailure {
@@ -154,7 +154,7 @@ pub struct TaskGroupCallbackFailure {
 #[non_exhaustive]
 pub struct TaskGroupCallback {
     pub kind: TaskGroupCallbackKind,
-    /// `None` until the group finishes, and `None` for the callback the result does not select.
+    /// `None` until the enqueue succeeds. Stays `None` if the result does not select this callback.
     pub task_id: Option<Uuid>,
     /// `Some` only when the finished group failed to enqueue this callback.
     pub failure: Option<TaskGroupCallbackFailure>,

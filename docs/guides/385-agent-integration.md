@@ -152,7 +152,7 @@ each part.
 ### Install the schema from your deployment
 
 For an existing database, [check role grants before migration](../upgrading.md#function-grants-for-restricted-callers).
-Pause callers that will lack access. A group can finish without its callback. A later grant does not retry it.
+Pause callers that will lack access. A group can finish without its callback. Check for pending retries before you replace the work.
 
 Install the schema in a deployment step. Do not install it when the application starts. A
 TypeScript project runs the binary of its own dependency:
@@ -177,7 +177,7 @@ with 1.1.0 or earlier has none either, and it has no `workhorse-schema` command.
 version in the command. This version must be equal to the SDK version of the application:
 
 ```bash
-npx --package @stablemates/workhorse@1.4.1 workhorse schema install
+npx --package @stablemates/workhorse@1.4.2 workhorse schema install
 ```
 
 The machine that runs the deployment needs Node.js for this command. [the compatibility reference](../compatibility.md#supported-versions)
@@ -205,13 +205,13 @@ The Ruby SDK also needs the `connection_pool` gem.
 Maven Central serves the three JVM artifacts from `0.9.0`. A Gradle build adds the Java core:
 
 ```groovy
-implementation("run.workhorse:workhorse:1.4.1")
+implementation("run.workhorse:workhorse:1.4.2")
 ```
 
 A Maven build adds the Java core:
 
 ```xml
-<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.4.1</version></dependency>
+<dependency><groupId>run.workhorse</groupId><artifactId>workhorse</artifactId><version>1.4.2</version></dependency>
 ```
 
 For Kotlin, use the artifact ID `workhorse-kotlin`. For Spring Boot, add

@@ -158,7 +158,7 @@ export const groupStates = {
       [
         ["external", "cannot finish", "it never expires"],
         ["external", "waits", "for each pending member"],
-        ["backend", "callbacks enqueued", "one time"],
+        ["backend", "callback enqueue", "can retry"],
       ],
     ];
     cells.forEach((row, rowIndex) => {
@@ -188,7 +188,7 @@ export const groupStatesNarrow = {
       [
         ["open", "store", "Queue.createTaskGroup", "the app and members can add"],
         ["sealed", "store", "Queue.sealTaskGroup", "only a running member can add"],
-        ["finished", "focal", "the last member is finished", "callbacks enqueued one time"],
+        ["finished", "focal", "the last member is finished", "callback enqueue can retry"],
       ],
       ["An open group cannot finish. If the app", "does not seal it, the callbacks never run."],
     );

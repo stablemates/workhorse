@@ -16,8 +16,7 @@ A group has one of three states in `task_group.state`:
 1. `open`: the group accepts new member tasks.
 2. `sealed`: the group accepts new member tasks only from a running member task. A canceled group
    is `sealed` until it finishes, and it accepts no task.
-3. `finished`: every member task is finished. Workhorse enqueued the callbacks in the transaction
-   that set this state.
+3. `finished`: every member task is finished. A callback can still wait for an enqueue retry.
 
 `create_task_group_v2` creates an `open` group. `seal_task_group_v2` changes `open` to `sealed`.
 If no member task is pending at the seal, the same call changes the group to `finished`. A seal of
@@ -50,8 +49,8 @@ Five changes can change the members or the state of a group: an add, a seal, a c
 outcome, and a purge of a member task. The `task_group` row orders the add, the seal, the cancel,
 and the finish. The table below also lists the delete of a finished group, the drift repair, and the
 finish itself. Only
-`finish_task_group_internal_v1` changes a group from `sealed` to `finished`, and it enqueues the
-callbacks in the same transaction. Thus each callback is enqueued one time.
+`finish_task_group_internal_v1` changes a group from `sealed` to `finished`. It tries to enqueue the
+selected callbacks in that transaction. A retry takes the same group lock but does not finish the group again.
 
 Every change takes its locks in one order: first the runtime rows of tasks, then shard rows in the
 order `(group_id, shard)`, then group rows in identity order.
@@ -65,6 +64,7 @@ order `(group_id, shard)`, then group rows in identity order.
 | Delete of a finished group | All shard rows, with `SKIP LOCKED`                         | Always, with `SKIP LOCKED`                       |
 | Drift repair               | All shard rows                                             | Always                                           |
 | Finish                     | Read without a lock                                        | The caller holds the lock                        |
+| Callback retry on a tick   | None                                                       | Always, with `SKIP LOCKED`                       |
 
 ¹ A member add locks the runtime row of its member task with the runtime rows of the prerequisites,
 in identity order.
@@ -145,6 +145,8 @@ before the shard rows, in the order that completion locks them.
 | `total_count integer`                                  | 0 through 100,000; 0 until the group is `finished`                     |
 | `succeeded_count`, `failed_count`, `canceled_count`    | Non-negative; their sum is at most `total_count`; 0 until `finished`   |
 | `on_finish`, `on_success`, `on_failure jsonb`          | The callback enqueue requests; each is a JSON object or null           |
+| `callback_failures smallint`                           | Failed rounds, including the first enqueue; null after success         |
+| `callback_retry_at timestamptz`                        | Next enqueue attempt, or null when no retry is scheduled               |
 | `created_at`, `sealed_at`, `finished_at`, `updated_at` | `sealed_at` is set from `sealed` on; `finished_at` only when finished  |
 | `canceled_at`, `canceled_by`, `cancel_reason`          | All set or all null; actor 1 through 200 characters; reason 1 to 2,000 |
 | `shard_count smallint`                                 | N, the number of shard rows; set at the create and never changed       |
@@ -255,13 +257,32 @@ fails with a SQLSTATE that does not start with `40` or `57`, the function writes
 and the transaction that wrote the last member outcome continues. A callback can be on any queue,
 the fast tier included. Its payload is the payload the caller gave.
 
-No routine tries a failed callback again. The finish acts only on a sealed group, the repair phase of
-`maintain_task_groups_v1` selects only sealed groups, and `repair_task_group_internal_v1` returns at
-once for a finished group. The create already proved that the request can enqueue, so a later
-failure comes from a change by an operator, for example a move of the callback queue to the fast
-tier when the request has a `concurrencyKey`. A retry would try a request that the new
-configuration refuses each time. The snapshot shows the failure instead
-([ADR 0095](../decisions/0095-add-task-groups-with-completion-callbacks.md), amendment of SM-1955).
+On schema 139, the same transaction schedules up to 10 retries for the group. The first delay is
+5 seconds. Each subsequent delay is four times the previous delay, up to 1 hour. One failed round
+counts once even if both enqueues fail. A successful enqueue and its `task_group_callback` row
+commit together. A retry skips each kind with a row, even if a purge removed its task. Thus each
+kind produces at most one task. The task handler can still run more than once.
+
+The recovery phase of `tick_v1` calls `retry_due_task_group_callbacks_internal_v1` after child
+cancellations. It reads `task_group_callback_retry_idx` in due time and ID order. It locks up to
+`p_recover_limit` groups, with a minimum of 1 and a maximum of 8. It skips locked groups.
+Only read committed and its PostgreSQL equivalent, read uncommitted, run retries. At these levels
+the enqueue takes no queue tier row lock after the group lock. The retry sets `lock_timeout` to
+50 ms. A lock timeout defers a busy enqueue for 5 seconds without counting a failure if no other
+callback failed. A transaction error that escapes the enqueue rolls back that group's retry.
+The tick defers it and records the first such error as `callbackError` in the maintenance run.
+This does not change lease recovery counts or errors. Ordinary failures stay in the group events.
+Repeated deferrals do not use up the retry limit. A persistent lock or transaction error can
+prevent retention from deleting the group until you correct the cause.
+
+The snapshot shows the latest failure until the callback has a task. Check `callback_retry_at`
+before manual recovery. A null time and a failure mean that Workhorse has no retry scheduled.
+After you correct the cause, check that no application has already done the work. Call
+`SELECT workhorse.retry_task_group_callbacks_v1($1::uuid)` before retention deletes the group.
+This is an internal helper for schema 139, outside the SQL protocol compatibility promise.
+It returns `true` only when it schedules a new series for a finished group with a missing failed
+callback. The first retry is due immediately. Earlier failures need this explicit request
+([ADR 0095](../decisions/0095-add-task-groups-with-completion-callbacks.md)).
 
 ## Add
 
@@ -420,7 +441,7 @@ calls `maintain_task_groups_v1(p_outcome_before, p_limit)` with the cutoff of
    probe at its first live member.
 2. If `terminal_outcome_retention_days` is set, it deletes at most `p_limit` finished groups whose
    `finished_at` is before the cutoff and whose callback tasks have no live runtime row in either
-   tier. For each group, it locks all shard rows, then the group row, with `SKIP LOCKED`, and it
+   tier. It excludes groups with a scheduled retry. It locks all shard rows, then the group row, with `SKIP LOCKED`, and it
    skips the group if one of these rows is locked. The delete cascades to the shard, membership,
    callback, and event rows.
 

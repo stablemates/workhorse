@@ -318,3 +318,25 @@ seal, cancel, both create forms, and the group link of the handler context.
 - A group has no tags or metadata. A key and value filter is a larger contract than a name.
 - A name is not an idempotency key. An idempotent group create is a separate feature, with its own
   lock and retention questions.
+
+## Amendment: retry failed callback enqueues (2026-12-15)
+
+This replaces the no-retry decision of November 11 and the callback timing rule in ADR 0096.
+A client needed a cleanup routine because a finished group could lose a callback. A queue change
+is not the only cause. A temporary lock timeout or a missing grant can also prevent the enqueue.
+Do not roll back the last member outcome. Keep the first attempt in the same transaction and
+record a retry time on the group if that attempt fails. The tick retries only missing kinds.
+The group lock and the unique callback row prevent a second task for the same kind.
+
+Bound retries because a stored request can remain invalid. Keep the latest failure visible and
+hold the group until the series ends. A callback can run hours later, after another callback.
+Its handler must tolerate repeated execution. Use a separate SQL request to restart retries
+after repair. No SDK change is necessary. Use the database audit log for that request. It changes
+the schedule, not the group result, and adds no event kind that an earlier reader cannot decode.
+
+Migration 0140 does not retry historical failures automatically. An application may already have
+replaced them. Before migration, make any replacement path idempotent with the callback.
+The group result, failure fields and tick response stay the same. Only new failures schedule work.
+This is a patch fix for a lost enqueue. It does not change a governed signature or give a
+handler an exactly-once guarantee. The SQL request for manual recovery is an internal helper,
+not a new SDK operation or a stable SQL protocol entry.

@@ -852,11 +852,10 @@ export function callbackPendingReason(
 }
 
 /**
- * Why a finished group has no task for a callback that it selected: the enqueue failed. Workhorse
- * does not try the callback again (ADR 0095). A read on a schema below version 97 has no failure.
+ * A read on a schema below version 97 has no failure.
  */
 export function callbackFailureSummary(failure: DashboardTaskGroupCallbackFailure): string {
-  return `Not enqueued. The enqueue failed at ${formatExact(failure.failedAt)}, and Workhorse does not try it again.`;
+  return `Not enqueued. The last enqueue attempt failed at ${formatExact(failure.failedAt)}.`;
 }
 
 export function TaskGroupDetailView({

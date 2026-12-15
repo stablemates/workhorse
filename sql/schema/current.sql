@@ -2047,6 +2047,8 @@ CREATE TABLE IF NOT EXISTS workhorse.task_group (
   pending_shard_count integer NOT NULL DEFAULT 0,
   -- A label for a person (ADR 0095). Only create_task_group_v2 writes it, and it checks the value.
   name text,
+  callback_failures smallint,
+  callback_retry_at timestamptz,
   CONSTRAINT task_group_counts_check CHECK (
     succeeded_count + failed_count + canceled_count <= total_count
   ),
@@ -2076,6 +2078,8 @@ CREATE INDEX IF NOT EXISTS task_group_sealed_idx
   ON workhorse.task_group (sealed_at, id) WHERE state = 'sealed';
 CREATE INDEX IF NOT EXISTS task_group_finished_idx
   ON workhorse.task_group (finished_at, id) WHERE state = 'finished';
+CREATE INDEX IF NOT EXISTS task_group_callback_retry_idx
+  ON workhorse.task_group (callback_retry_at, id) WHERE callback_retry_at IS NOT NULL;
 -- The dashboard group list with a state filter reads this index newest first.
 CREATE INDEX IF NOT EXISTS task_group_state_created_idx
   ON workhorse.task_group (state, created_at, id);
@@ -19368,6 +19372,37 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.retry_due_task_group_callbacks_internal_v1(p_limit integer)
+RETURNS jsonb
+LANGUAGE plpgsql
+SET lock_timeout = '50ms'
+AS $$
+DECLARE
+  v_group_id uuid;
+  v_now timestamptz := clock_timestamp();
+  v_error jsonb;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RETURN NULL;
+  END IF;
+  FOR v_group_id IN
+    SELECT id FROM workhorse.task_group
+     WHERE callback_retry_at <= v_now
+     ORDER BY callback_retry_at, id
+     LIMIT LEAST(8, GREATEST(1, p_limit)) FOR UPDATE SKIP LOCKED
+  LOOP
+    BEGIN
+      PERFORM workhorse.finish_task_group_internal_v1(v_group_id);
+    EXCEPTION WHEN OTHERS THEN
+      v_error := COALESCE(v_error, jsonb_build_object('code', SQLSTATE, 'message', SQLERRM));
+      UPDATE workhorse.task_group SET callback_retry_at = clock_timestamp() + interval '5 seconds'
+       WHERE id = v_group_id;
+    END;
+  END LOOP;
+  RETURN v_error;
+END;
+$$;
+
 CREATE OR REPLACE FUNCTION workhorse.tick_v1(
   p_promote_limit integer DEFAULT 1000, p_recover_limit integer DEFAULT 1000
 ) RETURNS TABLE (
@@ -19387,6 +19422,7 @@ DECLARE
   v_lease_recovery_started_at timestamptz;
   v_scan_leases boolean;
   v_delivery_error jsonb;
+  v_callback_error jsonb;
 BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtextextended('workhorse:tick', 0)) THEN
     RETURN QUERY VALUES
@@ -19483,6 +19519,11 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_delivery_error := jsonb_build_object('code', SQLSTATE, 'message', SQLERRM);
   END;
+  BEGIN
+    v_callback_error := workhorse.retry_due_task_group_callbacks_internal_v1(p_recover_limit);
+  EXCEPTION WHEN OTHERS THEN
+    v_callback_error := jsonb_build_object('code', SQLSTATE, 'message', SQLERRM);
+  END;
   duration_ms := GREATEST(
     0, round(extract(epoch FROM clock_timestamp() - v_started_at) * 1000)::integer
   );
@@ -19494,6 +19535,10 @@ BEGIN
   IF v_delivery_error IS NOT NULL THEN
     v_had_error := true;
     v_phases := jsonb_set(v_phases, '{-1,deliveryError}', v_delivery_error);
+  END IF;
+  IF v_callback_error IS NOT NULL THEN
+    v_had_error := true;
+    v_phases := jsonb_set(v_phases, '{-1,callbackError}', v_callback_error);
   END IF;
   RETURN NEXT;
 
@@ -23577,6 +23622,8 @@ DECLARE
   v_requests jsonb[];
   v_index integer;
   v_task_id uuid;
+  v_failed boolean := false;
+  v_busy boolean := false;
 BEGIN
   UPDATE workhorse.task_group task_group
      SET state = 'finished',
@@ -23600,14 +23647,22 @@ BEGIN
      AND task_group.pending_shard_count = 0
      AND sums.succeeded + sums.failed + sums.canceled = sums.total
   RETURNING task_group.* INTO v_group;
-  IF NOT FOUND THEN RETURN; END IF;
-
-  INSERT INTO workhorse.task_group_event(group_id, event_type, details, occurred_at)
-  VALUES (p_group_id, 'finished', jsonb_build_object(
-    'result', v_group.result, 'total', v_group.total_count,
-    'succeeded', v_group.succeeded_count, 'failed', v_group.failed_count,
-    'canceled', v_group.canceled_count
-  ), v_now);
+  IF FOUND THEN
+    INSERT INTO workhorse.task_group_event(group_id, event_type, details, occurred_at)
+    VALUES (p_group_id, 'finished', jsonb_build_object(
+      'result', v_group.result, 'total', v_group.total_count,
+      'succeeded', v_group.succeeded_count, 'failed', v_group.failed_count,
+      'canceled', v_group.canceled_count
+    ), v_now);
+  ELSE
+    IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+      RETURN;
+    END IF;
+    SELECT * INTO v_group FROM workhorse.task_group
+     WHERE id = p_group_id AND state = 'finished' AND callback_retry_at <= v_now
+     FOR UPDATE SKIP LOCKED;
+    IF NOT FOUND THEN RETURN; END IF;
+  END IF;
 
   v_kinds := ARRAY['on_finish', CASE WHEN v_group.result = 'succeeded'
     THEN 'on_success' ELSE 'on_failure' END];
@@ -23615,6 +23670,10 @@ BEGIN
     THEN v_group.on_success ELSE v_group.on_failure END];
   FOR v_index IN 1..2 LOOP
     CONTINUE WHEN v_requests[v_index] IS NULL;
+    CONTINUE WHEN v_group.callback_retry_at IS NOT NULL AND EXISTS (
+      SELECT FROM workhorse.task_group_callback
+       WHERE group_id = p_group_id AND kind = v_kinds[v_index]
+    );
     BEGIN
       SELECT enqueued.task_id INTO STRICT v_task_id
         FROM workhorse.enqueue_batch_v1(jsonb_build_array(v_requests[v_index])) enqueued;
@@ -23627,12 +23686,54 @@ BEGIN
     EXCEPTION WHEN OTHERS THEN
       -- A lost race or a canceled statement belongs to the whole transaction.
       IF SQLSTATE LIKE '40%' OR SQLSTATE LIKE '57%' THEN RAISE; END IF;
+      IF SQLSTATE = '55P03' AND v_group.callback_retry_at IS NOT NULL THEN
+        v_busy := true;
+        CONTINUE;
+      END IF;
+      v_failed := true;
       INSERT INTO workhorse.task_group_event(group_id, event_type, details)
       VALUES (p_group_id, 'callback_failed', jsonb_build_object(
         'kind', v_kinds[v_index], 'code', SQLSTATE, 'message', SQLERRM
       ));
     END;
   END LOOP;
+  IF v_failed THEN
+    UPDATE workhorse.task_group
+       SET callback_failures = COALESCE(callback_failures, 0) + 1,
+           callback_retry_at = CASE WHEN COALESCE(callback_failures, 0) < 10 THEN
+             clock_timestamp() + make_interval(secs => LEAST(3600, 5 * 4 ^ COALESCE(callback_failures, 0)))
+           END
+     WHERE id = p_group_id;
+  ELSIF v_busy THEN
+    UPDATE workhorse.task_group SET callback_retry_at = clock_timestamp() + interval '5 seconds'
+     WHERE id = p_group_id;
+  ELSIF v_group.callback_retry_at IS NOT NULL THEN
+    UPDATE workhorse.task_group SET callback_failures = NULL, callback_retry_at = NULL
+     WHERE id = p_group_id;
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.retry_task_group_callbacks_v1(p_group_id uuid)
+RETURNS boolean
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM 1 FROM workhorse.task_group
+   WHERE id = p_group_id AND state = 'finished' AND callback_retry_at IS NULL
+   FOR UPDATE;
+  IF NOT FOUND THEN RETURN false; END IF;
+  UPDATE workhorse.task_group
+     SET callback_failures = 1, callback_retry_at = clock_timestamp()
+   WHERE id = p_group_id AND EXISTS (
+     SELECT FROM workhorse.task_group_event event
+      WHERE event.group_id = p_group_id AND event.event_type = 'callback_failed'
+        AND NOT EXISTS (
+          SELECT FROM workhorse.task_group_callback callback
+           WHERE callback.group_id = p_group_id AND callback.kind = event.details->>'kind'
+        )
+   );
+  RETURN FOUND;
 END;
 $$;
 
@@ -24895,6 +24996,7 @@ BEGIN
       SELECT task_group.id, task_group.shard_count, task_group.finished_at
         FROM workhorse.task_group task_group
        WHERE task_group.state = 'finished'
+         AND task_group.callback_retry_at IS NULL
          AND task_group.finished_at < p_outcome_before
          AND NOT EXISTS (
                SELECT 1
@@ -24917,8 +25019,15 @@ BEGIN
       CONTINUE WHEN v_locked < v_shard_count;
       PERFORM 1 FROM workhorse.task_group task_group
        WHERE task_group.id = v_group_id
+         AND task_group.callback_retry_at IS NULL
        FOR UPDATE SKIP LOCKED;
       CONTINUE WHEN NOT FOUND;
+      CONTINUE WHEN EXISTS (
+        SELECT FROM workhorse.task_group_callback callback
+         WHERE callback.group_id = v_group_id
+           AND (EXISTS (SELECT FROM workhorse.task_runtime WHERE task_id = callback.task_id)
+             OR EXISTS (SELECT FROM workhorse.fast_task_runtime WHERE task_id = callback.task_id))
+      );
       -- The membership rows go with the group, and they hold each member that stays until the
       -- group finished. The delete saves that finish on those members first (ADR 0122). The write
       -- never waits. If another transaction holds the outcome of a member, the group stays for a
@@ -31027,7 +31136,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[138] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[139] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31311,10 +31420,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (135, 'bound the first dashboard task cursor page'),
   (136, 'record the queue on full-tier task outcomes'),
   (137, 'index and count dashboard outcomes by state and queue'),
-  (138, 'bound the dashboard activity lookup by task and attempt')
+  (138, 'bound the dashboard activity lookup by task and attempt'),
+  (139, 'retry failed task group callback enqueues')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (138) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (139) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

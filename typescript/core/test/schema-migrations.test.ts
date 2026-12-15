@@ -1238,8 +1238,64 @@ describe("schema migrations", () => {
     expect(Object.values(migrated).filter((shape) => shape === null)).toEqual([]);
   });
 
-  it.each([134, 135, 136, 137])(
-    "keeps a checkpoint fork confirmation valid across dashboard upgrades from schema %i",
+  it("resumes the callback migration after a failed concurrent index build", async () => {
+    const pool = await installBeforeFork(138);
+    await pool.query(`ALTER TABLE workhorse.task_group ADD COLUMN callback_failures smallint,
+      ADD COLUMN callback_retry_at timestamptz`);
+    await pool.query("SELECT * FROM workhorse.create_task_group_v1('{}', '[]', true)");
+    await pool.query("SELECT * FROM workhorse.create_task_group_v1('{}', '[]', true)");
+    await expect(
+      pool.query(
+        "CREATE UNIQUE INDEX CONCURRENTLY task_group_callback_retry_idx ON workhorse.task_group (state)",
+      ),
+    ).rejects.toMatchObject({ code: "23505" });
+    await expect(migrateSchema(pool)).rejects.toMatchObject({
+      cause: {
+        message: expect.stringContaining(
+          "DROP INDEX CONCURRENTLY IF EXISTS workhorse.task_group_callback_retry_idx",
+        ),
+      },
+    });
+    expect((await pool.query("SELECT version FROM workhorse.schema_version")).rows).toEqual([
+      { version: 138 },
+    ]);
+    await pool.query("DROP INDEX CONCURRENTLY workhorse.task_group_callback_retry_idx");
+    await migrateSchema(pool);
+    const index = await pool.query(`SELECT indisvalid, indisready FROM pg_index
+      WHERE indexrelid = 'workhorse.task_group_callback_retry_idx'::regclass`);
+    expect(index.rows).toEqual([{ indisvalid: true, indisready: true }]);
+  });
+
+  it("retries a pre-upgrade callback failure only on operator request", async () => {
+    const pool = await installBeforeFork(138);
+    const { rows } = await pool.query<{ group_id: string; task_id: string }>(
+      `SELECT group_id, task_id FROM workhorse.create_task_group_v1(
+        '{"onFailure":{"queue":"notify","type":"done","payload":{},"concurrencyKey":"org"}}',
+        '[{"queue":"work","type":"member","payload":{}}]', true)`,
+    );
+    const { group_id, task_id } = rows[0]!;
+    await pool.query("SELECT workhorse.set_queue_tier_v1('notify','fast','operator','change')");
+    await pool.query("SELECT workhorse.cancel_v1($1,'operator','stop')", [task_id]);
+    await migrateSchema(pool);
+    await pool.query("SELECT workhorse.set_queue_tier_v1('notify','full','operator','restore')");
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    const snapshot = () =>
+      pool.query("SELECT callbacks FROM workhorse.get_task_group_v1($1)", [group_id]);
+    await expect(snapshot()).resolves.toMatchObject({
+      rows: [{ callbacks: { on_failure: { taskId: null, failure: { code: "P1007" } } } }],
+    });
+    const schedule = () =>
+      pool.query("SELECT workhorse.retry_task_group_callbacks_v1($1) AS scheduled", [group_id]);
+    await expect(schedule()).resolves.toMatchObject({ rows: [{ scheduled: true }] });
+    await expect(schedule()).resolves.toMatchObject({ rows: [{ scheduled: false }] });
+    await pool.query("SELECT * FROM workhorse.tick_v1()");
+    expect((await snapshot()).rows).toEqual([
+      { callbacks: { on_failure: { taskId: expect.any(String) } } },
+    ]);
+  });
+
+  it.each([134, 135, 136, 137, 138])(
+    "keeps a checkpoint fork confirmation valid across upgrades from schema %i",
     async (version) => {
       const pool = await installBeforeFork(version);
       const { task_id, fence_token } = await claimForForkGrant(pool, "cursor-upgrade");

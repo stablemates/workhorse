@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 138 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 139 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 138 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 139 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0139`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0140`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 138.
+- An installed version below the baseline 6 or above the current 139.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -160,6 +160,10 @@ raise the SDK floor. The new dashboard accepts the earlier response without `cou
 
 Migration 0139 limits the [activity chart](dashboard.md#activity) worker lookup to the selected tasks.
 It adds no routing field, admission rule or durable record. The checkpoint fork preview accepts only schema 138.
+
+Migration 0140 schedules [callback retries](task-groups.md#create-and-callbacks) on finished groups.
+The preview accepts only schema 139. A retry creates the same callback record and fork barrier
+as the first enqueue. No task inherits the retry schedule.
 
 Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-and-errors).
 
@@ -5014,7 +5018,7 @@ it, the consumer type-checks it under the same strict settings.
 | `go`           | `go get github.com/stablemates/workhorse/go`                          |
 | `rust`         | `cargo add workhorse`                                                 |
 | `schema`       | `npm exec --no -- workhorse schema install`                           |
-| `schemaPinned` | `npx --package @stablemates/workhorse@1.4.1 workhorse schema install` |
+| `schemaPinned` | `npx --package @stablemates/workhorse@1.4.2 workhorse schema install` |
 
 The four language commands have no version. The two schema commands are the deployment tool, not an
 adoption step. Their version must be equal to the SDK that the application depends on:
