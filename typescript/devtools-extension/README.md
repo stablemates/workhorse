@@ -24,15 +24,41 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 
 The panel shows all tasks in the approved queues, not only tasks from this tab. The snapshot is not a history. It can miss short fast-tier tasks.
 
+## Record tasks
+
+Connecting does not start a recording. The extension never starts one automatically on a later visit.
+
+1. Check the application and queues. Select **Record tasks** to replace the manual snapshot and start sampling.
+2. Keep DevTools open. Recording continues when you select a different panel. The extension does not capture clicks, requests, or page content.
+3. To keep the recording during a reload, select **Keep on same-origin navigation**. Otherwise navigation stops and clears the recording. A different origin always ends the connection.
+4. Select **Pause** to close the stream and freeze the rows. If a task finishes later, its row does not change.
+5. To save rows, filter the paused view and select **Export visible JSON**. The extension checks access again before it starts the download.
+6. Select **Resume** to replace the rows with a new snapshot. The panel counts the pause as a gap. Select **Stop and clear** to discard the recording instead.
+
+The server samples task state at one-second intervals. The panel starts with up to 200 tasks. It keeps the last observed metadata for up to 1,000 task IDs in memory.
+At the limit, each new ID replaces the least recently updated row. A missing row does not imply completion or cancellation.
+The panel does not store each transition. Short fast-tier tasks can finish between samples.
+
+After an interruption, the panel requests changes after the last continuous sequence. It hides the rows during recovery.
+If replay is unavailable, the panel reports a gap and replaces the rows. Each session has a separate replay buffer.
+About every five minutes, session renewal causes a gap. The new snapshot replaces the rows with up to 200 tasks.
+If the server refuses access or recovery fails, the panel clears the recording and disconnects.
+
+Filters do not limit collection. The JSON file contains only the matching rows, the gap count, the sampling indicator and the task limit flag.
+The file includes task IDs, types and queue names. Check these fields before you share the file.
+The file does not include the filter, connection settings, credentials, or payloads.
+Clearing, navigating, disconnecting or reaching the paused session deadline cancels a pending export. The extension cannot remove an existing download.
+
 ## Access and storage
 
 The DevTools page checks the inspected origin with a fixed expression. It sends no credentials or task data to the inspected page.
 The extension stores a nonextractable signing key in IndexedDB. It keeps the grant reference, session token, and task data only in memory.
-Switching panels keeps the connection. Navigation clears the view and cancels pending work.
+Switching panels keeps the connection. Navigation clears a manual snapshot and cancels pending reads.
 If the origin stays the same and no request is in progress, navigation keeps the approval. Otherwise, connect again.
 A new server instance requires new approval.
 
-The server checks access on each read. The extension does not poll for revocation. It clears a snapshot at session expiry or when a read fails.
+The server checks access on each read. It ends an active stream on revocation. The extension does not poll while paused.
+It clears a paused recording or a manual snapshot at session expiry or when a read fails.
 If the grant is still valid, the next read or disconnect can renew the session with the installation key.
 Closing DevTools can interrupt a disconnect request. An unreachable server can retain a grant for up to eight hours.
 Stop the server to revoke all grants. To remove host access, use the extension settings in Chrome.
