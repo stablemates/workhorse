@@ -15,8 +15,8 @@ import {
 } from "./readme-notice.js";
 
 /** The release this repository cuts next: one version on every registry from one commit. */
-const releaseVersion = "1.4.0";
-const releaseDate = "2026-12-14";
+const releaseVersion = "1.4.1";
+const releaseDate = "2026-12-15";
 /** From 1.0.0 a peer range covers the major line, as `scripts/check-release.ts` requires. */
 const corePeerRange = ">=1.0.0 <2.0.0";
 
@@ -52,7 +52,7 @@ function changelogEntry(changelog: string, version: string, date: string): strin
   return next === -1 ? body : body.slice(0, next);
 }
 
-describe("the 1.4.0 release", () => {
+describe("the 1.4.1 release", () => {
   it("carries the plain version and peer range in every published manifest", async () => {
     for (const entry of await publishedPackages()) {
       const manifest = JSON.parse(await read(entry.manifest)) as {

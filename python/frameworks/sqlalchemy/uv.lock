@@ -755,7 +755,7 @@ asyncio = [
 
 [[package]]
 name = "stablemates-workhorse"
-version = "1.4.0"
+version = "1.4.1"
 source = { editable = "../../" }
 dependencies = [
     { name = "jsonschema" },

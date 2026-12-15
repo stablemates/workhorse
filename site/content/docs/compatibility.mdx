@@ -294,7 +294,7 @@ dashboard contracts, and exported types describe the same source revision. The
 changes and the schema version that each release needs.
 
 Each release publishes one version to npm, PyPI, the Go module proxy, crates.io, RubyGems, Maven
-Central, and nuget.org, from one source commit. The current release is `1.4.0`. Earlier 0.x
+Central, and nuget.org, from one source commit. The current release is `1.4.1`. Earlier 0.x
 versions stay on the registries that published them. Maven Central serves the JVM artifacts from
 `0.9.0`, and nuget.org serves the .NET packages from `0.10.0`.
 Each changelog gives their dates and their source commits. [Releases](/docs/releases) shows the
@@ -309,6 +309,8 @@ it](/docs/maintenance#export-history-before-retention-deletes-it) gives the proc
 
 Run `workhorse schema migrate` before you deploy the dashboard. Migration 0139 installs schema 138.
 It limits the worker lookup to tasks in the activity chart. The SDK floor stays at 134.
+If your dashboard role can read only views, grant it `SELECT` on `workhorse.task_outcome`,
+`workhorse.fast_task_outcome`, and `workhorse.attempt_history` before migration.
 If you start from 1.3.x, check the grants below before you migrate.
 
 ### Upgrade from 1.3.x
@@ -374,7 +376,7 @@ server reads versioned views and functions that core owns. Thus, a core release 
 its migration keeps those contracts.
 
 With core 1.0.x through 1.3.x, the TypeScript dashboard checks that core's minimum schema version.
-Migrate with 1.4.0 before you deploy the dashboard. With an earlier core, a signal conflict or a task type
+Migrate with 1.4.1 before you deploy the dashboard. With an earlier core, a signal conflict or a task type
 that exceeds the size limit during redrive gives HTTP 500.
 
 The shared browser bundle carries no SDK version. The TypeScript, Python, Go, Rust, Ruby, JVM, or .NET

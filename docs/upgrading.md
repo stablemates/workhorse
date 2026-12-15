@@ -23,6 +23,7 @@ The documented read-only role already has these permissions.
 
 **Only for upgrades from 1.3.x:** Read the [1.4.0 upgrade steps](#upgrade-from-13x-to-140) first.
 Prepare the grants for migration 0135 before you migrate. Migration 0138 updates existing outcomes in batches.
+The Go module did not ship at 1.4.0. If you use Go, apply the 1.4.0 API changes when you upgrade to 1.4.1.
 
 ## Upgrade from 1.3.x to 1.4.0
 

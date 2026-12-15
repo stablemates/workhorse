@@ -88,7 +88,7 @@ def test_python_support_contract_matches_repository_declarations(database_url: s
     assert project["optional-dependencies"]["psycopg"] == []
     assert project["optional-dependencies"]["asyncpg"] == ["asyncpg>=0.31,<1"]
     assert project["name"] == "stablemates-workhorse"
-    assert project["version"] == "1.4.0"
+    assert project["version"] == "1.4.1"
     assert "Development Status :: 5 - Production/Stable" in project["classifiers"]
 
     postgres_majors = [str(major) for major in support["postgres"]["tested"]]

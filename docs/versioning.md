@@ -10,6 +10,7 @@ package lines, and [Release process](releasing.md) states how a version is publi
 The upgrade from 1.3.x to 1.4.0 includes breaking changes. [ADR 0133](decisions/0133-limit-task-types-and-worker-queue-names-to-256-bytes-on-write.md)
 limits task types and worker queue names to 256 UTF-8 bytes.
 [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md) removes the worker ID option.
+The Go module did not ship at 1.4.0, so Go callers first get these changes in 1.4.1.
 
 For 1.4.0 only, the maintainer accepts three more [compatibility exceptions](upgrading.md#upgrade-from-13x-to-140):
 
