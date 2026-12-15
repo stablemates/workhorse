@@ -135,6 +135,7 @@ If the server supports links, `capabilities` and the pairing prompt include `req
 2. Pass only that ID to the approved application with the request. Do not forward it on redirects or replace application trace headers.
    Never reuse an ID. If the application loses the request context, omit the link.
 3. The trusted application adapter collects exact enqueue results for that request. Wait for the transaction owner to confirm commit, including for existing tasks.
+   Check the transaction result. If you send `COMMIT` for a failed transaction, PostgreSQL can return `ROLLBACK`.
    If the transaction rolls back or commit status is unknown, send no report. If the request succeeds without enqueues, send `results: []`.
    Do not delay or fail application work if tracing fails.
 4. The adapter sends one `POST /devtools/v1/evidence` without an `Origin` header. Set `Authorization: Workhorse-Adapter <adapterKey>`.
@@ -142,6 +143,7 @@ If the server supports links, `capabilities` and the pairing prompt include `req
    Send `instance`, `workspace`, `application`, `requestOrigin`, `requestId`, `committed: true`, `limited` and `results`.
    For each result send only `ordinal` (a unique zero-based position in the request), `taskId` and `outcome`.
    Use `accepted`, `replayed`, `coalesced`, `replaced` or `non_replaceable`. Do not send keys, trace headers, payloads or URLs.
+   Convert SDK values to these strings. For example, map Ruby `:non_replaceable`, JVM `NON_REPLACEABLE` and .NET `NonReplaceable` to `non_replaceable`.
    Send at most 16 results within the 4,096-byte body limit. If results do not fit, omit excess results and set `limited` to `true`.
    Otherwise set it to `false`. A valid report returns `204` even if no request matches. Do not retry.
    The extension must use each ID only once. A second report invalidates subsequent lookups. The server cannot retract matches it already returned.
@@ -162,6 +164,54 @@ If the adapter is disabled, `requests`, `links` and `forget` return `404` to an 
 Only `accepted` identifies a new task. A visible existing task cannot prove that a replay or replacement committed.
 The server trusts the adapter for the request association, outcome and commit confirmation. It cannot detect a dishonest adapter.
 An adapter credential or a request ID alone never authorizes a task read. Timing and shared trace IDs are not evidence of a link.
+
+### Report commits from a Node application
+
+Use the optional `@stablemates/workhorse-devtools/adapter` entry point in a local Node application. It does not load the database reader.
+This private helper is separate from the SDKs. Other languages can use the same HTTP protocol and outcome strings above.
+No SDK reports results automatically.
+
+Create one adapter at startup. Use the exact `endpoint` and `instance` from the server and the configured application and workspace.
+Set `requestOrigin` to the approved origin that receives the request. Do not copy it from a request header.
+Supply the server's exact public leaf certificate in PEM format, not the private key or only the issuing authority.
+If the PEM file contains a chain, put the server certificate first. The helper uses only the first certificate.
+For a certificate signed by a local authority, use Node 22.9 or later. Older Node 22 versions can reject the connection.
+Invalid settings throw a configuration error. If setup fails, leave tracing off. Create a new adapter when the server restarts.
+
+```ts
+import { createRequestAdapter } from "@stablemates/workhorse-devtools/adapter";
+
+const adapter = createRequestAdapter({
+  endpoint,
+  instance,
+  certificate,
+  adapterKey,
+  application,
+  workspace,
+  requestOrigin,
+});
+
+async function submitOrder(request: IncomingMessage, order: Order) {
+  const trace = adapter.forRequest(request);
+  const result = await queue.enqueueWithResult("order", order, { queue: "orders" });
+  void trace.committed([result]);
+  return result.taskId;
+}
+```
+
+This example uses a queue with no caller-owned transaction. Pass the original Node HTTP request, not a Fetch `Request`.
+Create one handle per request. The helper reads only `X-Workhorse-Request-Id` from `headersDistinct`.
+Missing, duplicate or invalid IDs disable reporting for that request.
+
+If you own the transaction, call `committed` only after you confirm that it committed. For `pg`, check that `COMMIT` returned the command `COMMIT`, not `ROLLBACK`.
+With a transaction callback, wait for the outer transaction to commit. Do not report inside the callback.
+On rollback or an unknown commit status, call `trace.discard()` instead. Never infer a commit from the task ID.
+
+Pass the confirmed results in request order, or `[]` for a successful request with no enqueues.
+If you omitted results, use `trace.committed(results, true)`. The helper marks coverage as limited if it trims the list to fit either protocol limit.
+It sends at most one report per handle. It returns `true` only for HTTP `204`, which does not prove a match.
+It returns `false` on failure, after 60 seconds, or if eight reports are already in progress. It does not log or retry.
+Each send has a two-second timeout. Do not wait for it before you respond to the application request.
 
 ## Enable the browser integration
 

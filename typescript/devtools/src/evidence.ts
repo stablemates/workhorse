@@ -2,7 +2,9 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { deadlineAfter, remaining, type Deadline } from "./deadline.js";
 
-const result = z.strictObject({
+export const resultLimit = 16;
+export const reportLifetime = 60_000;
+export const enqueueFact = z.strictObject({
   ordinal: z.int().nonnegative(),
   taskId: z.uuid().toLowerCase(),
   outcome: z.enum(["accepted", "replayed", "coalesced", "replaced", "non_replaceable"]),
@@ -14,7 +16,7 @@ const report = z.strictObject({
   requestOrigin: z.string(),
   requestId: z.uuidv4().toLowerCase(),
   committed: z.literal(true),
-  results: z.array(result).max(16),
+  results: z.array(enqueueFact).max(resultLimit),
   limited: z.boolean(),
 });
 
@@ -29,7 +31,7 @@ interface Ticket {
   requestOrigin: string;
   expires: Deadline;
   timer: NodeJS.Timeout;
-  results?: z.infer<typeof result>[];
+  results?: z.infer<typeof enqueueFact>[];
   limited: boolean;
 }
 
@@ -60,7 +62,7 @@ export function createEvidence(
       if (ticket.grant === grant && ++count >= 64) return null;
     }
     const requestId = randomUUID();
-    const expires = deadlineAfter(60_000, session);
+    const expires = deadlineAfter(reportLifetime, session);
     const timer = setTimeout(() => tickets.delete(requestId), remaining(expires));
     tickets.set(requestId, { grant, requestOrigin, expires, timer: timer.unref(), limited: false });
     return { requestId };
