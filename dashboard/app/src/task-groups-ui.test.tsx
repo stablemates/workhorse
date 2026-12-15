@@ -278,9 +278,7 @@ describe("task group pages", () => {
         reload: async () => undefined,
       }),
     );
-    const headers = [...markup.matchAll(/<th[^>]*>(.*?)<\/th>/gs)].map((match) =>
-      match[1]!.replace(/<[^>]+>/g, ""),
-    );
+    const headers = [...markup.matchAll(/<th\b[^>]*>(.*?)<\/th>/gs)].map((match) => match[1]);
     expect(headers.slice(1, 4)).toEqual(["Group", "Name", "State"]);
     const rows = markup.split("<tr").slice(2);
     const [namedRow, unnamedRow] = rows.map(cells);
