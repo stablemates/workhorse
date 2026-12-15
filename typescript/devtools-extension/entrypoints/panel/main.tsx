@@ -12,7 +12,53 @@ function download(json: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 0);
 }
 
-function Controls({ api, recording }: { api: Panel; recording: Recording }) {
+function RequestControls({
+  api,
+  recording,
+  origin,
+}: {
+  api: Panel;
+  recording: Recording;
+  origin: string;
+}) {
+  const { links, status } = recording;
+  if (status !== "live") return null;
+  if (links?.status === "active" || links?.status === "starting")
+    return (
+      <div className="tools links">
+        <strong role="status">
+          {links.status === "starting" ? "Checking integration…" : "Linking requests"}
+        </strong>
+        <span>
+          {origin} · {links.pending} pending
+        </span>
+        <button onClick={api.unlink}>Stop and clear links</button>
+      </div>
+    );
+  return (
+    <div className="tools links">
+      <button onClick={api.link}>
+        {links?.status === "stopped" ? "Start new links" : "Link requests"}
+      </button>
+      <span>
+        {links?.status === "missing" && <strong>Install the browser integration first. </strong>}
+        {links?.status === "stopped" && "Linking stopped. Starting again replaces saved links. "}
+        Share temporary IDs with the app for supported requests to {origin}, even with this panel
+        hidden. No URLs or request bodies.
+      </span>
+    </div>
+  );
+}
+
+function Controls({
+  api,
+  recording,
+  requestOrigin,
+}: {
+  api: Panel;
+  recording: Recording;
+  requestOrigin?: string;
+}) {
   const { status, gaps, limited, preserve } = recording;
   return (
     <>
@@ -40,6 +86,7 @@ function Controls({ api, recording }: { api: Panel; recording: Recording }) {
           Keep on same-origin navigation
         </label>
       </div>
+      {requestOrigin && <RequestControls api={api} recording={recording} origin={requestOrigin} />}
       {status === "live" && (
         <p>Session renewal replaces the rows with the newest 200 tasks about every five minutes.</p>
       )}
@@ -66,9 +113,41 @@ function Tasks({
 }) {
   const [filter, setFilter] = useState("");
   if (!snapshot) return null;
-  const rows = filtered(snapshot, filter);
+  const links = recording?.links;
+  const showLinks = links?.status === "active" || links?.status === "stopped";
+  const rows = filtered(snapshot, filter, links);
+  const linked = links ? snapshot.tasks.filter((task) => links.outcomes.has(task.id)).length : 0;
+  const total = links?.thisTab ? linked : snapshot.tasks.length;
   return (
-    <section aria-label="All tasks">
+    <section aria-label={links?.thisTab ? "This tab" : "All tasks"}>
+      {showLinks && (
+        <>
+          <div className="tools">
+            <div className="switch" role="group" aria-label="Task source">
+              <button
+                aria-pressed={!links.thisTab}
+                disabled={recording?.status === "exporting"}
+                onClick={() => api.thisTab(false)}
+              >
+                All tasks
+              </button>
+              <button
+                aria-pressed={links.thisTab}
+                disabled={recording?.status === "exporting"}
+                onClick={() => api.thisTab(true)}
+              >
+                This tab · {linked}
+              </button>
+            </div>
+            <span>
+              {links.outcomes.size > linked &&
+                `Linked tasks outside this sample: ${links.outcomes.size - linked}. `}
+              {links.limited && "Request coverage is limited."}
+            </span>
+          </div>
+          <p>This tab shows verified links only. A missing link does not rule out a task.</p>
+        </>
+      )}
       <div className="tools">
         <input
           type="search"
@@ -79,7 +158,8 @@ function Tasks({
           onChange={(event) => setFilter(event.target.value)}
         />
         <span role="status">
-          {rows.length} of {snapshot.tasks.length} tasks{snapshot.next && " · newest 200 only"}
+          {rows.length} of {total} {total === 1 ? "task" : "tasks"}
+          {snapshot.next && " · newest 200 only"}
         </span>
         {recording?.status === "paused" && (
           <button disabled={!rows.length} onClick={() => void api.exportRows(filter, download)}>
@@ -91,7 +171,16 @@ function Tasks({
         <table>
           <thead>
             <tr>
-              {["Task", "Queue", "State", "Attempt", "Tier", "Created", "Task ID"].map((label) => (
+              {[
+                "Task",
+                ...(showLinks ? ["Tab enqueue outcome"] : []),
+                "Queue",
+                "State",
+                "Attempt",
+                "Tier",
+                "Created",
+                "Task ID",
+              ].map((label) => (
                 <th key={label}>{label}</th>
               ))}
             </tr>
@@ -100,6 +189,9 @@ function Tasks({
             {rows.map((task) => (
               <tr key={task.id}>
                 <td>{task.type}</td>
+                {showLinks && (
+                  <td>{[...(links.outcomes.get(task.id) ?? [])].join(", ") || "Not linked"}</td>
+                )}
                 <td>{task.queue}</td>
                 <td>{task.state}</td>
                 <td>{task.attempt}</td>
@@ -117,14 +209,16 @@ function Tasks({
       </div>
       {!rows.length && (
         <p>
-          {snapshot.tasks.length
-            ? "No tasks match this filter."
-            : "No tasks in the approved queues."}
+          {links?.thisTab && !linked
+            ? "No linked tasks in this sample."
+            : snapshot.tasks.length
+              ? "No tasks match this filter."
+              : "No tasks in the approved queues."}
         </p>
       )}
       <p>
         {recording
-          ? "All approved queues · Sampled every second. Each row shows the last observed state."
+          ? "Sampled every second. Each row shows the last observed state."
           : "This snapshot shows current state, not a full history."}{" "}
         Short fast-tier tasks can finish between reads.
       </p>
@@ -262,14 +356,18 @@ function App({ api, view }: { api: Panel; view: PanelView }) {
             )}
             {view.phase === "connected" &&
               (view.recording ? (
-                <Controls api={api} recording={view.recording} />
+                <Controls
+                  api={api}
+                  recording={view.recording}
+                  requestOrigin={view.scope.requestLinks ? view.tabOrigin : undefined}
+                />
               ) : (
                 <div className="tools recorder">
                   <button onClick={api.start}>Record tasks</button>
                   <span>
                     Keep metadata for up to 1,000 tasks from all approved queues in memory, even
                     when this panel is hidden. Session renewal resets the rows about every five
-                    minutes. No browser activity.
+                    minutes. Request linking is off by default.
                   </span>
                 </div>
               ))}

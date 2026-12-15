@@ -1,5 +1,6 @@
 import { endpoint, hostAccess, inspect, type Scope, type Snapshot } from "./protocol.js";
 import { installation } from "./installation.js";
+import { linkRequests } from "./links.js";
 import { filtered, record, type Recording } from "./recording.js";
 
 type View =
@@ -23,8 +24,81 @@ export function createController(origin: () => Promise<string>, getKey = install
   let key: CryptoKeyPair | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let capture: AbortController | undefined;
+  let linking: AbortController | undefined;
+  let cleanup = Promise.resolve();
+
+  function stopLinks() {
+    linking?.abort();
+    linking = undefined;
+  }
+
+  function unlink() {
+    stopLinks();
+    if (view.phase === "connected" && view.recording?.links)
+      update({ ...view, recording: { ...view.recording, links: undefined } });
+  }
+
+  function freezeLinks() {
+    stopLinks();
+    if (view.phase !== "connected" || !view.recording?.links) return;
+    const { links } = view.recording;
+    update({
+      ...view,
+      recording: {
+        ...view.recording,
+        links: {
+          ...links,
+          status: "stopped",
+          pending: 0,
+          limited: links.limited || links.pending > 0,
+        },
+      },
+    });
+  }
+
+  function link() {
+    if (
+      !client?.scope.requestLinks ||
+      view.phase !== "connected" ||
+      view.recording?.status !== "live" ||
+      linking
+    )
+      return;
+    const connection = client;
+    linking = new AbortController();
+    const { signal } = linking;
+    update({
+      ...view,
+      recording: {
+        ...view.recording,
+        links: {
+          status: "starting",
+          limited: false,
+          pending: 0,
+          outcomes: new Map(),
+          thisTab: false,
+        },
+      },
+    });
+    cleanup = cleanup
+      .then(async () => {
+        if (signal.aborted) return;
+        await linkRequests(connection, signal, (state) => {
+          if (signal.aborted || view.phase !== "connected" || !view.recording?.links) return;
+          if (state.status !== "active") stopLinks();
+          update({
+            ...view,
+            recording: { ...view.recording, links: { ...view.recording.links, ...state } },
+          });
+        });
+      })
+      .catch(() => {
+        if (!signal.aborted) reset("Cannot verify request links. Review the connection again.");
+      });
+  }
 
   function stop() {
+    stopLinks();
     capture?.abort();
     capture = undefined;
     clearTimeout(expiry);
@@ -128,6 +202,7 @@ export function createController(origin: () => Promise<string>, getKey = install
       gaps,
       limited: false,
       preserve: previous?.preserve ?? false,
+      links: previous?.links,
     };
     update({ ...view, snapshot: undefined, recording });
     void record(
@@ -137,6 +212,7 @@ export function createController(origin: () => Promise<string>, getKey = install
       signal,
       (state, snapshot) => {
         if (signal.aborted || view.phase !== "connected" || !view.recording) return;
+        if (state.status !== "live") freezeLinks();
         update({ ...view, snapshot, recording: { ...view.recording, ...state } });
       },
       gaps,
@@ -152,6 +228,7 @@ export function createController(origin: () => Promise<string>, getKey = install
     const duration = client.remaining();
     if (duration <= 0) return clear();
     expiry = setTimeout(clear, duration);
+    freezeLinks();
     update({ ...view, recording: { ...view.recording, status: "paused" } });
   }
 
@@ -176,11 +253,19 @@ export function createController(origin: () => Promise<string>, getKey = install
       if ((await origin()) !== tabOrigin) throw new Error();
       signal.throwIfAborted();
       if (client.remaining() <= 0) throw new Error();
-      const tasks = filtered(snapshot, filter);
+      const tasks = filtered(snapshot, filter, recording.links);
       if (tasks.length)
         save(
           JSON.stringify(
-            { coverage: "sampled", gaps: recording.gaps, limited: recording.limited, tasks },
+            {
+              coverage: "sampled",
+              gaps: recording.gaps,
+              limited: recording.limited,
+              tasks,
+              ...(recording.links?.thisTab
+                ? { requestLinks: { scope: "this-tab", coverage: "partial" } }
+                : {}),
+            },
             null,
             2,
           ),
@@ -196,6 +281,20 @@ export function createController(origin: () => Promise<string>, getKey = install
     connect,
     read,
     start,
+    link,
+    unlink,
+    thisTab(value: boolean) {
+      if (
+        view.phase !== "connected" ||
+        !view.recording?.links ||
+        view.recording.status === "exporting"
+      )
+        return;
+      update({
+        ...view,
+        recording: { ...view.recording, links: { ...view.recording.links, thisTab: value } },
+      });
+    },
     pause,
     clear,
     exportRows,
@@ -209,6 +308,7 @@ export function createController(origin: () => Promise<string>, getKey = install
         const url = new URL(address);
         if (["http:", "https:"].includes(url.protocol) && url.origin === view.tabOrigin) {
           if (!view.recording?.preserve || view.recording.status === "exporting") clear();
+          else unlink();
           return;
         }
       }

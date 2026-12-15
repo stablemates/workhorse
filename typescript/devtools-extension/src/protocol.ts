@@ -70,6 +70,22 @@ const page = z.strictObject({
   tasks: z.array(task).max(200),
   next: z.strictObject({ id: z.uuid(), createdAt: date }).nullable(),
 });
+const ticket = z.strictObject({ requestId: z.uuidv4() });
+const match = z.strictObject({
+  taskId: z.uuid(),
+  outcome: z.enum(["accepted", "replayed", "coalesced", "replaced", "non_replaceable"]),
+});
+const reports = z.strictObject({
+  requests: z
+    .array(
+      ticket.extend({
+        state: z.enum(["pending", "reported", "limited", "unavailable"]),
+        matches: z.array(match).max(16),
+      }),
+    )
+    .min(1)
+    .max(8),
+});
 
 export type Scope = z.infer<typeof capabilities>;
 export type Snapshot = z.infer<typeof page>;
@@ -259,5 +275,49 @@ export async function inspect(
     await post("disconnect", { tabOrigin }, token, timeout);
   }
 
-  return { scope, tabOrigin, connect, snapshot, events, remaining, disconnect };
+  function evidence() {
+    if (!scope.requestLinks || !current || renewing || remaining() <= 0) throw new Error();
+    const active = current;
+    async function send(path: string, data: object, requestSignal: AbortSignal) {
+      await verifyScope(requestSignal);
+      if (active !== current || renewing || remaining() <= 0) throw new Error();
+      const response = await post(path, { tabOrigin, ...data }, active.token, requestSignal);
+      if (active !== current || remaining() <= 0) throw new Error();
+      return response;
+    }
+    return {
+      async issue(requestSignal: AbortSignal) {
+        const response = await send("requests", { requestOrigin: tabOrigin }, requestSignal);
+        if (response.status === 429) {
+          await response.body?.cancel();
+          return null;
+        }
+        return ticket.parse(await json(response)).requestId;
+      },
+      async links(requestIds: string[], requestSignal: AbortSignal) {
+        const data = await json(await send("links", { requestIds }, requestSignal));
+        const { requests } = reports.parse(data);
+        if (
+          requests.length !== requestIds.length ||
+          requests.some(
+            ({ requestId, state, matches }, index) =>
+              requestId !== requestIds[index] ||
+              ((state === "pending" || state === "unavailable") && matches.length),
+          )
+        )
+          throw new Error();
+        return requests;
+      },
+      async forget() {
+        const response = await send(
+          "forget",
+          {},
+          AbortSignal.any([signal, AbortSignal.timeout(3000)]),
+        );
+        if (response.status !== 204) throw new Error();
+      },
+    };
+  }
+
+  return { scope, tabOrigin, connect, snapshot, events, remaining, disconnect, evidence };
 }

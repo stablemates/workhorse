@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Links } from "./links.js";
 import { task, type inspect, type Snapshot } from "./protocol.js";
 
 type Client = Awaited<ReturnType<typeof inspect>>;
@@ -9,6 +10,7 @@ export interface Recording {
   gaps: number;
   limited: boolean;
   preserve: boolean;
+  links?: Links;
 }
 
 const start = { epoch: z.uuid(), sequence: z.literal(0) };
@@ -201,9 +203,11 @@ export async function record(
   }
 }
 
-export function filtered(snapshot: Snapshot, filter: string) {
+export function filtered(snapshot: Snapshot, filter: string, links?: Links) {
   const query = filter.trim().toLowerCase();
-  return snapshot.tasks.filter((row) =>
-    [row.type, row.queue, row.id, row.state].some((value) => value.toLowerCase().includes(query)),
+  return snapshot.tasks.filter(
+    (row) =>
+      (!links?.thisTab || links.outcomes.has(row.id)) &&
+      [row.type, row.queue, row.id, row.state].some((value) => value.toLowerCase().includes(query)),
   );
 }

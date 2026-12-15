@@ -20,7 +20,7 @@ const row = {
   queueTier: "full",
 };
 
-async function setup() {
+async function setup(requestLinks = false) {
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
     "sign",
     "verify",
@@ -34,6 +34,7 @@ async function setup() {
     queues: ["orders"],
     disclosure: "metadata",
     streaming: true,
+    ...(requestLinks ? { requestLinks } : {}),
   };
   const origin = vi.fn<() => Promise<string>>(async () => tabOrigin);
   const request = vi.fn<(access: chrome.permissions.Permissions) => Promise<boolean>>(
@@ -61,6 +62,18 @@ async function setup() {
     });
     return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
   });
+  const issue = vi.fn<() => Promise<Response>>(async () =>
+    Response.json({ requestId: crypto.randomUUID() }),
+  );
+  const links = vi.fn<(ids: string[]) => Promise<Response>>(async (requestIds: string[]) =>
+    Response.json({
+      requests: requestIds.map((requestId) => ({
+        requestId,
+        state: "reported",
+        matches: [{ taskId: row.id, outcome: "replayed" }],
+      })),
+    }),
+  );
   const fetch = vi.fn<(url: string, options: RequestInit) => Promise<Response>>(
     async (url, options) => {
       const route = url.slice(`${address}/devtools/v1/`.length);
@@ -101,6 +114,16 @@ async function setup() {
         });
       }
       if (route === "snapshot") return snapshot();
+      if (route === "requests" || route === "links" || route === "forget") {
+        if (
+          new Headers(options.headers).get("Authorization") !== live.get(grantId) ||
+          body.tabOrigin !== tabOrigin
+        )
+          return new Response(null, { status: 403 });
+        if (route === "requests" && body.requestOrigin === tabOrigin) return issue();
+        if (route === "links") return links(body.requestIds);
+        if (route === "forget") return new Response(null, { status: 204 });
+      }
       if (route === "events") {
         if (new Headers(options.headers).get("Authorization") !== live.get(grantId))
           return new Response(null, { status: 403 });
@@ -139,6 +162,8 @@ async function setup() {
     snapshot,
     streams,
     events,
+    issue,
+    links,
   };
 }
 
@@ -161,8 +186,8 @@ function ready(epoch: string, sequence?: number) {
   });
 }
 
-async function recording() {
-  const test = await setup();
+async function recording(requestLinks = false) {
+  const test = await setup(requestLinks);
   const { connect, panel, streams, events, updates } = test;
   await connect();
   expect(events).not.toHaveBeenCalled();
@@ -186,6 +211,148 @@ async function recording() {
   }
   return { ...test, epoch, liveStream: live, send };
 }
+
+const tick = () => vi.advanceTimersByTimeAsync(1000);
+
+async function linking() {
+  vi.useFakeTimers();
+  const test = await recording(true);
+  const documentId = crypto.randomUUID();
+  const pool: string[] = [];
+  const consumed: string[] = [];
+  const evaluate = vi.fn<(expression: string, reply: (value: unknown) => void) => void>(
+    (expression, reply) => {
+      expect(expression).toContain(`window.location.origin === "${tabOrigin}"`);
+      const [target, ids] = JSON.parse(expression.split("?.(...")[1]!.split(") ??")[0]!);
+      if (!target) return reply(documentId);
+      expect(target).toBe(documentId);
+      if (ids === null) {
+        pool.length = 0;
+        return reply(null);
+      }
+      pool.push(...ids);
+      reply({ capacity: 4 - pool.length, consumed: consumed.splice(0), limited: false });
+    },
+  );
+  Object.assign(chrome, { devtools: { inspectedWindow: { eval: evaluate } } });
+  await test.liveStream();
+  expect(evaluate).not.toHaveBeenCalled();
+  expect(test.issue).not.toHaveBeenCalled();
+  return { ...test, pool, consumed, evaluate };
+}
+
+describe("request links", () => {
+  it.each(["removed", "error"])(
+    "keeps recording when the page helper reports %s",
+    async (reason) => {
+      const { panel, pool, updates, evaluate, calls, issue } = await linking();
+      panel.link();
+      await vi.waitFor(() => expect(pool).toHaveLength(4));
+      evaluate.mockImplementationOnce((_expression, reply) => {
+        if (reason === "error") throw new Error("No document");
+        reply(null);
+      });
+      await tick();
+      expect(updates.at(-1)).toMatchObject({
+        phase: "connected",
+        snapshot: { tasks: [row] },
+        recording: { status: "live", links: { status: "stopped" } },
+      });
+      expect(calls).toContain("forget");
+      await tick();
+      expect(issue).toHaveBeenCalledTimes(4);
+      panel.disconnect();
+    },
+  );
+
+  it("links only consumed IDs, retries pending reports and exports only matching rows", async () => {
+    const { panel, pool, consumed, evaluate, links, grants, epoch, send, updates, calls } =
+      await linking();
+    panel.link();
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    expect(links).not.toHaveBeenCalled();
+    const id = pool.shift()!;
+    consumed.push(id, crypto.randomUUID());
+    links.mockResolvedValueOnce(
+      Response.json({ requests: [{ requestId: id, state: "pending", matches: [] }] }),
+    );
+    send(
+      frame(epoch, "upsert", {
+        sequence: 1,
+        task: { ...row, id: crypto.randomUUID(), type: "other" },
+      }),
+    );
+    await tick();
+    expect(links).toHaveBeenCalledWith([id]);
+    expect(updates.at(-1)).toMatchObject({ recording: { links: { pending: 1, limited: true } } });
+    await tick();
+    expect(updates.at(-1)).toMatchObject({
+      recording: { links: { pending: 0, outcomes: new Map([[row.id, new Set(["replayed"])]]) } },
+    });
+    expect(JSON.stringify(evaluate.mock.calls)).not.toContain(grants[0]);
+    expect(JSON.stringify(evaluate.mock.calls)).not.toContain(row.id);
+    panel.thisTab(true);
+    panel.pause();
+    await tick();
+    expect(pool).toHaveLength(0);
+    expect(calls).toContain("forget");
+    const saved = vi.fn<(json: string) => void>();
+    await panel.exportRows("", saved);
+    const data = saved.mock.calls[0]![0];
+    expect(JSON.parse(data)).toMatchObject({
+      tasks: [row],
+      requestLinks: { scope: "this-tab", coverage: "partial" },
+    });
+    expect(data).not.toContain(id);
+    panel.disconnect();
+  });
+
+  it.each(["navigate", "gap", "clear", "unlink", "disconnect"])(
+    "stops handoff on %s",
+    async (reason) => {
+      const { panel, pool, issue, updates, send } = await linking();
+      panel.link();
+      await vi.waitFor(() => expect(pool).toHaveLength(4));
+      panel.preserve(true);
+      if (reason === "navigate") panel.navigate(`${tabOrigin}/other`);
+      if (reason === "gap") send(frame(crypto.randomUUID(), "gap", { reason: "window" }));
+      if (reason === "clear") panel.clear();
+      if (reason === "unlink") panel.unlink();
+      if (reason === "disconnect") panel.disconnect();
+      await tick();
+      expect(pool).toHaveLength(0);
+      expect(issue).toHaveBeenCalledTimes(4);
+      expect(updates.at(-1)).not.toMatchObject({ recording: { links: { status: "active" } } });
+      panel.disconnect();
+    },
+  );
+
+  it("backs off on 429 and reports limited coverage", async () => {
+    const { panel, issue, updates } = await linking();
+    issue.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    panel.link();
+    await vi.waitFor(() =>
+      expect(updates.at(-1)).toMatchObject({ recording: { links: { limited: true } } }),
+    );
+    await tick();
+    expect(issue).toHaveBeenCalledTimes(1);
+    panel.disconnect();
+  });
+
+  it("rejects matches for a different request and clears the view", async () => {
+    const { panel, links, pool, consumed, updates } = await linking();
+    panel.link();
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    consumed.push(pool.shift()!);
+    links.mockResolvedValueOnce(
+      Response.json({
+        requests: [{ requestId: crypto.randomUUID(), state: "reported", matches: [] }],
+      }),
+    );
+    await tick();
+    expect(updates.at(-1)?.phase).toBe("idle");
+  });
+});
 
 describe("task recording", () => {
   it("starts only on request, updates by ID and ignores duplicates across panel switches", async () => {
