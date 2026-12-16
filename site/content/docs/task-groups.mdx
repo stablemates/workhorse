@@ -1,6 +1,6 @@
 ---
 title: Task groups
-description: Track many tasks as one unit, and run one callback task when all of them finish.
+description: Track many tasks as one group. Run callbacks after they finish and recover missing enqueues.
 ---
 
 An application often enqueues many tasks and must do one more action when all of them finish. For
@@ -23,13 +23,13 @@ the queue `imports`. After the last row, the app must send one report.
 2. In one transaction, Workhorse creates the group, enqueues the 20,000 member tasks, and seals the
    group.
 3. Workers run the row tasks. 19,998 tasks succeed. Two tasks fail after their last retry.
-4. The last row task becomes terminal. In the same transaction, Workhorse finishes the group with
-   the result `failed`, and it enqueues the `imports.report` task.
-5. A worker runs `imports.report`. Its handler reads the counts of the group and sends the report.
+4. The last row finishes. In the same transaction, Workhorse finishes the group with the result
+   `failed` and tries to enqueue `imports.report`.
+5. Once the enqueue succeeds, a worker runs `imports.report` to send the report.
 
 <Diagram
   name="task-groups-finish"
-  alt="The last finished member task finishes the group and enqueues its callback"
+  alt="The group finishes even if the report callback needs an enqueue retry"
 />
 
 <Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
@@ -229,17 +229,23 @@ task as `canceled`. When the group is sealed and every member task is finished,
 Workhorse finishes the group. The result is `succeeded` when every member task succeeded, and
 `failed` otherwise.
 
-A group has three callbacks, and each one is optional:
+The group result selects which optional callbacks Workhorse tries to enqueue:
 
-- `onFinish` runs when the group finishes.
-- `onSuccess` runs when the group finishes with the result `succeeded`.
-- `onFailure` runs when the group finishes with the result `failed`.
+- `onFinish` for either result.
+- `onSuccess` for `succeeded`.
+- `onFailure` for `failed`.
 
-A callback is an ordinary enqueue request. It can be on any queue, the fast tier included. Workhorse
-first tries to enqueue it when the group finishes. If the snapshot shows an enqueue failure,
-Workhorse can retry the missing callback without repeating a successful enqueue. A retry can run
-after another callback. Make the handler safe to repeat. A callback task is not a member task.
-If a group has no member tasks at the seal, it finishes at once with the result `succeeded`.
+A callback task can use any queue, including the fast tier. It is not a member task.
+An empty group succeeds at the seal.
+
+If the group finishes without `imports.report`, a worker tick can retry the missing enqueue.
+Workhorse skips callbacks it already enqueued. A callback can run late or after another callback.
+Make the handler and any cleanup safe to repeat.
+
+<Diagram
+  name="task-groups-recovery"
+  alt="A worker tick retries the missing callback. At the retry limit, an operator checks whether to restart retries."
+/>
 
 <details>
 <summary>Reference: create a group and its callbacks</summary>
@@ -262,19 +268,20 @@ cancel. A canceled group is `sealed` until it finishes, and it accepts no task.
 | C#         | `Queue.TaskGroupAsync`, an `Action<TaskGroupBuilder>` | `Queue.CreateTaskGroupAsync` | `TaskGroupCallbacks { OnFinish, OnSuccess, OnFailure }` |
 
 **Callbacks.** `create_task_group_v2` rejects a callback request with `idempotency`, `debounce`, or
-`throttle`. It enqueues each callback request one time in a subtransaction and rolls it back, so a
-callback that cannot enqueue fails the create. `finish_task_group_internal_v1` enqueues `on_finish`,
-then `on_success` or `on_failure`, each in a subtransaction:
+`throttle`. It tests each enqueue in a subtransaction and rolls it back. A failed test prevents
+group creation. At finish, `finish_task_group_internal_v1` tries `on_finish`, then `on_success`
+or `on_failure`, each in a subtransaction:
 
 - If the enqueue fails with a SQLSTATE that starts with `40` or `57`, the error rolls back the whole
   transaction, the last member outcome included.
-- If the enqueue fails with any other SQLSTATE, Workhorse writes a `callback_failed` event, and the
-  last member outcome still commits. From schema 139, worker ticks retry new failures up to 10 times.
-  The snapshot shows the latest failure until the enqueue succeeds. Retention keeps the group while
-  `callback_retry_at` is set. If it is null, correct the cause and check that the work is still necessary.
-  To restart retries for missing callbacks, call `SELECT workhorse.retry_task_group_callbacks_v1($1::uuid)`.
-  This internal helper is specific to the schema. Check its signature after an upgrade.
-  This also applies to failures from before the migration. The migration does not replay them.
+- For other enqueue errors, Workhorse records `callback_failed`. The last member outcome still commits.
+  From schema 139, worker ticks at read committed retry new failures up to 10 times.
+  The snapshot shows the latest failure until the enqueue succeeds.
+
+**Recovery.** Retention keeps the group while `callback_retry_at` is set. Migration does not replay
+earlier failures. If the enqueue failed and no retry is scheduled, fix the cause. Check for replacement work.
+If the work is still necessary, restart retries before retention deletes the group:
+`SELECT workhorse.retry_task_group_callbacks_v1($1::uuid)`. Check this internal helper's signature after an upgrade.
 
 **Limits**
 
@@ -436,7 +443,7 @@ transactions, and then it seals the group.
    transaction that stores the page.
 3. Workers run the first row tasks while later pages arrive. The group stays `open`.
 4. After the last page, the app calls `Queue.sealTaskGroup`. The group is `sealed`.
-5. When the last member task is finished, Workhorse finishes the group and enqueues the callbacks.
+5. After the last member finishes, Workhorse finishes the group and tries to enqueue its callbacks.
 
 <Diagram
   name="task-groups-states"
@@ -691,7 +698,7 @@ queue `schemas`. An operator paused `schemas` and did not resume it.
 3. No callback runs. Workhorse has no time limit for a group.
 4. An operator sees the group and calls `Admin.cancelTaskGroup` with an actor and a reason.
 5. Workhorse cancels the row task for row 900 and finishes the group with the result `failed`. It
-   enqueues the `onFinish` and `onFailure` callbacks.
+   tries to enqueue `onFinish` and `onFailure` if the app configured them.
 
 Thus, a member task that waits for a prerequisite, a signal, or a human decision can hold its group
 open for a long time. Give such a member task a [deadline](/docs/deadlines) if the
@@ -828,9 +835,8 @@ Workhorse counts each member outcome in the transaction that writes it. If the c
 not agree with its member tasks, the group can stay sealed after its last member task finishes.
 
 `Admin.listTaskGroupDrift` lists these groups, and `Admin.repairTaskGroupDrift` counts them again
-from their member tasks. A repair finishes a sealed group with no pending member task. The
-`terminal_storage` routine also repairs such a sealed group, so the callbacks run without an
-operator.
+from their member tasks. The `terminal_storage` routine can also repair a sealed group.
+If no member is pending, repair finishes the group and tries to enqueue the selected callbacks.
 
 <details>
 <summary>Reference: drift, repair, and retention</summary>
@@ -839,8 +845,8 @@ operator.
 - `repair_task_group_drift_v1(p_limit, p_requested_by, p_reason, p_request_id)` writes a
   `counter_repaired` event for each group that it changes.
 - The `task_groups` phase of `terminal_storage` repairs sealed groups with no live pending member.
-- If `terminal_outcome_retention_days` is set, the phase deletes a finished group after its
-  callback tasks are terminal. It never deletes an `open` or `sealed` group.
+- If `terminal_outcome_retention_days` is set, the phase can delete a finished group past the cutoff.
+  It skips groups with a live callback task or a scheduled enqueue retry. It never deletes an `open` or `sealed` group.
 - Terminal-task pruning keeps a member task while its group is not finished.
 
 More detail: [Task groups: Drift and repair](https://github.com/stablemates/workhorse/blob/main/docs/architecture/task-groups.md#drift-and-repair) and [Task groups: Maintenance](https://github.com/stablemates/workhorse/blob/main/docs/architecture/task-groups.md#maintenance).
@@ -877,7 +883,7 @@ More detail: [Task groups: Active Job](https://github.com/stablemates/workhorse/
 ## What task groups do not do
 
 - A group does not collect the results of its member tasks.
-- A group runs no callback at the first failure. Each callback runs after the last member task.
+- A member failure does not trigger an early callback. The group waits for all members to finish.
 - A task group cannot contain another task group.
 - A group does not order its member tasks. Use [dependencies](/docs/task-dependencies) for an
   order.

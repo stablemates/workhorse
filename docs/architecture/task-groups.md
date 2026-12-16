@@ -1,8 +1,9 @@
 # Task groups
 
 A task group is a set of full-tier tasks that Workhorse tracks as one unit. A member task is a task
-in a task group. When the group is sealed and every member task is finished, Workhorse enqueues the
-callback tasks of the group. [ADR 0095](../decisions/0095-add-task-groups-with-completion-callbacks.md)
+in a task group. When a sealed group finishes, Workhorse tries to enqueue the selected callbacks.
+From schema 139, worker ticks can retry missing callbacks without changing the group result.
+[ADR 0095](../decisions/0095-add-task-groups-with-completion-callbacks.md)
 records the decision. Migration 0066 adds the tables and functions, and schema version 65 carries
 them. [ADR 0096](../decisions/0096-count-task-group-outcomes-in-counter-shards.md) replaces the single
 group counter with counter shards. Migration 0067 adds them, and schema version 66 carries them.
@@ -251,7 +252,7 @@ task, and outcome are null. The TypeScript block form `Queue.taskGroup` uses one
 `create_task_group_v2` with a null name, so it creates a group with no name. The name is not
 unique, and it does not make the create idempotent. Two calls with the same name create two groups.
 
-`finish_task_group_internal_v1` enqueues `on_finish`, then `on_success` or `on_failure` as the
+`finish_task_group_internal_v1` tries to enqueue `on_finish`, then `on_success` or `on_failure` as the
 result selects, through `enqueue_batch_v1`. Each callback enqueue runs in a subtransaction. If it
 fails with a SQLSTATE that does not start with `40` or `57`, the function writes a `callback_failed` event
 and the transaction that wrote the last member outcome continues. A callback can be on any queue,

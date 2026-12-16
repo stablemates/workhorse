@@ -132,10 +132,12 @@ const features: readonly Feature[] = [
     title: "Sleep for an hour or a month without holding a worker.",
     lede: (
       <>
-        TypeScript&apos;s <code>ctx.sleep</code>, Python&apos;s, Rust&apos;s, and Ruby&apos;s{" "}
-        <code>context.sleep</code>, and Go&apos;s <code>handler.Sleep</code> commit a named timer in
-        PostgreSQL and give the worker slot back. When the timer is due, the handler restarts and
-        its checkpoints replay.
+        PostgreSQL stores the timer and the worker takes another task. When the timer is due, the
+        handler starts again and reads its saved checkpoints. Pin a{" "}
+        <a href="/docs/handler-changes" className="wh-link-underline">
+          handler version
+        </a>{" "}
+        at enqueue so only workers with that version can resume the task after a deployment.
       </>
     ),
     file: "settle-order.ts",
@@ -201,9 +203,12 @@ const features: readonly Feature[] = [
     title: "Throttle by queue, tenant, or key.",
     lede: (
       <>
-        Concurrency and rate-limit policies live in the database, so they bind the whole fleet.
-        Tasks supply <code>concurrencyKey</code>, <code>concurrency_key</code>, or{" "}
-        <code>ConcurrencyKey</code> to keep one tenant from starving the rest.
+        Limit how many tasks each tenant can run across the fleet. If a task calls a provider for
+        each page of data, use a{" "}
+        <a href="/docs/rate-limits#charge-a-budget-inside-a-task" className="wh-link-underline">
+          checkpoint permit
+        </a>{" "}
+        to charge a shared budget before each call. A replay reads saved pages at no cost.
       </>
     ),
     file: "policies.ts",
@@ -215,18 +220,22 @@ const features: readonly Feature[] = [
   {
     id: "dependencies",
     kicker: "dependencies and children",
-    title: "Release downstream work only when its inputs settle.",
+    title: "Wait for inventory before you confirm an order.",
     lede: (
       <>
-        Producers can declare prerequisites, and handlers can create named child tasks then join
-        their results. Parents and dependents leave dispatch while they wait, so orchestration uses
-        no worker slot and survives every restart.
+        Set a prerequisite at enqueue, or run a child task to collect payment. The parent frees its
+        worker slot while it waits for the receipt. For multiple stages, a parent with a handler
+        version can also use{" "}
+        <a href="/docs/child-tasks#run-child-joins-in-sequence" className="wh-link-underline">
+          named joins in sequence
+        </a>
+        .
       </>
     ),
     file: "checkout.ts",
     snippet: "dependencies",
     href: "/docs/task-dependencies",
-    linkLabel: "Dependencies and child tasks",
+    linkLabel: "Task dependencies",
     diagram: <DependenciesDiagram />,
   },
   {
@@ -250,12 +259,15 @@ const features: readonly Feature[] = [
   {
     id: "external-waits",
     kicker: "signals and human waits",
-    title: "Wait for another system or a person, while holding nothing.",
+    title: "Wait for a signal or a human decision.",
     lede: (
       <>
-        Signals carry application events, while human waits carry stored decision context into an
-        authenticated operator surface. Both release the lease, then restart the handler with one
-        retained, idempotently delivered result.
+        Release the worker slot until a service replies or an operator approves a request. For
+        updates that can arrive before the handler starts, give a versioned task a{" "}
+        <a href="/docs/signals#receive-more-than-one-signal" className="wh-link-underline">
+          signal inbox
+        </a>
+        . The handler reads signals in order. Each receive ID returns the same signal on replay.
       </>
     ),
     file: "approval.ts",
@@ -301,12 +313,20 @@ const features: readonly Feature[] = [
   {
     id: "dead-letters",
     kicker: "dead letters",
-    title: "Failures leave evidence, and redrive leaves an audit trail.",
+    title: "Recover a failed task without losing its history.",
     lede: (
       <>
-        Exhausted tasks land in a cold relation with their error, attempts, and tags. Reading them
-        never competes with dispatch. Redrive requires an actor, a reason, and a request id, and
-        keeps lineage back to the failure it replaced.
+        Redrive creates a new task without checkpoints. If a full-tier task failed on its first
+        attempt with exactly one saved checkpoint, the TypeScript operator client can check whether
+        a{" "}
+        <a
+          href="/docs/dead-letters#reuse-a-verified-result-instead-of-redrive"
+          className="wh-link-underline"
+        >
+          checkpoint fork
+        </a>{" "}
+        can reuse that result. Verify the input before you confirm. Work outside the checkpoint can
+        repeat.
       </>
     ),
     file: "incident.ts",
@@ -674,8 +694,8 @@ function Hero() {
           Harness <span className="wh-accent-text">the Postgres you already run.</span>
         </h1>
         <p className="mt-5 max-w-2xl text-pretty text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-          Durable tasks and fleet-wide concurrency control, run by the database you already trust.
-          No broker, no scheduler, nothing else to keep alive.
+          A durable task queue for PostgreSQL. Enqueue work in your transaction, wait for approvals,
+          and recover after a crash. No separate broker or scheduler.
         </p>
         <div className="mt-8 flex justify-center">
           <HeroActions />
@@ -683,9 +703,23 @@ function Hero() {
       </div>
       <Ledger />
       <div className="relative mx-auto w-full max-w-7xl px-5 pb-6 pt-6 lg:px-8">
-        <p className="mx-auto max-w-3xl text-center font-mono text-[11.5px] uppercase tracking-[0.12em] text-fd-muted-foreground sm:whitespace-nowrap">
-          PostgreSQL coordinates claims, retries, waits, schedules, and recovery
-        </p>
+        <nav
+          aria-label="Explore Workhorse"
+          className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm font-medium sm:gap-x-6 [&_a]:py-1"
+        >
+          <a href="#task-groups" className="wh-link-underline">
+            Task groups
+          </a>
+          <a href="#checkpoints" className="wh-link-underline">
+            Checkpoints
+          </a>
+          <a href="#external-waits" className="wh-link-underline">
+            Signals
+          </a>
+          <a href="#dead-letters" className="wh-link-underline">
+            Recovery
+          </a>
+        </nav>
       </div>
     </section>
   );
@@ -698,15 +732,15 @@ function Hero() {
  */
 const ledgerRows = [
   ["a41f09c2", "billing", "invoice.finalize", "succeeded", "1/1", "184 ms"],
-  ["9be27d10", "notifications", "email.send", "succeeded", "2/5", "402 ms"],
+  ["9be27d10", "imports", "imports.report", "succeeded", "1/3", "402 ms"],
   ["c07d3e55", "billing", "settle-order", "sleeping", "1/3", "until 09:00"],
-  ["3f8a61b9", "indexing", "search.reindex", "running", "1/1", "2.1 s"],
+  ["3f8a61b9", "shipping", "carrier.book", "waiting", "1/3", "for quotes"],
   ["e2c4907a", "exports", "report.csv", "retried", "3/5", "backoff 40 s"],
   ["71d5b3ce", "notifications", "sms.send", "succeeded", "1/1", "96 ms"],
   ["b8e01f4d", "approvals", "refund.review", "waiting", "1/1", "for a person"],
   ["58c9a2e7", "billing", "capture", "succeeded", "1/1", "231 ms"],
   ["d63f7b08", "webhooks", "stripe.deliver", "succeeded", "2/8", "318 ms"],
-  ["0a9e4c61", "indexing", "search.reindex", "waiting", "1/1", "on parent"],
+  ["0a9e4c61", "orders", "order.ship", "waiting", "1/3", "for payment"],
   ["f47b2d93", "exports", "report.pdf", "dead letter", "5/5", "redrive ready"],
   ["2c15e8a4", "billing", "invoice.finalize", "succeeded", "1/1", "177 ms"],
   ["6ed0b97f", "schedules", "nightly.rollup", "running", "1/1", "14.8 s"],
@@ -873,6 +907,71 @@ function DemoCarousel() {
   );
 }
 
+function TaskGroups() {
+  return (
+    <section id="task-groups" className="mx-auto w-full max-w-7xl scroll-mt-14 px-5 py-12 lg:px-8">
+      <Rule label="task groups" />
+      <div className="mt-8 grid items-center gap-8 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] lg:gap-14">
+        <div>
+          <h2 className="text-balance text-2xl font-semibold leading-snug tracking-tight sm:text-[27px]">
+            Import 20,000 rows. Report the result.
+          </h2>
+          <p className="mt-3 text-pretty text-[16px] leading-relaxed text-fd-muted-foreground">
+            Give each row its own task. Set a callback to send a report when the group finishes,
+            even if some rows failed.
+          </p>
+          <p className="mt-3 text-pretty text-[16px] leading-relaxed text-fd-muted-foreground">
+            If Workhorse cannot enqueue the report, a worker can retry the enqueue without running
+            the import again. Keep the report handler safe to repeat.
+          </p>
+          <p className="mt-5">
+            <a href="/docs/task-groups" className="wh-link-underline text-[15px] font-medium">
+              Task groups and callback recovery →
+            </a>
+          </p>
+        </div>
+        <figure className="wh-frame">
+          <figcaption className="wh-frame-bar flex items-center justify-between px-5 py-3">
+            <span className="wh-mono-label">Example import</span>{" "}
+            <code className="text-sm">imp-7</code>
+          </figcaption>
+          <ol className="px-5 py-6 sm:px-7">
+            {[
+              {
+                title: "Group finished.",
+                detail: "19,998 rows succeeded. Two failed.",
+                tone: "wh-ledger-idle",
+              },
+              {
+                title: "Report enqueue failed.",
+                detail: "Workhorse scheduled a retry.",
+                tone: "wh-ledger-warn",
+              },
+              {
+                title: "Report enqueued.",
+                detail: "The retry succeeded. The group result is still failed.",
+                tone: "wh-ledger-ok",
+              },
+            ].map(({ title, detail, tone }) => (
+              <li
+                key={title}
+                className="relative ml-1 border-l border-(--wh-rule) pb-5 pl-6 last:border-transparent last:pb-0"
+              >
+                <span
+                  aria-hidden
+                  className={`absolute top-1.5 -left-[5px] size-[9px] rounded-full bg-current ring-4 ring-(--wh-panel) ${tone}`}
+                />
+                <strong className="font-medium">{title}</strong>{" "}
+                <span className="mt-0.5 block text-[15px] text-fd-muted-foreground">{detail}</span>
+              </li>
+            ))}
+          </ol>
+        </figure>
+      </div>
+    </section>
+  );
+}
+
 function DemoScreenshots() {
   return (
     <section className="mx-auto w-full max-w-7xl px-5 py-12 lg:px-8">
@@ -883,8 +982,11 @@ function DemoScreenshots() {
             See the queue before it becomes an incident.
           </h2>
           <p className="mt-3 text-pretty text-[16px] leading-relaxed text-fd-muted-foreground">
-            The embeddable dashboard exposes task activity, queue pressure, schedules, retries, and
-            worker health from the same PostgreSQL protocol.
+            Check queue activity and worker health in the embedded dashboard. Open{" "}
+            <a href="/docs/dashboard#read-task-details-and-events" className="wh-link-underline">
+              Task history
+            </a>{" "}
+            to see a timeline of attempts, waits, and recorded failure reasons.
           </p>
           <p className="mt-5">
             <a
@@ -1045,6 +1147,7 @@ function HomePage() {
     <div className="flex flex-1 flex-col">
       <HomeLayout {...baseOptions} className="flex-1">
         <Hero />
+        <TaskGroups />
         <DemoScreenshots />
 
         {/* ---------- Feature tour: one real example per feature ---------- */}
