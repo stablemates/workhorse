@@ -91,21 +91,15 @@ export const Route = createFileRoute("/")({
   component: HomePage,
 });
 
-/**
- * The main exhibit: one scrolling section per feature. The code is the
- * argument; each section pairs it with a small diagram of the guarantee.
- */
-interface Feature {
+type Feature = {
   id: string;
   kicker: string;
   title: string;
   lede: ReactNode;
-  snippet: LandingFeatureSnippetId;
-  file: string;
   href: string;
   linkLabel: string;
   diagram: ReactNode;
-}
+} & ({ snippet: LandingFeatureSnippetId; file: string } | { snippet: null });
 
 const features: readonly Feature[] = [
   {
@@ -237,6 +231,22 @@ const features: readonly Feature[] = [
     href: "/docs/task-dependencies",
     linkLabel: "Task dependencies",
     diagram: <DependenciesDiagram />,
+  },
+  {
+    id: "task-groups",
+    kicker: "task groups",
+    title: "Import 20,000 rows. Send a report when they finish.",
+    lede: (
+      <>
+        Run thousands of independent tasks in parallel and track their progress as one group. Each
+        task keeps its own retry policy. Choose a callback for when the group succeeds, fails, or
+        finishes with either result.
+      </>
+    ),
+    snippet: null,
+    href: "/docs/task-groups",
+    linkLabel: "Explore task groups",
+    diagram: <TaskGroupImport />,
   },
   {
     id: "coalescing",
@@ -599,7 +609,8 @@ const packages = [
     })),
 ];
 
-function FeatureSection({ feature, index }: { feature: Feature; index: number }) {
+function FeatureCode({ feature }: { feature: Feature }) {
+  if (feature.snippet === null) return null;
   const baseFile = feature.file.replace(/\.ts$/, "");
   // A Java, Kotlin, or C# file takes the name of its class: `settle-order` becomes `SettleOrder`.
   const classFile = baseFile.replace(/(^|-)([a-z])/g, (_match, _dash, letter: string) =>
@@ -626,14 +637,17 @@ function FeatureSection({ feature, index }: { feature: Feature; index: number })
         ]
       : []),
   ];
+  return <CodeTabs name={`feature-${feature.id}`} tabs={tabs} />;
+}
+
+function FeatureSection({ feature, index }: { feature: Feature; index: number }) {
   return (
     <section id={feature.id} className="wh-rule scroll-mt-24 border-t py-14">
       <div className="grid gap-8 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] lg:gap-14">
         <div>
           <p className="inline-flex items-center gap-2 rounded-sm border wh-rule bg-fd-muted/40 px-2.5 py-1 font-mono text-[11.5px] uppercase tracking-[0.12em] text-fd-muted-foreground">
             <span className="text-(--wh-accent)">{String(index + 1).padStart(2, "0")}</span>
-            <span aria-hidden className="h-3 w-px bg-(--wh-rule)" />
-            {feature.kicker}
+            <span aria-hidden className="h-3 w-px bg-(--wh-rule)" /> {feature.kicker}
           </p>
           <h2 className="mt-4 text-balance text-2xl font-semibold leading-snug tracking-tight sm:text-[27px]">
             {feature.title}
@@ -648,7 +662,7 @@ function FeatureSection({ feature, index }: { feature: Feature; index: number })
           </p>
         </div>
         <div className="min-w-0">
-          <CodeTabs name={`feature-${feature.id}`} tabs={tabs} />
+          <FeatureCode feature={feature} />
           {feature.diagram}
         </div>
       </div>
@@ -694,8 +708,8 @@ function Hero() {
           Harness <span className="wh-accent-text">the Postgres you already run.</span>
         </h1>
         <p className="mt-5 max-w-2xl text-pretty text-base leading-relaxed text-fd-muted-foreground sm:text-lg">
-          A durable task queue for PostgreSQL. Enqueue work in your transaction, wait for approvals,
-          and recover after a crash. No separate broker or scheduler.
+          A durable task queue for PostgreSQL. Enqueue work in your transaction, save progress at
+          checkpoints, and coordinate tasks without a separate broker or scheduler.
         </p>
         <div className="mt-8 flex justify-center">
           <HeroActions />
@@ -707,17 +721,17 @@ function Hero() {
           aria-label="Explore Workhorse"
           className="flex flex-wrap justify-center gap-x-4 gap-y-2 text-sm font-medium sm:gap-x-6 [&_a]:py-1"
         >
-          <a href="#task-groups" className="wh-link-underline">
-            Task groups
-          </a>
           <a href="#checkpoints" className="wh-link-underline">
             Checkpoints
           </a>
+          <a href="#dependencies" className="wh-link-underline">
+            Child tasks
+          </a>
+          <a href="#task-groups" className="wh-link-underline">
+            Task groups
+          </a>
           <a href="#external-waits" className="wh-link-underline">
             Signals
-          </a>
-          <a href="#dead-letters" className="wh-link-underline">
-            Recovery
           </a>
         </nav>
       </div>
@@ -907,68 +921,32 @@ function DemoCarousel() {
   );
 }
 
-function TaskGroups() {
+function TaskGroupImport() {
   return (
-    <section id="task-groups" className="mx-auto w-full max-w-7xl scroll-mt-14 px-5 py-12 lg:px-8">
-      <Rule label="task groups" />
-      <div className="mt-8 grid items-center gap-8 lg:grid-cols-[minmax(0,26rem)_minmax(0,1fr)] lg:gap-14">
-        <div>
-          <h2 className="text-balance text-2xl font-semibold leading-snug tracking-tight sm:text-[27px]">
-            Import 20,000 rows. Report the result.
-          </h2>
-          <p className="mt-3 text-pretty text-[16px] leading-relaxed text-fd-muted-foreground">
-            Give each row its own task. Set a callback to send a report when the group finishes,
-            even if some rows failed.
-          </p>
-          <p className="mt-3 text-pretty text-[16px] leading-relaxed text-fd-muted-foreground">
-            If Workhorse cannot enqueue the report, a worker can retry the enqueue without running
-            the import again. Keep the report handler safe to repeat.
-          </p>
-          <p className="mt-5">
-            <a href="/docs/task-groups" className="wh-link-underline text-[15px] font-medium">
-              Task groups and callback recovery →
-            </a>
-          </p>
-        </div>
-        <figure className="wh-frame">
-          <figcaption className="wh-frame-bar flex items-center justify-between px-5 py-3">
-            <span className="wh-mono-label">Example import</span>{" "}
-            <code className="text-sm">imp-7</code>
-          </figcaption>
-          <ol className="px-5 py-6 sm:px-7">
-            {[
-              {
-                title: "Group finished.",
-                detail: "19,998 rows succeeded. Two failed.",
-                tone: "wh-ledger-idle",
-              },
-              {
-                title: "Report enqueue failed.",
-                detail: "Workhorse scheduled a retry.",
-                tone: "wh-ledger-warn",
-              },
-              {
-                title: "Report enqueued.",
-                detail: "The retry succeeded. The group result is still failed.",
-                tone: "wh-ledger-ok",
-              },
-            ].map(({ title, detail, tone }) => (
-              <li
-                key={title}
-                className="relative ml-1 border-l border-(--wh-rule) pb-5 pl-6 last:border-transparent last:pb-0"
-              >
-                <span
-                  aria-hidden
-                  className={`absolute top-1.5 -left-[5px] size-[9px] rounded-full bg-current ring-4 ring-(--wh-panel) ${tone}`}
-                />
-                <strong className="font-medium">{title}</strong>{" "}
-                <span className="mt-0.5 block text-[15px] text-fd-muted-foreground">{detail}</span>
-              </li>
-            ))}
-          </ol>
-        </figure>
-      </div>
-    </section>
+    <figure className="wh-frame">
+      <figcaption className="wh-frame-bar flex items-center justify-between px-5 py-3">
+        <span className="wh-mono-label">Example import</span> <code className="text-sm">imp-7</code>
+      </figcaption>
+      <ol className="px-5 py-6 sm:px-7">
+        {[
+          "20,000 tasks enqueued, one per row.",
+          "Workers import the rows in parallel.",
+          "All 20,000 tasks succeed.",
+          "The callback sends the report.",
+        ].map((step) => (
+          <li
+            key={step}
+            className="relative ml-1 border-l border-(--wh-rule) pb-5 pl-6 font-medium last:border-transparent last:pb-0"
+          >
+            <span
+              aria-hidden
+              className="absolute top-2 -left-[5px] size-[9px] rounded-full bg-safety-500 ring-4 ring-(--wh-panel)"
+            />
+            {step}
+          </li>
+        ))}
+      </ol>
+    </figure>
   );
 }
 
@@ -1147,7 +1125,6 @@ function HomePage() {
     <div className="flex flex-1 flex-col">
       <HomeLayout {...baseOptions} className="flex-1">
         <Hero />
-        <TaskGroups />
         <DemoScreenshots />
 
         {/* ---------- Feature tour: one real example per feature ---------- */}
