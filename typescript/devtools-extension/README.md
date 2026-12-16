@@ -20,7 +20,13 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 3. Check the application, workspace, instance, origins, and queues. Select **Connect**.
 4. Compare the scope with the terminal. If it matches, enter the six digits from the panel in the terminal.
 5. Select **Read snapshot**. Filter the newest 200 tasks by type, queue, state, or ID. Select **Refresh snapshot** for another read.
-6. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+6. Select a task name to inspect the last sample. Select **Close** or press **Escape** to return to the list.
+7. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+
+Task details show exact times in UTC, the attempt number and the queue settings at the last sample.
+For the fast tier, the settings show whether the queue records closed attempts and claims. They do not prove which records exist.
+The panel does not show attempt history or retry reasons. During recording, the details update with the row and close if the row disappears.
+Opening the details makes no additional request and does not change the export.
 
 The panel shows all tasks in the approved queues, not only tasks from this tab. The snapshot is not a history. It can miss short fast-tier tasks.
 

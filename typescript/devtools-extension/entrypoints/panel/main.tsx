@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { Panel, PanelView } from "../../src/controller.js";
 import type { Snapshot } from "../../src/protocol.js";
 import { filtered, type Recording } from "../../src/recording.js";
+import { Outcomes, TaskButton } from "./task-details.js";
 
 function download(json: string) {
   const link = document.createElement("a");
@@ -192,7 +193,7 @@ function Tasks({
                 "State",
                 "Attempt",
                 "Tier",
-                "Created",
+                "Created (local)",
                 "Task ID",
               ].map((label) => (
                 <th key={label}>{label}</th>
@@ -202,19 +203,12 @@ function Tasks({
           <tbody>
             {rows.map((task) => (
               <tr key={task.id}>
-                <td>{task.type}</td>
+                <td>
+                  <TaskButton task={task} links={showLinks ? links : undefined} />
+                </td>
                 {showLinks && (
                   <td>
-                    {links.actions
-                      ? (links.actions.get(task.id)?.map(({ action, outcome }, index) => (
-                          <div key={index}>
-                            {action
-                              ? `${action.type} ${action.action} → request ${action.request}`
-                              : "Unknown action"}{" "}
-                            → {outcome}
-                          </div>
-                        )) ?? "Not linked")
-                      : [...(links.outcomes.get(task.id) ?? [])].join(", ") || "Not linked"}
+                    <Outcomes links={links} id={task.id} />
                   </td>
                 )}
                 <td>{task.queue}</td>
