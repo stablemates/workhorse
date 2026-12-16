@@ -238,3 +238,58 @@ tr:nth-child(even) {
 tr:hover {
   background: color-mix(in srgb, var(--accent) 12%, var(--paper));
 }
+.task-button {
+  display: block;
+  max-width: min(44vw, 32rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--accent);
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  text-align: left;
+}
+.task-button:hover {
+  text-decoration: underline;
+}
+dialog {
+  width: min(480px, 94vw);
+  max-height: 94vh;
+  padding: 0 16px 14px;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+dialog::backdrop {
+  background: rgb(0 0 0 / 40%);
+}
+dialog .tools {
+  position: sticky;
+  top: 0;
+  padding-block: 12px;
+  background: var(--paper);
+}
+dialog h2 {
+  margin: 0 auto 0 0;
+  font-size: 16px;
+}
+dialog h3 {
+  font-size: inherit;
+  margin: 16px 0 4px;
+}
+dialog p {
+  margin: 6px 0 0;
+}
+dialog dl {
+  grid-template-columns: 30% minmax(0, 1fr);
+  margin: 8px 0;
+}
+dialog time {
+  font-variant-numeric: tabular-nums;
+}
+.task-type {
+  display: block;
+  color: var(--accent);
+}
