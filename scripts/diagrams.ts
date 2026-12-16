@@ -191,6 +191,8 @@ import {
 import {
   groupFinish,
   groupFinishNarrow,
+  groupRecovery,
+  groupRecoveryNarrow,
   groupStates,
   groupStatesNarrow,
 } from "./task-groups-diagram.js";
@@ -257,6 +259,8 @@ export const diagrams = [
   dependenciesFailNarrow,
   groupFinish,
   groupFinishNarrow,
+  groupRecovery,
+  groupRecoveryNarrow,
   groupStates,
   groupStatesNarrow,
   agentLoop,

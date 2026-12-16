@@ -6,7 +6,7 @@ import { Diagram, MONO, type Theme } from "./diagram-svg.js";
  * "Create a group and run a callback when it finishes": `Queue.taskGroup` creates the group,
  * enqueues the member tasks, and seals the group in one transaction. A member task counts when it
  * becomes terminal. The transaction of the last terminal member task finishes the sealed group and
- * enqueues its callbacks. The result is `failed` because two member tasks failed, so `onSuccess`
+ * tries to enqueue its callbacks. The result is `failed` because two member tasks failed, so `onSuccess`
  * does not run; the example defines only `onFinish`.
  *
  * "Add tasks over several transactions" and "Add tasks from a running member task": the group
@@ -19,12 +19,12 @@ import { Diagram, MONO, type Theme } from "./diagram-svg.js";
 
 type Kind = "focal" | "backend" | "store" | "external";
 
-const finishTitle = "The last finished member task finishes the group and enqueues its callback";
+const finishTitle = "The group finishes even if the report callback needs an enqueue retry";
 const finishDescription =
   "Queue.taskGroup creates the group for imp-7, enqueues 20,000 imports.row tasks, and seals the " +
   "group in one transaction. Workers run the rows. 19,998 succeed, and 2 fail after their last " +
   "retry. In the transaction of the last terminal row, Workhorse finishes the group with the " +
-  "result failed and enqueues the imports.report callback.";
+  "result failed and tries to enqueue imports.report. A worker tick can retry a missing enqueue.";
 
 /** The finish diagram: the group call, the member outcomes, the finished group, and the callback. */
 export const groupFinish = {
@@ -36,7 +36,7 @@ export const groupFinish = {
 
     d.arrow(`M 216,${top + 72} H 254`);
     d.arrow(`M 476,${top + 72} H 514`);
-    d.arrow(`M 716,${top + 72} H 754`);
+    d.arrow(`M 716,${top + 72} H 736 V ${top + 44} H 754`);
 
     d.box(24, top + 40, 192, 64, "store", "Queue.taskGroup", "create · add 20,000 · seal", 11);
     d.rows(120, top + 128, [["one transaction", 8, "soft", MONO, 400]]);
@@ -49,8 +49,9 @@ export const groupFinish = {
     d.box(516, top + 40, 200, 64, "focal", "group finished", "result: failed", 11);
     d.rows(616, top + 128, [["in the transaction of the last row", 8, "soft", MONO, 400]]);
 
-    d.box(756, top + 20, 180, 48, "backend", "onFinish", "imports.report enqueued", 11);
-    d.box(756, top + 80, 180, 48, "external", "onSuccess", "only for succeeded", 11);
+    d.box(756, top + 20, 180, 48, "backend", "Try to enqueue onFinish", "imports.report", 11);
+    d.arrow(`M 846,${top + 68} V ${top + 92}`);
+    d.box(756, top + 94, 180, 48, "store", "If the enqueue fails", "a worker tick can retry", 11);
 
     d.rows(
       24,
@@ -104,11 +105,80 @@ export const groupFinishNarrow = {
         ["", "store", "Queue.taskGroup", "create · add 20,000 · seal"],
         ["", "backend", "19,998 rows succeed", "2 rows fail after the last retry"],
         ["", "focal", "group finished", "result: failed · pending: 0"],
-        ["", "backend", "onFinish", "imports.report enqueued"],
+        ["", "backend", "Try to enqueue onFinish", "imports.report"],
+        ["", "store", "If the enqueue fails", "a worker tick can retry"],
       ],
       ["Each member task counts when it becomes", "terminal. A retry does not finish it."],
     );
     return d.render(this.slug, 400, height, finishTitle, finishDescription);
+  },
+};
+
+const recoveryTitle =
+  "A worker tick retries the missing callback. At the retry limit, an operator checks whether to restart retries.";
+const recoveryDescription =
+  "The group finished without imports.report. A worker tick retries the enqueue when it is due. " +
+  "If the enqueue fails again, Workhorse schedules another retry until it reaches the limit. " +
+  "Success clears the failure. At the retry limit, automatic retries stop. " +
+  "Fix the cause and check for replacement work before you restart retries. The group stays finished.";
+
+export const groupRecovery = {
+  slug: "task-groups-recovery",
+  title: recoveryTitle,
+  render(theme: Theme): string {
+    const diagram = new Diagram(theme);
+    diagram.arrow("M 212,116 H 270");
+    diagram.arrow("M 432,88 V 44 H 300 V 86");
+    diagram.label(366, 38, "Failed, retries left");
+    diagram.arrow("M 460,116 H 496 V 64 H 534");
+    diagram.arrow("M 460,116 H 496 V 168 H 534");
+    diagram.arrow("M 712,168 H 758");
+    diagram.arrow("M 848,196 V 244 H 366 V 146", { dashed: true });
+    diagram.label(607, 238, "Restart retries only if the work is still necessary");
+    diagram.box(24, 88, 188, 56, "store", "Group finished", "imports.report not enqueued");
+    diagram.box(272, 88, 188, 56, "focal", "Retry scheduled", "worker tick retries when due");
+    diagram.box(536, 36, 176, 56, "backend", "Callback enqueued", "failure cleared");
+    diagram.box(536, 140, 176, 56, "external", "Retry limit reached", "no retry scheduled");
+    diagram.box(
+      760,
+      140,
+      176,
+      56,
+      "store",
+      "Operator fixes the cause",
+      "check for replacement work",
+    );
+    return diagram.render(this.slug, 960, 276, recoveryTitle, recoveryDescription);
+  },
+};
+
+export const groupRecoveryNarrow = {
+  slug: "task-groups-recovery-narrow",
+  title: recoveryTitle,
+  render(theme: Theme): string {
+    const diagram = new Diagram(theme);
+    diagram.arrow("M 192,76 V 110");
+    diagram.arrow("M 64,138 H 24 V 94 H 168 V 110");
+    diagram.label(96, 88, "Failed, retries left");
+    diagram.arrow("M 192,164 V 188 H 100 V 210");
+    diagram.arrow("M 192,164 V 188 H 284 V 210");
+    diagram.arrow("M 284,264 V 294");
+    diagram.arrow("M 368,322 H 384 V 138 H 322", { dashed: true });
+    diagram.box(64, 24, 256, 52, "store", "Group finished", "imports.report not enqueued");
+    diagram.box(64, 112, 256, 52, "focal", "Retry scheduled", "worker tick retries when due");
+    diagram.box(16, 212, 168, 52, "backend", "Callback enqueued", "failure cleared");
+    diagram.box(200, 212, 168, 52, "external", "Retry limit reached", "no retry scheduled");
+    diagram.box(
+      200,
+      296,
+      168,
+      52,
+      "store",
+      "Operator fixes the cause",
+      "check for replacement work",
+    );
+    diagram.text(24, 380, "Restart retries only if the work is still necessary.");
+    return diagram.render(this.slug, 400, 404, recoveryTitle, recoveryDescription);
   },
 };
 
@@ -118,7 +188,7 @@ const statesDescription =
   "Queue.createTaskGroup creates an open group for imp-7. While it is open, the app adds pages of " +
   "rows with Queue.addToTaskGroup, and a running member task can add with ctx.taskGroup.add. " +
   "Queue.sealTaskGroup seals the group. After the seal, only a running member task can add. When " +
-  "the last member task is finished, Workhorse finishes the group and enqueues the callbacks.";
+  "the last member finishes, Workhorse tries to enqueue the callbacks. The group stays finished during retries.";
 
 const stateX = [192, 448, 704] as const;
 const STATE_WIDTH = 232;

@@ -26,9 +26,9 @@ The tasks that a handler links by completing one task and starting another with 
 Each task is one generation. The first task is the root. A retry keeps the same generation.
 
 **Task group**:
-A set of full-tier tasks that Workhorse tracks as one unit. After the group is sealed and every
-member task is terminal, Workhorse enqueues the group's callback tasks. A task joins at most one
-group, and only when it is enqueued.
+A set of full-tier tasks that Workhorse tracks as one unit. A sealed group finishes when all its
+member tasks are terminal. Workhorse tries to enqueue the selected callbacks at that time and can
+retry a failed enqueue later. A task joins at most one group, and only when it is enqueued.
 _Avoid_: Job batch, task batch, task cohort
 
 **Member task**:

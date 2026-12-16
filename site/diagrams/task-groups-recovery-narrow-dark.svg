@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 404" width="400" height="404" role="img" aria-labelledby="task-groups-recovery-narrow-dark-title task-groups-recovery-narrow-dark-desc">
+<title id="task-groups-recovery-narrow-dark-title">A worker tick retries the missing callback. At the retry limit, an operator checks whether to restart retries.</title>
+<desc id="task-groups-recovery-narrow-dark-desc">The group finished without imports.report. A worker tick retries the enqueue when it is due. If the enqueue fails again, Workhorse schedules another retry until it reaches the limit. Success clears the failure. At the retry limit, automatic retries stop. Fix the cause and check for replacement work before you restart retries. The group stays finished.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="400" height="404" fill="#04080e"/>
+<path d="M 192,76 V 110" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<path d="M 64,138 H 24 V 94 H 168 V 110" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="34" y="88" width="124" height="12" rx="2" fill="#04080e"/>
+<text x="96" y="97" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">Failed, retries left</text>
+<path d="M 192,164 V 188 H 100 V 210" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<path d="M 192,164 V 188 H 284 V 210" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<path d="M 284,264 V 294" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<path d="M 368,322 H 384 V 138 H 322" fill="none" stroke="#ced1d4" stroke-width="1.2" stroke-dasharray="5,4" marker-end="url(#arrow-dark)"/>
+<rect x="64" y="24" width="256" height="52" rx="6" fill="#04080e"/>
+<rect x="64" y="24" width="256" height="52" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="192" y="48" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">Group finished</text>
+<text x="192" y="62" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">imports.report not enqueued</text>
+<rect x="64" y="112" width="256" height="52" rx="6" fill="#04080e"/>
+<rect x="64" y="112" width="256" height="52" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="192" y="136" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">Retry scheduled</text>
+<text x="192" y="150" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">worker tick retries when due</text>
+<rect x="16" y="212" width="168" height="52" rx="6" fill="#04080e"/>
+<rect x="16" y="212" width="168" height="52" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="100" y="236" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">Callback enqueued</text>
+<text x="100" y="250" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">failure cleared</text>
+<rect x="200" y="212" width="168" height="52" rx="6" fill="#04080e"/>
+<rect x="200" y="212" width="168" height="52" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="284" y="236" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">Retry limit reached</text>
+<text x="284" y="250" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">no retry scheduled</text>
+<rect x="200" y="296" width="168" height="52" rx="6" fill="#04080e"/>
+<rect x="200" y="296" width="168" height="52" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="284" y="320" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">Operator fixes the cause</text>
+<text x="284" y="334" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">check for replacement work</text>
+<text x="24" y="380" fill="#ced1d4" font-size="9" font-family="Geist Mono">Restart retries only if the work is still necessary.</text>
+</svg>
