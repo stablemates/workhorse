@@ -13,8 +13,8 @@ public final class SqlCatalogue {
 
   public static final int MINIMUM_PROTOCOL_VERSION = 5;
   public static final int MAXIMUM_PROTOCOL_VERSION = 5;
-  public static final int MINIMUM_SCHEMA_VERSION = 142;
-  public static final int MAXIMUM_SCHEMA_VERSION = 142;
+  public static final int MINIMUM_SCHEMA_VERSION = 143;
+  public static final int MAXIMUM_SCHEMA_VERSION = 143;
 
   /** PostgreSQL's atomic enqueue batch limit. */
   public static final int MAX_ENQUEUE_BATCH_SIZE = 1000;
@@ -1645,6 +1645,78 @@ public final class SqlCatalogue {
           4,
           new int[] {1, 2, 3, 4});
 
+  /** {@code register_task_compensation_v1} (protocol). */
+  public static final Statement REGISTER_TASK_COMPENSATION_V1 =
+      new Statement(
+          "register_task_compensation_v1",
+          "SELECT status, \"position\" FROM workhorse.register_task_compensation_v1(?::uuid, ?::text, ?::bigint, ?::text, ?::text, ?::jsonb)",
+          6,
+          new int[] {1, 2, 3, 4, 5, 6});
+
+  /** {@code checkpoint_retry_v1} (protocol). */
+  public static final Statement CHECKPOINT_RETRY_V1 =
+      new Statement(
+          "checkpoint_retry_v1",
+          "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1(?::uuid, ?::text, ?::bigint, ?::text, ?::text, ?::integer, ?::bigint, ?::text)",
+          8,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8});
+
+  /** {@code publish_task_state_v1} (protocol). */
+  public static final Statement PUBLISH_TASK_STATE_V1 =
+      new Statement(
+          "publish_task_state_v1",
+          "SELECT workhorse.publish_task_state_v1(?::uuid, ?::text, ?::bigint, ?::jsonb) AS status",
+          4,
+          new int[] {1, 2, 3, 4});
+
+  /** {@code get_task_state_v1} (protocol). */
+  public static final Statement GET_TASK_STATE_V1 =
+      new Statement(
+          "get_task_state_v1",
+          "SELECT state, revision FROM workhorse.get_task_state_v1(?::uuid)",
+          1,
+          new int[] {1});
+
+  /** {@code request_task_update_v1} (protocol). */
+  public static final Statement REQUEST_TASK_UPDATE_V1 =
+      new Statement(
+          "request_task_update_v1",
+          "SELECT workhorse.request_task_update_v1(?::uuid, ?::text, ?::uuid, ?::text, ?::jsonb) AS status",
+          5,
+          new int[] {1, 2, 3, 4, 5});
+
+  /** {@code get_task_update_v1} (protocol). */
+  public static final Statement GET_TASK_UPDATE_V1 =
+      new Statement(
+          "get_task_update_v1",
+          "SELECT status, result, reason FROM workhorse.get_task_update_v1(?::uuid, ?::uuid)",
+          2,
+          new int[] {1, 2});
+
+  /** {@code receive_task_update_v1} (protocol). */
+  public static final Statement RECEIVE_TASK_UPDATE_V1 =
+      new Statement(
+          "receive_task_update_v1",
+          "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1(?::uuid, ?::text, ?::bigint, ?::text)",
+          4,
+          new int[] {1, 2, 3, 4});
+
+  /** {@code acknowledge_task_update_v1} (protocol). */
+  public static final Statement ACKNOWLEDGE_TASK_UPDATE_V1 =
+      new Statement(
+          "acknowledge_task_update_v1",
+          "SELECT workhorse.acknowledge_task_update_v1(?::uuid, ?::text, ?::bigint, ?::text, ?::uuid, ?::integer, ?::text, ?::jsonb, ?::jsonb) AS status",
+          9,
+          new int[] {1, 2, 3, 4, 5, 6, 7, 8, 9});
+
+  /** {@code terminate_task_v1} (protocol). */
+  public static final Statement TERMINATE_TASK_V1 =
+      new Statement(
+          "terminate_task_v1",
+          "SELECT workhorse.terminate_task_v1(?::uuid, ?::text, ?::text, ?::text) AS status",
+          4,
+          new int[] {1, 2, 3, 4});
+
   /** Every statement, in manifest order. */
   public static final List<Statement> STATEMENTS =
       List.of(
@@ -1843,5 +1915,14 @@ public final class SqlCatalogue {
           DASHBOARD_TASK_GROUPS_V1,
           CANCEL_TASK_GROUP_V2,
           LIST_TASK_GROUP_DRIFT_V1,
-          REPAIR_TASK_GROUP_DRIFT_V1);
+          REPAIR_TASK_GROUP_DRIFT_V1,
+          REGISTER_TASK_COMPENSATION_V1,
+          CHECKPOINT_RETRY_V1,
+          PUBLISH_TASK_STATE_V1,
+          GET_TASK_STATE_V1,
+          REQUEST_TASK_UPDATE_V1,
+          GET_TASK_UPDATE_V1,
+          RECEIVE_TASK_UPDATE_V1,
+          ACKNOWLEDGE_TASK_UPDATE_V1,
+          TERMINATE_TASK_V1);
 }

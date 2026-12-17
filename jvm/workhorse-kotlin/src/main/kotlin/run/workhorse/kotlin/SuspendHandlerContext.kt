@@ -3,6 +3,7 @@ package run.workhorse.kotlin
 import java.lang.reflect.Type
 import java.time.Duration
 import java.time.Instant
+import java.util.UUID
 import java.util.concurrent.locks.Condition
 import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.Job
@@ -15,14 +16,18 @@ import run.workhorse.CheckpointPermit
 import run.workhorse.ChildOutcome
 import run.workhorse.ChildRequest
 import run.workhorse.ClaimedTask
+import run.workhorse.CompensationRegistration
 import run.workhorse.EnqueueOptions
 import run.workhorse.EnqueueRequest
 import run.workhorse.EnqueueResult
 import run.workhorse.HandlerContext
 import run.workhorse.TaskCheckpoint
+import run.workhorse.TaskCompensation
 import run.workhorse.TaskGroupContext
 import run.workhorse.TaskGroupLink
 import run.workhorse.TaskProgress
+import run.workhorse.TaskUpdateDecision
+import run.workhorse.TaskUpdateDelivery
 import run.workhorse.internal.coroutines.CheckpointOperation
 
 /**
@@ -31,7 +36,8 @@ import run.workhorse.internal.coroutines.CheckpointOperation
  *
  * A cancellation of the handler's `Job` does not interrupt a durable call while the core reads or
  * writes. The call runs to its end, so the core keeps a checkpoint or progress write, and then the
- * method throws the cancellation. A cancellation interrupts only the operation of [checkpoint].
+ * method throws the cancellation. A cancellation interrupts only the operation of [checkpoint] or
+ * [retryCheckpoint].
  *
  * A durable wait that is not yet done, and a child join whose children have not finished, suspend
  * the task, as in the core. The call unwinds the handler with an internal `Error`. A handler that
@@ -117,6 +123,57 @@ internal constructor(
     options: CheckpointOptions?,
     permit: CheckpointPermit?,
     operation: suspend () -> T,
+  ): T =
+    checkpointOperation(name, operation) { callable ->
+      if (permit != null) java.checkpoint(name, type, options, permit, callable)
+      else if (options == null) java.checkpoint(name, type, callable)
+      else java.checkpoint(name, type, options, callable)
+    }
+
+  /** Registers [cleanup] before external work. Use a separate idempotency key for reversal. */
+  public suspend fun registerCompensation(
+    name: String,
+    input: Any?,
+    cleanup: TaskCompensation,
+  ): CompensationRegistration = durable { java.registerCompensation(name, input, cleanup) }
+
+  /**
+   * Runs a checkpoint with at most [maxStarts] starts across task retries. A failure can suspend
+   * the attempt for [delay]. Do not mix retries with permits. Keep [operation] idempotent.
+   */
+  public suspend inline fun <reified T> retryCheckpoint(
+    name: String,
+    input: Any?,
+    maxStarts: Int,
+    delay: Duration,
+    noinline operation: suspend () -> T,
+  ): T {
+    val value: T = retryCheckpoint(name, javaTypeOf<T>(), input, maxStarts, delay, operation)
+    if (value == null && null !is T) {
+      throw IllegalArgumentException(
+        "The checkpoint $name holds null, and its type is not nullable",
+      )
+    }
+    return value
+  }
+
+  @PublishedApi
+  internal suspend fun <T> retryCheckpoint(
+    name: String,
+    type: Type,
+    input: Any?,
+    maxStarts: Int,
+    delay: Duration,
+    operation: suspend () -> T,
+  ): T =
+    checkpointOperation(name, operation) { callable ->
+      java.retryCheckpoint(name, type, input, maxStarts, delay, callable)
+    }
+
+  private suspend fun <T> checkpointOperation(
+    name: String,
+    operation: suspend () -> T,
+    invoke: (CheckpointOperation<T>) -> T,
   ): T {
     // The operation runs inside the core's call, on its thread. It keeps the caller's context
     // elements but not its Job: a cancellation interrupts the thread while the operation runs, and
@@ -151,14 +208,36 @@ internal constructor(
                 }
               }
             }
-          if (permit != null) java.checkpoint(name, type, options, permit, callable)
-          else if (options == null) java.checkpoint(name, type, callable)
-          else java.checkpoint(name, type, options, callable)
+          invoke(callable)
         }
       }
     } finally {
       entry?.close()
     }
+  }
+
+  /** Publishes the same [initial] state on every claim without replacing later updates. */
+  public suspend fun publishTaskState(initial: Any?): Unit = durable {
+    java.publishTaskState(initial)
+  }
+
+  /** Suspends until an update is available. Only decide deliveries with status `DELIVERED`. */
+  public suspend fun receiveUpdate(receiveId: String): TaskUpdateDelivery = durable {
+    java.receiveUpdate(receiveId)
+  }
+
+  /**
+   * Records a decision at [revision]. A rejection requires a null [state] and keeps the old state.
+   */
+  public suspend fun acknowledgeUpdate(
+    receiveId: String,
+    requestId: UUID,
+    revision: Int,
+    decision: TaskUpdateDecision,
+    state: Any?,
+    result: Any?,
+  ): TaskUpdateDecision = durable {
+    java.acknowledgeUpdate(receiveId, requestId, revision, decision, state, result)
   }
 
   public suspend fun continueAsNew(payload: Any?): Nothing = durable {

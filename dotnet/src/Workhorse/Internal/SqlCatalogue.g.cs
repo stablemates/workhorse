@@ -16,8 +16,8 @@ internal static class SqlCatalogue
 
     internal const int MinimumProtocolVersion = 5;
     internal const int MaximumProtocolVersion = 5;
-    internal const int MinimumSchemaVersion = 142;
-    internal const int MaximumSchemaVersion = 142;
+    internal const int MinimumSchemaVersion = 143;
+    internal const int MaximumSchemaVersion = 143;
 
     /// <summary>PostgreSQL's atomic enqueue batch limit.</summary>
     internal const int MaxEnqueueBatchSize = 1000;
@@ -1206,6 +1206,60 @@ internal static class SqlCatalogue
         "SELECT group_id, recorded_pending, pending, action FROM workhorse.repair_task_group_drift_v1($1::integer, $2::text, $3::text, $4::text)",
         4);
 
+    /// <summary><c>register_task_compensation_v1</c> (protocol).</summary>
+    internal static readonly Statement RegisterTaskCompensationV1 = new(
+        "register_task_compensation_v1",
+        "SELECT status, \"position\" FROM workhorse.register_task_compensation_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::jsonb)",
+        6);
+
+    /// <summary><c>checkpoint_retry_v1</c> (protocol).</summary>
+    internal static readonly Statement CheckpointRetryV1 = new(
+        "checkpoint_retry_v1",
+        "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::integer, $7::bigint, $8::text)",
+        8);
+
+    /// <summary><c>publish_task_state_v1</c> (protocol).</summary>
+    internal static readonly Statement PublishTaskStateV1 = new(
+        "publish_task_state_v1",
+        "SELECT workhorse.publish_task_state_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS status",
+        4);
+
+    /// <summary><c>get_task_state_v1</c> (protocol).</summary>
+    internal static readonly Statement GetTaskStateV1 = new(
+        "get_task_state_v1",
+        "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)",
+        1);
+
+    /// <summary><c>request_task_update_v1</c> (protocol).</summary>
+    internal static readonly Statement RequestTaskUpdateV1 = new(
+        "request_task_update_v1",
+        "SELECT workhorse.request_task_update_v1($1::uuid, $2::text, $3::uuid, $4::text, $5::jsonb) AS status",
+        5);
+
+    /// <summary><c>get_task_update_v1</c> (protocol).</summary>
+    internal static readonly Statement GetTaskUpdateV1 = new(
+        "get_task_update_v1",
+        "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)",
+        2);
+
+    /// <summary><c>receive_task_update_v1</c> (protocol).</summary>
+    internal static readonly Statement ReceiveTaskUpdateV1 = new(
+        "receive_task_update_v1",
+        "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text)",
+        4);
+
+    /// <summary><c>acknowledge_task_update_v1</c> (protocol).</summary>
+    internal static readonly Statement AcknowledgeTaskUpdateV1 = new(
+        "acknowledge_task_update_v1",
+        "SELECT workhorse.acknowledge_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::uuid, $6::integer, $7::text, $8::jsonb, $9::jsonb) AS status",
+        9);
+
+    /// <summary><c>terminate_task_v1</c> (protocol).</summary>
+    internal static readonly Statement TerminateTaskV1 = new(
+        "terminate_task_v1",
+        "SELECT workhorse.terminate_task_v1($1::uuid, $2::text, $3::text, $4::text) AS status",
+        4);
+
     /// <summary>Every statement, in manifest order.</summary>
     internal static readonly IReadOnlyList<Statement> All =
     [
@@ -1405,5 +1459,14 @@ internal static class SqlCatalogue
         CancelTaskGroupV2,
         ListTaskGroupDriftV1,
         RepairTaskGroupDriftV1,
+        RegisterTaskCompensationV1,
+        CheckpointRetryV1,
+        PublishTaskStateV1,
+        GetTaskStateV1,
+        RequestTaskUpdateV1,
+        GetTaskUpdateV1,
+        ReceiveTaskUpdateV1,
+        AcknowledgeTaskUpdateV1,
+        TerminateTaskV1,
     ];
 }

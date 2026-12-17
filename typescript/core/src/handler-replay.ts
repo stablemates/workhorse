@@ -1,6 +1,13 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { checkedPermit } from "./checkpoint-permit.js";
 import { WorkhorseError } from "./errors.js";
+import {
+  validateCheckpointRetry,
+  type CompensationRequest,
+  type PublishedTaskState,
+  type TaskUpdateDelivery,
+} from "./queue/durable-operations.js";
+import { checkedCopy } from "./queue/stored-json.js";
 import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
 import {
   ChildLimitExceededError,
@@ -24,7 +31,16 @@ import type {
 import type { Handler, HandlerContext } from "./worker.js";
 
 /** The kind of a named durable boundary. Each kind has its own names. */
-export type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
+export type DurableKind =
+  | "checkpoint"
+  | "checkpointRetry"
+  | "compensation"
+  | "update"
+  | "wait"
+  | "signal"
+  | "receive"
+  | "humanWait"
+  | "child";
 
 /** One named durable boundary of a task. */
 export interface DurableName {
@@ -78,6 +94,17 @@ export interface DurableStateChild {
  */
 export interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
+  /** The policy of each retrying checkpoint. Put its saved result in `checkpoints`. */
+  checkpointRetries?: Record<
+    string,
+    { inputFingerprint: string; maxStarts: number; delayMs: number; pending?: boolean }
+  >;
+  compensations?: Record<
+    string,
+    { inputFingerprint: string; cleanup: CompensationRequest; position: number }
+  >;
+  taskState?: PublishedTaskState & { initial: Json };
+  updates?: Record<string, TaskUpdateDelivery | { pending: true }>;
   waits?: Record<string, DurableStateWait>;
   signals?: Record<string, DurableStateSignal>;
   receives?: Record<string, DurableStateSignal & { mailbox: string }>;
@@ -147,6 +174,9 @@ class ReplaySuspension {
 
 const KINDS: readonly DurableKind[] = [
   "checkpoint",
+  "checkpointRetry",
+  "compensation",
+  "update",
   "wait",
   "signal",
   "receive",
@@ -155,6 +185,9 @@ const KINDS: readonly DurableKind[] = [
 ];
 const STATE_FIELDS = {
   checkpoint: "checkpoints",
+  checkpointRetry: "checkpointRetries",
+  compensation: "compensations",
+  update: "updates",
   wait: "waits",
   signal: "signals",
   receive: "receives",
@@ -166,7 +199,8 @@ const STATE_FIELDS = {
  * Run a handler against the stored durable state of one task, without a database or a worker.
  *
  * The replay returns each stored value as a live worker does. It runs the operation of a new
- * checkpoint, and it stops where a live task suspends. It fails with {@link HandlerReplayError}
+ * ordinary checkpoint, and it stops where a live task suspends. A retrying checkpoint needs a
+ * stored result or a pending retry. Replay cannot reserve a start. It fails with {@link HandlerReplayError}
  * when the handler asks for a new name before every stored name, or when a request conflicts
  * with the stored request. An error that the handler throws reaches the caller unchanged.
  */
@@ -391,8 +425,133 @@ class Replay {
         `the checkpoint input differs from the input of ${source}`,
       );
     };
+    const compensations = new Map(Object.entries(this.state.compensations ?? {}));
+    let publication = this.state.taskState;
+    let published = false;
+    const deliveries = new Map<string, TaskUpdateDelivery>();
+    const decisions = new Map<string, string>();
     return {
       task,
+      registerCompensation: async (name, input, cleanup) => {
+        this.ask("compensation", name);
+        const at: DurableName = { kind: "compensation", name };
+        const inputFingerprint = checkpointInputFingerprint(input);
+        const existing = compensations.get(name);
+        if (existing) {
+          if (
+            existing.inputFingerprint !== inputFingerprint ||
+            !sameJson(existing.cleanup, cleanup)
+          )
+            this.fail("conflict", at, "the compensation input or cleanup differs");
+          return existing.position;
+        }
+        if (
+          this.stored("checkpoint", name) ||
+          this.stored("checkpointRetry", name) ||
+          this.newCheckpoints.has(name)
+        )
+          this.fail("conflict", at, "the checkpoint started before registration");
+        const position = compensations.size + 1;
+        compensations.set(name, {
+          inputFingerprint,
+          cleanup: checkedCopy(cleanup, "Compensation request"),
+          position,
+        });
+        return position;
+      },
+      retryCheckpoint: (async (name: string, input: Json, maxStarts: number, delayMs: number) => {
+        this.stop();
+        validateCheckpointRetry(maxStarts, delayMs);
+        const fingerprint = checkpointInputFingerprint(input);
+        const at: DurableName = { kind: "checkpointRetry", name };
+        const policy = this.stored("checkpointRetry", name);
+        const compensation = compensations.get(name);
+        if (compensation && compensation.inputFingerprint !== fingerprint)
+          this.fail("conflict", at, "the compensation input differs");
+        if (policy) {
+          this.ask("checkpointRetry", name);
+          if (
+            policy.inputFingerprint !== fingerprint ||
+            policy.maxStarts !== maxStarts ||
+            policy.delayMs !== delayMs
+          )
+            this.fail("conflict", at, "the retry input or policy differs");
+          if (policy.pending) return this.suspend(at);
+        }
+        this.ask("checkpoint", name);
+        const stored = this.stored("checkpoint", name) ?? this.newCheckpoints.get(name);
+        if (!stored)
+          this.fail("conflict", at, "an offline replay cannot reserve a checkpoint start");
+        if (
+          ("fingerprint" in stored ? stored.fingerprint : stored.inputFingerprint) !== fingerprint
+        )
+          this.fail("conflict", at, "the stored checkpoint input differs");
+        return stored.value;
+      }) as HandlerContext["retryCheckpoint"],
+      publishState: async (initial) => {
+        this.stop();
+        if (publication && !sameJson(publication.initial, initial))
+          this.fail(
+            "conflict",
+            { kind: "update", name: "initial" },
+            "the initial task state differs",
+          );
+        const copy = checkedCopy(initial, "Initial task state");
+        publication ??= { initial: copy, state: copy, revision: 0 };
+        published = true;
+      },
+      getTaskState: async <TState extends Json>() => {
+        this.stop();
+        if (!published || !publication) return null;
+        return {
+          state: checkedCopy(publication.state, "Task state") as TState,
+          revision: publication.revision,
+        };
+      },
+      receiveUpdate: async <TInput extends Json>(name: string) => {
+        const at: DurableName = { kind: "update", name };
+        this.stop();
+        if (!published || this.stored("receive", name) || this.receiveMailboxes.has(name))
+          this.fail(
+            "conflict",
+            at,
+            "the task has no publication or the receive ID belongs to a signal",
+          );
+        if (
+          !deliveries.has(name) &&
+          [...deliveries.values()].some((entry) => entry.status === "delivered")
+        )
+          this.fail("conflict", at, "a previous update needs a decision");
+        this.ask("update", name);
+        const stored = deliveries.get(name) ?? this.stored("update", name);
+        if (!stored || "pending" in stored) return this.suspend(at);
+        deliveries.set(name, stored);
+        return checkedCopy(stored, "Task update") as TaskUpdateDelivery<TInput>;
+      },
+      acknowledgeUpdate: async (name, requestId, revision, decision) => {
+        this.stop();
+        const at: DurableName = { kind: "update", name };
+        const delivery = deliveries.get(name);
+        if (!publication || !delivery || delivery.requestId !== requestId)
+          this.fail("conflict", at, "the handler did not receive this update");
+        const key = toJson({ revision, decision });
+        if (delivery.status !== "delivered") {
+          if (decisions.get(name) !== key)
+            this.fail("conflict", at, "the update already has a decision");
+          return delivery.status;
+        }
+        if (publication.revision !== revision)
+          this.fail("conflict", at, "the task revision differs");
+        if (decision.decision === "applied")
+          publication = {
+            ...publication,
+            state: checkedCopy(decision.state, "Task update state"),
+            revision: revision + 1,
+          };
+        decisions.set(name, key);
+        deliveries.set(name, { ...delivery, status: decision.decision });
+        return decision.decision;
+      },
       signal: new AbortController().signal,
       getCheckpoint: async <TValue extends Json>(name: string) => {
         this.read("checkpoint", name);
@@ -450,6 +609,9 @@ class Replay {
         if (permit !== undefined) checkedPermit(name, operation, permit);
         const fingerprint =
           options.input === undefined ? null : checkpointInputFingerprint(options.input);
+        const compensation = compensations.get(name);
+        if (compensation && compensation.inputFingerprint !== fingerprint)
+          this.fail("conflict", { kind: "checkpoint", name }, "the compensation input differs");
         const pending = inFlightCheckpoints.get(name);
         if (pending) {
           this.throwProblem();
@@ -506,6 +668,8 @@ class Replay {
       ): Promise<TSignal> => {
         const at: DurableName = { kind: "receive", name };
         this.throwProblem();
+        if (this.stored("update", name) || this.seen.get("update")?.has(name))
+          this.fail("conflict", at, "the receive ID belongs to a task update");
         const first = this.receiveMailboxes.get(name);
         if (first === undefined) {
           this.receiveMailboxes.set(name, mailbox);

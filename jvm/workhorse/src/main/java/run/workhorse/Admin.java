@@ -167,6 +167,38 @@ public final class Admin {
   }
 
   /**
+   * Cancels a full-tier task and closes its active attempt immediately. This fences later writes,
+   * but does not stop the process or undo external work. Retry with the same audit fields.
+   */
+  public TerminationStatus terminateTask(UUID taskId, AdminAudit audit) {
+    return run(null, call -> terminateTask(call, taskId, audit));
+  }
+
+  /** Terminates a task inside the caller's transaction. */
+  public TerminationStatus terminateTask(Connection connection, UUID taskId, AdminAudit audit) {
+    return run(connection, call -> terminateTask(call, taskId, audit));
+  }
+
+  private TerminationStatus terminateTask(Call call, UUID taskId, AdminAudit audit) {
+    audit(audit);
+    Values.checkText(audit.actor(), "actor");
+    Values.checkText(audit.reason(), "reason");
+    Values.checkText(audit.requestId(), "request ID");
+    assertCompatible(call);
+    Row row =
+        Rows.exactlyOne(
+            Sql.rows(
+                call.connection,
+                SqlCatalogue.TERMINATE_TASK_V1,
+                taskId.toString(),
+                audit.actor(),
+                audit.reason(),
+                audit.requestId()),
+            "terminateTask");
+    return Rows.constant(TerminationStatus.class, "terminateTask", row.requiredText("status"));
+  }
+
+  /**
    * One page of the events and attempts of the task, newest first.
    *
    * @throws IllegalArgumentException if the cursor belongs to another task

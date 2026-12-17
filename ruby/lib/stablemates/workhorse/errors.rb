@@ -39,6 +39,16 @@ module Stablemates
       end
     end
 
+    # PostgreSQL refused a durable operation. The status identifies the reason.
+    class OperationRefusedError < NamedOperationError
+      attr_reader :status
+
+      def initialize(operation, name, status)
+        @status = status
+        super(operation, name, "was refused: #{status}")
+      end
+    end
+
     # A named primitive received a different request under its retained identity.
     class ConflictError < NamedOperationError
       def initialize(operation, name, stored_name: nil)
@@ -70,6 +80,8 @@ module Stablemates
       private
 
       def conflict_message(_name)
+        return "input conflicts with the retained fingerprint" if @stored_fingerprint.nil?
+
         "input conflicts: stored fingerprint #{@stored_fingerprint}, requested fingerprint #{@requested_fingerprint}"
       end
     end

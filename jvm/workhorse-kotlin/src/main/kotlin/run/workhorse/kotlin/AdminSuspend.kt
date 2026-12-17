@@ -33,6 +33,7 @@ import run.workhorse.TaskPage
 import run.workhorse.TaskProgress
 import run.workhorse.TaskQuery
 import run.workhorse.TaskWait
+import run.workhorse.TerminationStatus
 import run.workhorse.TimelinePage
 import run.workhorse.TimelineQuery
 import run.workhorse.WorkerInfo
@@ -42,6 +43,17 @@ import run.workhorse.WorkerPauseResult
 public suspend fun Admin.assertCompatibleSuspend(connection: Connection? = null): Unit =
   client(connection) {
     if (connection == null) assertCompatible() else assertCompatible(connection)
+  }
+
+/** Cancels a full-tier task and fences later writes. Does not stop the process. */
+public suspend fun Admin.terminateTaskSuspend(
+  taskId: UUID,
+  audit: AdminAudit,
+  connection: Connection? = null,
+): TerminationStatus =
+  client(connection) {
+    if (connection == null) terminateTask(taskId, audit)
+    else terminateTask(connection, taskId, audit)
   }
 
 /** One page of the tasks that [query] selects. */

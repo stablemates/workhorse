@@ -85,6 +85,7 @@ impl CancellationToken {
 /// Any owned (`'static`) `std::error::Error` converts into it, so a handler can use `?`. A
 /// durable replay conflict ([`crate::Error::Conflict`] or
 /// [`crate::Error::CheckpointInputConflict`]), a [`crate::Error::CheckpointPermitConflict`],
+/// a checkpoint retry policy conflict or an exhausted start before the operation,
 /// the limit error of a second child set, and an
 /// oversized checkpoint value ([`crate::Error::CheckpointValueSizeLimit`]) convert into an error
 /// that fails the task without a retry. Only that conversion marks it: an error built with [`HandlerError::named`]
@@ -99,6 +100,7 @@ pub struct HandlerError {
     retry: Retry,
     panic: bool,
     suspension: bool,
+    durable: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +119,7 @@ impl HandlerError {
             retry: Retry::Worker,
             panic: false,
             suspension: false,
+            durable: false,
         }
     }
 
@@ -137,6 +140,10 @@ impl HandlerError {
     /// Whether the error is the suspension of a durable call, which the handler returned as is.
     pub(crate) fn is_suspension(&self) -> bool {
         self.suspension
+    }
+
+    pub(crate) fn is_operation_failure(&self) -> bool {
+        !self.durable && !self.suspension && !self.panic && self.retry == Retry::Worker
     }
 
     pub fn named(name: impl Into<String>, message: impl Into<String>) -> Self {
@@ -171,6 +178,7 @@ impl fmt::Display for HandlerError {
 impl<E: std::error::Error + 'static> From<E> for HandlerError {
     fn from(error: E) -> Self {
         let mut source: Option<&(dyn std::error::Error + 'static)> = Some(&error);
+        let mut durable = false;
         // Error implementations can expose cyclic source chains, so conversion stays bounded.
         for _ in 0..16 {
             let Some(current) = source else { break };
@@ -213,6 +221,11 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
             if let Some(crate::Error::Conflict { operation, .. }) = error_kind {
                 let name = match operation {
                     crate::Operation::Checkpoint => Some("CheckpointConflictError"),
+                    crate::Operation::RegisterCompensation => Some("CompensationConflictError"),
+                    crate::Operation::PublishTaskState => Some("TaskStateConflictError"),
+                    crate::Operation::ReceiveUpdate | crate::Operation::AcknowledgeUpdate => {
+                        Some("TaskUpdateConflictError")
+                    }
                     crate::Operation::Sleep => Some("WaitConflictError"),
                     crate::Operation::RunChild | crate::Operation::RunChildren => {
                         Some("ChildConflictError")
@@ -225,9 +238,26 @@ impl<E: std::error::Error + 'static> From<E> for HandlerError {
                     return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
                 }
             }
+            if let Some(crate::Error::DurableRefusal {
+                operation: crate::Operation::RetryCheckpoint,
+                status,
+                ..
+            }) = error_kind
+            {
+                let name = match status.as_str() {
+                    "input_conflict" => Some("CheckpointInputConflictError"),
+                    "policy_conflict" => Some("CheckpointRetryPolicyConflictError"),
+                    "exhausted" => Some("CheckpointRetryExhaustedError"),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    return Self { retry: Retry::Terminal, ..Self::named(name, error.to_string()) };
+                }
+            }
+            durable |= error_kind.is_some();
             source = current.source();
         }
-        Self::new(error.to_string())
+        Self { durable, ..Self::new(error.to_string()) }
     }
 }
 

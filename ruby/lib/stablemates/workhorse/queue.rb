@@ -33,6 +33,8 @@ module Stablemates
       TASK_STATES = %i[blocked scheduled ready active succeeded failed canceled].freeze
       SIGNAL_STATUSES = %i[delivered duplicate not_waiting already_delivered stale not_found].freeze
       INBOX_SIGNAL_STATUSES = %i[accepted duplicate stale not_found limit_exceeded].freeze
+      UPDATE_STATUSES = %i[pending applied rejected closed].freeze
+      REQUEST_UPDATE_STATUSES = (UPDATE_STATUSES + %i[conflict unavailable invalid full stale limit_exceeded not_found]).freeze
       HUMAN_WAIT_STATUSES = %i[completed duplicate not_waiting already_completed stale not_found].freeze
       # The protocol's bounds, checked here so an invalid request raises before any statement.
       MAX_DURATION_MS = 31_536_000_000
@@ -53,7 +55,7 @@ module Stablemates
         :DEBOUNCE_SCHEDULES, :CATCHUP_POLICIES, :CANCEL_STATUSES, :TASK_STATES,
         :SIGNAL_STATUSES, :INBOX_SIGNAL_STATUSES, :HUMAN_WAIT_STATUSES, :MAX_DURATION_MS,
         :MAX_RATE_INTERVAL_MS, :MAX_POLICY_VALUE, :MAX_POLICY_DEFINITIONS, :MAX_NAME_BYTES,
-        :MAX_KEY_BYTES, :MAX_TAGS, :MAX_TAG_LENGTH, :RETRY_POLICY_FIELDS
+        :MAX_KEY_BYTES, :MAX_TAGS, :MAX_TAG_LENGTH, :RETRY_POLICY_FIELDS, :UPDATE_STATUSES, :REQUEST_UPDATE_STATUSES
 
       attr_reader :default_queue
 
@@ -226,6 +228,40 @@ module Stablemates
           reason: row.fetch("reason"),
           finished_at: Values.parse_time(row.fetch("finished_at"))
         )
+      end
+
+      # Returns the TaskState published for the current claim, or nil if none is live.
+      def get_task_state(task_id)
+        task_id = Values.task_id(task_id)
+        assert_compatible
+        row = @executor.rows(SqlCatalogue::GET_TASK_STATE_V1, [task_id]).first
+        row && TaskState.new(Values.parse_json(row.fetch("state")), Integer(row.fetch("revision")))
+      end
+
+      # Requests an update or returns its retained status. Supply a trusted actor, the expected
+      # handler version and a stable UUID. Reuse that UUID only for the same actor and input.
+      # Each task can retain 64 receipts. Workhorse limits each input, state and result to
+      # 65,536 bytes of PostgreSQL JSON text.
+      def request_task_update(task_id, input, request_id:, requested_by:, expected_handler_version:)
+        task_id = Values.task_id(task_id)
+        version = Values.handler_version(expected_handler_version)
+        request_id = Values.task_id(request_id, "update request ID")
+        required_string(requested_by, "requested by")
+        row = deliver(SqlCatalogue::REQUEST_TASK_UPDATE_V1, "request_task_update_v1", task_id, version,
+          request_id, requested_by, Values.json(input, "update input"))
+        status(:request_task_update, row.fetch("status"), REQUEST_UPDATE_STATUSES)
+      end
+
+      # Returns the retained TaskUpdate, or nil. A missing receipt does not authorize a new request.
+      def get_task_update(task_id, request_id)
+        task_id = Values.task_id(task_id)
+        request_id = Values.task_id(request_id, "update request ID")
+        assert_compatible
+        row = @executor.rows(SqlCatalogue::GET_TASK_UPDATE_V1, [task_id, request_id]).first
+        return unless row
+
+        TaskUpdate.new(status(:get_task_update, row.fetch("status"), UPDATE_STATUSES),
+          Values.parse_json(row.fetch("result")), row.fetch("reason")&.to_sym)
       end
 
       # Delivers a named signal to a task waiting for it.

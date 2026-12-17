@@ -11,6 +11,12 @@ import {
   WorkhorseError,
 } from "./errors.js";
 import { Queue } from "./queue.js";
+import type {
+  CompensationRequest,
+  PublishedTaskState,
+  TaskUpdateDecision,
+  TaskUpdateDelivery,
+} from "./queue/durable-operations.js";
 import {
   checkNameSize,
   checkQueueName,
@@ -231,6 +237,43 @@ export interface HandlerContext<TPayload extends Json = Json> {
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   continueAsNew(payload: TPayload): Promise<never>;
   /**
+   * Register before external work. Supply the same input and business key on every retry.
+   * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
+   * order. This does not guarantee execution order or exactly one external effect.
+   */
+  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
+  /**
+   * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
+   * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
+   */
+  retryCheckpoint<TValue extends Json>(
+    name: string,
+    input: Json,
+    maxStarts: number,
+    delayMs: number,
+    operation: () => Promise<TValue> | TValue,
+  ): Promise<TValue>;
+  retryCheckpoint(
+    name: string,
+    input: Json,
+    maxStarts: number,
+    delayMs: number,
+    operation: () => Promise<void> | void,
+  ): Promise<null>;
+  /** Publish the same initial state on each claim. A replay keeps the latest state. */
+  publishState(initial: Json): Promise<void>;
+  /** Read the current state and revision. Do not cache the revision across updates. */
+  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
+  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
+  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
+  /** Commit a decision and any state change together at the given revision. */
+  acknowledgeUpdate(
+    receiveId: string,
+    requestId: string,
+    revision: number,
+    decision: TaskUpdateDecision,
+  ): Promise<"applied" | "rejected">;
+  /**
    * Return the persisted value when this name already exists. Otherwise run the operation and
    * immutably persist its JSON result under the current fenced lease.
    *
@@ -347,6 +390,8 @@ export type Handler<TPayload extends Json = Json, TResult extends Json = Json> =
 export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   HandlerContext<TPayload>,
   | "continueAsNew"
+  | "retryCheckpoint"
+  | "receiveUpdate"
   | "checkpoint"
   | "sleep"
   | "sleepUntil"
@@ -450,6 +495,12 @@ export interface WorkerQueueApi {
   releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus>;
   acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean>;
   listCheckpoints(taskId: string): Promise<TaskCheckpoint[]>;
+  registerCompensation?: Queue["registerCompensation"];
+  checkpointRetry?: Queue["checkpointRetry"];
+  publishTaskState?: Queue["publishTaskState"];
+  getTaskState?: Queue["getTaskState"];
+  receiveTaskUpdate?: Queue["receiveTaskUpdate"];
+  acknowledgeTaskUpdate?: Queue["acknowledgeTaskUpdate"];
   checkpointPermit?(
     task: ClaimedTask,
     workerId: string,
@@ -1607,6 +1658,8 @@ export class Worker {
         }
         const queueName = context.task.queue;
         Reflect.deleteProperty(context, "continueAsNew");
+        Reflect.deleteProperty(context, "retryCheckpoint");
+        Reflect.deleteProperty(context, "receiveUpdate");
         const pending = pendingQueues.get(queueName) ?? { items: [], lingerTimer: undefined };
         pendingQueues.set(queueName, pending);
         const onAbort = (): void => {

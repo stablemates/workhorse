@@ -851,6 +851,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task (
   ),
   handler_version text COLLATE "C",
   fork_history_tracked boolean DEFAULT true,
+  compensation_role text,
   CONSTRAINT task_handler_version_check CHECK (handler_version IS NULL OR octet_length(handler_version) BETWEEN 1 AND 256)
 );
 -- GIN indexes array elements so overlap and containment tag filters avoid scanning every task row.
@@ -1496,6 +1497,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_signal_inbox (
   worker_id text CHECK (worker_id <> ''),
   fence_token bigint CHECK (fence_token > 0),
   claimed_at timestamptz,
+  is_task_update boolean NOT NULL DEFAULT false,
   PRIMARY KEY (task_id, position),
   UNIQUE (task_id, mailbox, idempotency_key_hash),
   UNIQUE (task_id, receive_id),
@@ -1662,6 +1664,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
   handler_route text[] COLLATE "C",
   claimed_handler_version text COLLATE "C",
   child_wait_attempt integer,
+  checkpoint_mode text DEFAULT 'unused',
   CONSTRAINT task_runtime_handler_route_check CHECK (
     claimed_handler_version IS NULL AND (handler_route IS NULL OR (
       array_ndims(handler_route) = 1 AND array_lower(handler_route, 1) = 1
@@ -3284,6 +3287,82 @@ CREATE TABLE IF NOT EXISTS workhorse.task_checkpoint_fork (
   reason text NOT NULL,
   requested_at timestamptz NOT NULL,
   CHECK (source_task_id <> target_task_id AND owner_task_id IN (source_task_id, target_task_id))
+);
+
+CREATE TABLE IF NOT EXISTS workhorse.task_compensation (
+  task_id uuid NOT NULL REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  checkpoint_name text NOT NULL CHECK (char_length(checkpoint_name) BETWEEN 1 AND 200),
+  input_fingerprint text NOT NULL CHECK (input_fingerprint ~ '^[0-9a-f]{64}$'),
+  position integer NOT NULL CHECK (position BETWEEN 1 AND 100),
+  request jsonb NOT NULL,
+  attempt integer NOT NULL,
+  worker_id text NOT NULL,
+  fence_token bigint NOT NULL,
+  registered_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+  cleanup_task_id uuid,
+  PRIMARY KEY (task_id, checkpoint_name),
+  UNIQUE (task_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS workhorse.pending_task_compensation (
+  task_id uuid NOT NULL,
+  position integer NOT NULL,
+  request jsonb NOT NULL,
+  queued_at timestamptz,
+  last_error_code text,
+  failures integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (task_id, position)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS pending_task_compensation_head_idx
+  ON workhorse.pending_task_compensation (task_id) WHERE queued_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS pending_task_compensation_due_idx
+  ON workhorse.pending_task_compensation (queued_at, task_id) WHERE queued_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS workhorse.task_checkpoint_retry (
+  task_id uuid NOT NULL REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  checkpoint_name text NOT NULL CHECK (char_length(checkpoint_name) BETWEEN 1 AND 200),
+  input_fingerprint text NOT NULL CHECK (input_fingerprint ~ '^[0-9a-f]{64}$'),
+  max_starts integer NOT NULL CHECK (max_starts BETWEEN 1 AND 100),
+  delay_ms bigint NOT NULL CHECK (delay_ms BETWEEN 1 AND 31536000000),
+  starts integer NOT NULL CHECK (starts BETWEEN 1 AND max_starts),
+  worker_id text NOT NULL,
+  fence_token bigint NOT NULL CHECK (fence_token > 0),
+  PRIMARY KEY (task_id, checkpoint_name)
+);
+
+CREATE TABLE IF NOT EXISTS workhorse.task_termination (
+  task_id uuid PRIMARY KEY REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  request_id_hash bytea NOT NULL,
+  requested_by text COLLATE "C" NOT NULL,
+  reason text COLLATE "C" NOT NULL,
+  terminated_at timestamptz NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workhorse.task_state_publication (
+  task_id uuid PRIMARY KEY REFERENCES workhorse.task(id) ON DELETE CASCADE,
+  published_fence bigint NOT NULL,
+  initial_state jsonb NOT NULL CHECK (octet_length(initial_state::text) <= 65536),
+  state jsonb NOT NULL CHECK (octet_length(state::text) <= 65536),
+  revision integer NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS workhorse.task_update_receipt (
+  task_id uuid REFERENCES workhorse.task_state_publication(task_id) ON DELETE CASCADE,
+  request_id uuid,
+  position bigint NOT NULL,
+  delivered_fence bigint,
+  decision text CHECK (decision IN ('applied', 'rejected')),
+  base_revision integer,
+  new_state jsonb CHECK (octet_length(new_state::text) <= 65536),
+  result jsonb CHECK (octet_length(result::text) <= 65536),
+  PRIMARY KEY (task_id, request_id),
+  UNIQUE (task_id, position),
+  FOREIGN KEY (task_id, position) REFERENCES workhorse.task_signal_inbox(task_id, position) ON DELETE CASCADE,
+  CHECK (decision IS NULL OR delivered_fence IS NOT NULL),
+  CHECK ((decision IS NULL) = (base_revision IS NULL)),
+  CHECK ((decision IS NULL) = (result IS NULL)),
+  CHECK ((decision IS NOT DISTINCT FROM 'applied') = (new_state IS NOT NULL))
 );
 
 -- Objects that depend on the complete relation block.
@@ -15290,6 +15369,9 @@ BEGIN
   END IF;
   IF status IS NOT NULL THEN RETURN NEXT; RETURN; END IF;
 
+  IF v_runtime.checkpoint_mode = 'retry' THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Checkpoint retries do not support permits';
+  END IF;
   v_base := GREATEST(v_now, v_bucket.refilled_at);
   v_balance := LEAST(v_budget.rate_burst, COALESCE(v_bucket.tokens, v_budget.rate_burst)
     + GREATEST(0, extract(epoch FROM v_now - v_bucket.refilled_at) * 1000)
@@ -15304,6 +15386,7 @@ BEGIN
        SET tokens = EXCLUDED.tokens, refilled_at = EXCLUDED.refilled_at;
     status := CASE WHEN FOUND THEN 'granted' ELSE 'stale' END;
     IF status = 'granted' THEN
+      UPDATE workhorse.task_runtime SET checkpoint_mode = 'permit' WHERE task_id = p_task_id;
       INSERT INTO workhorse.task_fork_barrier VALUES (p_task_id) ON CONFLICT DO NOTHING;
     END IF;
     RETURN NEXT; RETURN;
@@ -15345,7 +15428,7 @@ BEGIN
      SET state = 'scheduled', run_at = v_wake_at, fence_token = 0,
          ready_at = NULL, sequence = NULL, worker_id = NULL, acquired_at = NULL,
          heartbeat_at = NULL, expires_at = NULL, wait_name = v_marker,
-         permit_wait_fence = p_fence_token, attempt_timeout_at = NULL,
+         checkpoint_mode = 'permit', permit_wait_fence = p_fence_token, attempt_timeout_at = NULL,
          execution_used_ms = LEAST(31536000000, runtime.execution_used_ms + GREATEST(
            0, floor(extract(epoch FROM v_now - runtime.acquired_at) * 1000)::bigint)),
          error = NULL, updated_at = v_now
@@ -15456,6 +15539,22 @@ BEGIN
       v_checkpoint.input_fingerprint
     );
     RETURN;
+  END IF;
+
+  IF v_runtime.checkpoint_mode = 'retry' THEN
+    IF EXISTS (SELECT FROM workhorse.task_checkpoint_retry retry
+                WHERE retry.task_id = p_task_id AND retry.checkpoint_name = p_checkpoint_name
+                  AND (retry.input_fingerprint IS DISTINCT FROM p_input_fingerprint
+                       OR retry.fence_token <> p_fence_token)) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Checkpoint does not match the registered operation';
+    END IF;
+  END IF;
+  IF EXISTS (SELECT FROM workhorse.task WHERE id = p_task_id AND compensation_role = 'source') THEN
+    IF EXISTS (SELECT FROM workhorse.task_compensation registered
+                WHERE registered.task_id = p_task_id AND registered.checkpoint_name = p_checkpoint_name
+                  AND registered.input_fingerprint IS DISTINCT FROM p_input_fingerprint) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Checkpoint does not match the registered operation';
+    END IF;
   END IF;
 
   INSERT INTO workhorse.task_checkpoint(
@@ -15603,6 +15702,22 @@ BEGIN
       NULL::timestamptz, NULL::text, v_value_bytes, v_max_bytes
     );
     RETURN;
+  END IF;
+
+  IF v_runtime.checkpoint_mode = 'retry' THEN
+    IF EXISTS (SELECT FROM workhorse.task_checkpoint_retry retry
+                WHERE retry.task_id = p_task_id AND retry.checkpoint_name = p_checkpoint_name
+                  AND (retry.input_fingerprint IS DISTINCT FROM p_input_fingerprint
+                       OR retry.fence_token <> p_fence_token)) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Checkpoint does not match the registered operation';
+    END IF;
+  END IF;
+  IF EXISTS (SELECT FROM workhorse.task WHERE id = p_task_id AND compensation_role = 'source') THEN
+    IF EXISTS (SELECT FROM workhorse.task_compensation registered
+                WHERE registered.task_id = p_task_id AND registered.checkpoint_name = p_checkpoint_name
+                  AND registered.input_fingerprint IS DISTINCT FROM p_input_fingerprint) THEN
+      RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Checkpoint does not match the registered operation';
+    END IF;
   END IF;
 
   INSERT INTO workhorse.task_checkpoint(
@@ -16027,9 +16142,9 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION workhorse.send_inbox_signal_v1(
+CREATE OR REPLACE FUNCTION workhorse.send_inbox_signal_internal_v1(
   p_task_id uuid, p_mailbox text, p_payload jsonb, p_idempotency_key text, p_requested_by text,
-  p_expected_handler_version text
+  p_expected_handler_version text, p_update boolean
 ) RETURNS TABLE (status text)
 LANGUAGE plpgsql
 AS $$
@@ -16073,14 +16188,14 @@ BEGIN
   IF v_route_matches IS NOT TRUE
      OR v_runtime.deadline_at <= clock_timestamp() OR EXISTS (
        SELECT FROM workhorse.task_signal_wait legacy
-        WHERE legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox
+        WHERE NOT p_update AND legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox
      ) THEN
     RETURN QUERY VALUES ('stale'::text);
     RETURN;
   END IF;
-  v_key_hash := workhorse.idempotency_key_hash_v1('inbox:' || p_task_id::text || ':' || p_mailbox, p_idempotency_key);
+  v_key_hash := workhorse.idempotency_key_hash_v1(CASE WHEN p_update THEN 'update:' ELSE 'inbox:' END || p_task_id::text || ':' || p_mailbox, p_idempotency_key);
   SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
-   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.is_task_update = p_update
      AND stored.idempotency_key_hash = v_key_hash;
   IF FOUND THEN
     RETURN QUERY SELECT CASE WHEN v_message.payload = p_payload AND v_message.requested_by = p_requested_by
@@ -16089,7 +16204,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
-   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.sent_at IS NULL;
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.is_task_update = p_update AND stored.sent_at IS NULL;
   v_now := clock_timestamp();
   IF v_runtime.cancel_requested_at IS NOT NULL OR v_runtime.deadline_at <= v_now THEN
     RETURN QUERY VALUES ('stale'::text);
@@ -16116,8 +16231,8 @@ BEGIN
       RETURN QUERY VALUES ('limit_exceeded'::text);
       RETURN;
     END IF;
-    INSERT INTO workhorse.task_signal_inbox(task_id, mailbox, idempotency_key_hash, payload, requested_by, sent_at)
-      VALUES (p_task_id, p_mailbox, v_key_hash, p_payload, p_requested_by, v_now);
+    INSERT INTO workhorse.task_signal_inbox(task_id, mailbox, is_task_update, idempotency_key_hash, payload, requested_by, sent_at)
+      VALUES (p_task_id, p_mailbox, p_update, v_key_hash, p_payload, p_requested_by, v_now);
     UPDATE workhorse.task_runtime SET updated_at = v_now WHERE task_id = p_task_id;
   END IF;
   INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
@@ -16131,9 +16246,20 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION workhorse.receive_signal_v1(
+CREATE OR REPLACE FUNCTION workhorse.send_inbox_signal_v1(
+  p_task_id uuid, p_mailbox text, p_payload jsonb, p_idempotency_key text, p_requested_by text,
+  p_expected_handler_version text
+) RETURNS TABLE (status text)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.send_inbox_signal_internal_v1(
+    p_task_id, p_mailbox, p_payload, p_idempotency_key, p_requested_by, p_expected_handler_version, false
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.receive_signal_internal_v1(
   p_task_id uuid, p_worker_id text, p_fence_token bigint, p_mailbox text,
-  p_receive_id text, p_timeout_ms bigint DEFAULT NULL
+  p_receive_id text, p_timeout_ms bigint, p_update boolean
 ) RETURNS TABLE (status text, payload jsonb)
 LANGUAGE plpgsql
 AS $$
@@ -16172,7 +16298,7 @@ BEGIN
      AND v_pinned
      AND v_runtime.deadline_at > v_now AND v_message.sent_at IS NULL
      AND v_message.worker_id = p_worker_id AND v_message.fence_token = p_fence_token THEN
-    RETURN QUERY SELECT CASE WHEN v_message.mailbox = p_mailbox THEN 'already_waiting' ELSE 'conflict' END, NULL::jsonb;
+    RETURN QUERY SELECT CASE WHEN v_message.mailbox = p_mailbox AND v_message.is_task_update = p_update THEN 'already_waiting' ELSE 'conflict' END, NULL::jsonb;
     RETURN;
   END IF;
   IF v_runtime.state IS DISTINCT FROM 'active' OR v_runtime.worker_id IS DISTINCT FROM p_worker_id
@@ -16183,12 +16309,12 @@ BEGIN
   END IF;
   IF v_pinned IS NOT TRUE
      OR EXISTS (SELECT FROM workhorse.task_signal_wait legacy
-                 WHERE legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox) THEN
+                 WHERE NOT p_update AND legacy.task_id = p_task_id AND legacy.signal_name = p_mailbox) THEN
     RETURN QUERY VALUES ('conflict'::text, NULL::jsonb);
     RETURN;
   END IF;
   IF v_message.receive_id IS NOT NULL THEN
-    IF v_message.mailbox <> p_mailbox THEN
+    IF v_message.mailbox <> p_mailbox OR v_message.is_task_update <> p_update THEN
       RETURN QUERY VALUES ('conflict'::text, NULL::jsonb);
     ELSIF v_message.sent_at IS NULL THEN
       RETURN QUERY VALUES ('stale'::text, NULL::jsonb);
@@ -16202,7 +16328,7 @@ BEGIN
   END IF;
 
   SELECT * INTO v_message FROM workhorse.task_signal_inbox stored
-   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.receive_id IS NULL
+   WHERE stored.task_id = p_task_id AND stored.mailbox = p_mailbox AND stored.is_task_update = p_update AND stored.receive_id IS NULL
    ORDER BY stored.position LIMIT 1;
   IF FOUND THEN
     UPDATE workhorse.task_signal_inbox stored SET receive_id = p_receive_id, consumed_at = v_now
@@ -16226,15 +16352,26 @@ BEGIN
          error = NULL, updated_at = v_now
    WHERE runtime.task_id = p_task_id;
   INSERT INTO workhorse.task_signal_inbox(
-    task_id, mailbox, receive_id, waiting_at, attempt, worker_id, fence_token, claimed_at
+    task_id, mailbox, is_task_update, receive_id, waiting_at, attempt, worker_id, fence_token, claimed_at
   ) VALUES (
-    p_task_id, p_mailbox, p_receive_id, v_now, v_runtime.current_attempt, p_worker_id, p_fence_token, v_runtime.acquired_at
+    p_task_id, p_mailbox, p_update, p_receive_id, v_now, v_runtime.current_attempt, p_worker_id, p_fence_token, v_runtime.acquired_at
   );
   INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
     VALUES (p_task_id, v_runtime.current_attempt, 'signal_waiting',
             jsonb_build_object('mode', 'inbox', 'name', p_mailbox, 'receive_id', p_receive_id), v_now);
   RETURN QUERY VALUES ('waiting'::text, NULL::jsonb);
 END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.receive_signal_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint, p_mailbox text,
+  p_receive_id text, p_timeout_ms bigint DEFAULT NULL
+) RETURNS TABLE (status text, payload jsonb)
+LANGUAGE sql
+AS $$
+  SELECT * FROM workhorse.receive_signal_internal_v1(
+    p_task_id, p_worker_id, p_fence_token, p_mailbox, p_receive_id, p_timeout_ms, false
+  );
 $$;
 
 -- Declare or replay one named signal wait while the caller owns the exact active generation.
@@ -16316,7 +16453,7 @@ BEGIN
   END IF;
 
   IF EXISTS (SELECT FROM workhorse.task_signal_inbox inbox
-              WHERE inbox.task_id = p_task_id AND inbox.mailbox = p_signal_name) THEN
+              WHERE inbox.task_id = p_task_id AND NOT inbox.is_task_update AND inbox.mailbox = p_signal_name) THEN
     RETURN QUERY VALUES ('already_waiting'::text, NULL::jsonb);
     RETURN;
   END IF;
@@ -18756,7 +18893,20 @@ BEGIN
     RETURN;
   END IF;
   SELECT task.* INTO STRICT v_task FROM workhorse.task task WHERE task.id = p_task_id;
-  IF v_task.queue_name <> v_queue OR octet_length(v_task.queue_name) > 256 OR octet_length(v_task.task_type) > 256
+  IF v_runtime.checkpoint_mode = 'retry' THEN
+    IF EXISTS (SELECT FROM workhorse.task_checkpoint_retry retry LEFT JOIN workhorse.task_checkpoint saved
+               USING (task_id, checkpoint_name) WHERE retry.task_id = p_task_id AND saved.task_id IS NULL) THEN
+      RETURN QUERY SELECT 'unsupported'::text, NULL::uuid;
+      RETURN;
+    END IF;
+  END IF;
+  IF EXISTS (SELECT FROM workhorse.task_signal_inbox WHERE task_id = p_task_id AND is_task_update) THEN
+    IF EXISTS (SELECT FROM workhorse.task_update_receipt WHERE task_id = p_task_id AND decision IS NULL) THEN
+      RETURN QUERY SELECT 'unsupported'::text, NULL::uuid;
+      RETURN;
+    END IF;
+  END IF;
+  IF v_task.compensation_role IS NOT NULL OR v_task.queue_name <> v_queue OR octet_length(v_task.queue_name) > 256 OR octet_length(v_task.task_type) > 256
      OR v_task.contract_version IS NOT NULL OR v_task.result_max_bytes < 4
      OR EXISTS (SELECT 1 FROM workhorse.contract_policy WHERE task_type = v_task.task_type)
      OR EXISTS (SELECT 1 FROM workhorse.task_group_member WHERE task_id = p_task_id)
@@ -19436,6 +19586,7 @@ DECLARE
   v_scan_leases boolean;
   v_delivery_error jsonb;
   v_callback_error jsonb;
+  v_compensation_error jsonb;
 BEGIN
   IF NOT pg_try_advisory_xact_lock(hashtextextended('workhorse:tick', 0)) THEN
     RETURN QUERY VALUES
@@ -19537,6 +19688,13 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_callback_error := jsonb_build_object('code', SQLSTATE, 'message', SQLERRM);
   END;
+  IF current_setting('transaction_isolation') IN ('read committed', 'read uncommitted') THEN
+    BEGIN
+      PERFORM workhorse.dispatch_task_compensations_v1(LEAST(8, GREATEST(1, p_recover_limit)));
+    EXCEPTION WHEN OTHERS THEN
+      v_compensation_error := jsonb_build_object('code', SQLSTATE, 'message', SQLERRM);
+    END;
+  END IF;
   duration_ms := GREATEST(
     0, round(extract(epoch FROM clock_timestamp() - v_started_at) * 1000)::integer
   );
@@ -19548,6 +19706,10 @@ BEGIN
   IF v_delivery_error IS NOT NULL THEN
     v_had_error := true;
     v_phases := jsonb_set(v_phases, '{-1,deliveryError}', v_delivery_error);
+  END IF;
+  IF v_compensation_error IS NOT NULL THEN
+    v_had_error := true;
+    v_phases := jsonb_set(v_phases, '{-1,compensationError}', v_compensation_error);
   END IF;
   IF v_callback_error IS NOT NULL THEN
     v_had_error := true;
@@ -31149,7 +31311,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[142] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[143] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31300,6 +31462,554 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION workhorse.register_task_compensation_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint, p_checkpoint_name text,
+  p_input_fingerprint text, p_request jsonb
+) RETURNS TABLE (status text, "position" integer)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_existing workhorse.task_compensation%ROWTYPE;
+  v_payload_redact_keys text[];
+  v_position integer;
+  v_now timestamptz;
+  v_fast boolean;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Task compensation requires read committed isolation';
+  END IF;
+  IF p_input_fingerprint IS NULL OR p_input_fingerprint !~ '^[0-9a-f]{64}$' THEN
+    RAISE EXCEPTION 'invalid checkpoint input fingerprint' USING ERRCODE = '22023';
+  END IF;
+  IF p_checkpoint_name IS NULL OR char_length(p_checkpoint_name) NOT BETWEEN 1 AND 200 THEN
+    RAISE EXCEPTION 'checkpoint_name must contain between 1 and 200 characters';
+  END IF;
+  IF jsonb_typeof(p_request) IS DISTINCT FROM 'object'
+     OR p_request - ARRAY['queue', 'type', 'payload', 'handlerVersion'] <> '{}'::jsonb
+     OR jsonb_typeof(p_request->'queue') IS DISTINCT FROM 'string'
+     OR octet_length(p_request->>'queue') NOT BETWEEN 1 AND 256
+     OR jsonb_typeof(p_request->'type') IS DISTINCT FROM 'string'
+     OR octet_length(p_request->>'type') NOT BETWEEN 1 AND 256
+     OR NOT (p_request ? 'payload') OR octet_length((p_request->'payload')::text) > 1048576
+     OR (p_request ? 'handlerVersion' AND (jsonb_typeof(p_request->'handlerVersion') <> 'string'
+          OR octet_length(p_request->>'handlerVersion') NOT BETWEEN 1 AND 256)) THEN
+    RAISE EXCEPTION 'invalid compensation request' USING ERRCODE = '22023';
+  END IF;
+
+  v_fast := cardinality(workhorse.lock_queue_tiers_v1(ARRAY[p_request->>'queue'])) > 0;
+  SELECT runtime.* INTO v_runtime FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
+     AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
+   FOR UPDATE;
+  v_now := clock_timestamp();
+  IF NOT FOUND OR v_runtime.expires_at <= v_now OR v_runtime.deadline_at <= v_now
+     OR v_runtime.attempt_timeout_at <= v_now OR v_runtime.cancel_requested_at IS NOT NULL THEN
+    RETURN QUERY VALUES ('stale'::text, NULL::integer);
+    RETURN;
+  END IF;
+  SELECT task.payload_redact_keys INTO v_payload_redact_keys
+    FROM workhorse.task task WHERE task.id = p_task_id AND task.handler_version IS NOT NULL
+     AND task.compensation_role IS DISTINCT FROM 'cleanup'
+     AND v_runtime.handler_route = ARRAY[task.task_type, task.handler_version] COLLATE "C";
+  IF NOT FOUND THEN
+    RETURN QUERY VALUES ('unsupported'::text, NULL::integer);
+    RETURN;
+  END IF;
+  IF cardinality(v_payload_redact_keys) > 0 THEN
+    p_request := p_request || jsonb_build_object('sensitivePayloadKeys', v_payload_redact_keys);
+  END IF;
+
+  SELECT * INTO v_existing FROM workhorse.task_compensation
+   WHERE task_id = p_task_id AND checkpoint_name = p_checkpoint_name;
+  IF FOUND THEN
+    RETURN QUERY VALUES (
+      CASE WHEN v_existing.request = p_request AND v_existing.input_fingerprint = p_input_fingerprint
+           THEN 'existing' ELSE 'conflict' END,
+      v_existing.position
+    );
+    RETURN;
+  END IF;
+  IF EXISTS (SELECT 1 FROM workhorse.task_checkpoint
+              WHERE task_id = p_task_id AND checkpoint_name = p_checkpoint_name)
+     OR EXISTS (SELECT 1 FROM workhorse.task_checkpoint_retry
+              WHERE task_id = p_task_id AND checkpoint_name = p_checkpoint_name) THEN
+    RETURN QUERY VALUES ('conflict'::text, NULL::integer);
+    RETURN;
+  END IF;
+  SELECT COALESCE(max(entry.position), 0) + 1 INTO v_position
+    FROM workhorse.task_compensation entry WHERE entry.task_id = p_task_id;
+  IF v_position > 100 THEN
+    RETURN QUERY VALUES ('full'::text, NULL::integer);
+    RETURN;
+  END IF;
+  IF v_fast THEN
+    PERFORM workhorse.reject_fast_feature_v1(p_request->>'queue', 'task compensation');
+  END IF;
+  IF v_position = 1 THEN
+    UPDATE workhorse.task SET compensation_role = 'source' WHERE id = p_task_id;
+    INSERT INTO workhorse.task_fork_barrier VALUES (p_task_id) ON CONFLICT DO NOTHING;
+  END IF;
+  UPDATE workhorse.task_runtime SET updated_at = v_now WHERE task_id = p_task_id;
+  INSERT INTO workhorse.task_compensation(
+    task_id, checkpoint_name, input_fingerprint, position, request, attempt, worker_id, fence_token
+  ) VALUES (
+    p_task_id, p_checkpoint_name, p_input_fingerprint, v_position, p_request, v_runtime.current_attempt,
+    p_worker_id, p_fence_token
+  );
+  RETURN QUERY VALUES ('registered'::text, v_position);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.activate_task_compensations_v1() RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NOT EXISTS (SELECT FROM workhorse.task WHERE id = NEW.task_id AND compensation_role = 'source') THEN
+    RETURN NULL;
+  END IF;
+  INSERT INTO workhorse.pending_task_compensation(task_id, position, request, queued_at)
+    SELECT task_id, position, request,
+           CASE WHEN row_number() OVER (ORDER BY position DESC) = 1 THEN clock_timestamp() END
+      FROM workhorse.task_compensation
+     WHERE task_id = NEW.task_id AND cleanup_task_id IS NULL;
+  RETURN NULL;
+END;
+$$;
+
+CREATE OR REPLACE TRIGGER task_outcome_activate_compensations
+  AFTER INSERT ON workhorse.task_outcome
+  FOR EACH ROW WHEN (NEW.state IN ('failed', 'canceled'))
+  EXECUTE FUNCTION workhorse.activate_task_compensations_v1();
+
+CREATE OR REPLACE FUNCTION workhorse.dispatch_task_compensations_v1(p_limit integer)
+RETURNS TABLE (dispatched integer, deferred integer)
+LANGUAGE plpgsql
+SET lock_timeout = '50ms'
+AS $$
+DECLARE
+  v_pending workhorse.pending_task_compensation%ROWTYPE;
+  v_cleanup_id uuid;
+BEGIN
+  IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 32 THEN
+    RAISE EXCEPTION 'compensation dispatch limit must be between 1 and 32';
+  END IF;
+  dispatched := 0;
+  deferred := 0;
+  WHILE dispatched + deferred < p_limit LOOP
+    SELECT * INTO v_pending FROM workhorse.pending_task_compensation
+     WHERE queued_at <= statement_timestamp()
+     ORDER BY queued_at, task_id LIMIT 1 FOR UPDATE SKIP LOCKED;
+    EXIT WHEN NOT FOUND;
+    BEGIN
+      IF cardinality(workhorse.lock_queue_tiers_v1(ARRAY[v_pending.request->>'queue'])) > 0 THEN
+        PERFORM workhorse.reject_fast_feature_v1(v_pending.request->>'queue', 'task compensation');
+      END IF;
+      SELECT task_id INTO STRICT v_cleanup_id
+        FROM workhorse.enqueue_batch_v2(jsonb_build_array(v_pending.request)) WHERE accepted;
+      UPDATE workhorse.task SET compensation_role = 'cleanup' WHERE id = v_cleanup_id;
+      UPDATE workhorse.task_compensation SET cleanup_task_id = v_cleanup_id
+       WHERE task_id = v_pending.task_id AND position = v_pending.position;
+      DELETE FROM workhorse.pending_task_compensation
+       WHERE task_id = v_pending.task_id AND position = v_pending.position;
+      UPDATE workhorse.pending_task_compensation SET queued_at = statement_timestamp()
+       WHERE task_id = v_pending.task_id AND position = (
+         SELECT max(position) FROM workhorse.pending_task_compensation
+          WHERE task_id = v_pending.task_id
+       );
+      dispatched := dispatched + 1;
+    EXCEPTION WHEN OTHERS THEN
+      UPDATE workhorse.pending_task_compensation
+         SET queued_at = clock_timestamp() + LEAST(3600, 5 * (1 << LEAST(failures, 10))) * interval '1 second',
+             failures = failures + 1, last_error_code = SQLSTATE
+       WHERE task_id = v_pending.task_id AND position = v_pending.position;
+      deferred := deferred + 1;
+    END;
+  END LOOP;
+  RETURN NEXT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.checkpoint_retry_v1(
+  p_task_id uuid, p_worker_id text, p_fence_token bigint,
+  p_checkpoint_name text, p_input_fingerprint text, p_max_starts integer, p_delay_ms bigint,
+  p_action text
+) RETURNS TABLE (status text, starts integer, checkpoint_value jsonb, wait_name text)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_retry workhorse.task_checkpoint_retry%ROWTYPE;
+  v_checkpoint workhorse.task_checkpoint%ROWTYPE;
+  v_now timestamptz;
+BEGIN
+  IF p_action IS NULL OR p_action NOT IN ('start', 'fail')
+     OR p_checkpoint_name IS NULL OR char_length(p_checkpoint_name) NOT BETWEEN 1 AND 200
+     OR p_input_fingerprint IS NULL OR p_input_fingerprint !~ '^[0-9a-f]{64}$'
+     OR p_max_starts IS NULL OR p_max_starts NOT BETWEEN 1 AND 100
+     OR p_delay_ms IS NULL OR p_delay_ms NOT BETWEEN 1 AND 31536000000 THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Invalid checkpoint retry request';
+  END IF;
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Checkpoint retries require read committed isolation';
+  END IF;
+
+  SELECT runtime.* INTO v_runtime FROM workhorse.task_runtime runtime
+   WHERE runtime.task_id = p_task_id AND runtime.state = 'active'
+     AND runtime.worker_id = p_worker_id AND runtime.fence_token = p_fence_token
+   FOR UPDATE;
+  IF NOT FOUND THEN status := 'stale'; RETURN NEXT; RETURN; END IF;
+
+  SELECT retry.* INTO v_retry FROM workhorse.task_checkpoint_retry retry
+   WHERE retry.task_id = p_task_id AND retry.checkpoint_name = p_checkpoint_name FOR UPDATE;
+  SELECT stored.* INTO v_checkpoint FROM workhorse.task_checkpoint stored
+   WHERE stored.task_id = p_task_id AND stored.checkpoint_name = p_checkpoint_name;
+
+  IF v_runtime.handler_route IS NULL
+     OR EXISTS (SELECT FROM workhorse.task_permit_suspension WHERE task_id = p_task_id)
+     OR v_runtime.checkpoint_mode = 'permit'
+     OR (v_runtime.checkpoint_mode IS NULL AND (
+       EXISTS (SELECT FROM workhorse.task_fork_barrier WHERE task_id = p_task_id)
+       OR EXISTS (SELECT FROM workhorse.task WHERE id = p_task_id AND fork_history_tracked IS NOT TRUE)
+     ))
+     OR EXISTS (SELECT FROM workhorse.task_event event
+                 WHERE event.task_id = p_task_id AND event.event_type = 'batch_dispatched'
+                   AND event.details->>'fence_token' = p_fence_token::text) THEN
+    status := 'unsupported'; RETURN NEXT; RETURN;
+  END IF;
+
+  v_now := clock_timestamp();
+  IF v_runtime.expires_at <= v_now OR v_runtime.deadline_at <= v_now
+     OR v_runtime.attempt_timeout_at <= v_now OR v_runtime.cancel_requested_at IS NOT NULL THEN
+    status := 'stale'; RETURN NEXT; RETURN;
+  END IF;
+  starts := COALESCE(v_retry.starts, 0);
+  IF v_retry.input_fingerprint <> p_input_fingerprint
+     OR EXISTS (SELECT FROM workhorse.task_compensation WHERE task_id = p_task_id
+                 AND checkpoint_name = p_checkpoint_name AND input_fingerprint <> p_input_fingerprint)
+     OR (v_checkpoint.task_id IS NOT NULL AND v_checkpoint.input_fingerprint IS DISTINCT FROM p_input_fingerprint) THEN
+    status := 'input_conflict';
+  ELSIF v_retry.max_starts <> p_max_starts OR v_retry.delay_ms <> p_delay_ms THEN
+    status := 'policy_conflict';
+  ELSIF v_checkpoint.task_id IS NOT NULL THEN
+    status := 'existing';
+    checkpoint_value := v_checkpoint.checkpoint_value;
+  ELSIF p_action = 'fail' AND (v_retry.fence_token IS DISTINCT FROM p_fence_token
+                              OR v_retry.worker_id IS DISTINCT FROM p_worker_id) THEN
+    status := 'not_started';
+  ELSIF starts >= p_max_starts THEN
+    status := 'exhausted';
+  ELSIF p_action = 'fail' THEN
+    SELECT scheduled.status, scheduled.wait_name INTO status, wait_name
+      FROM workhorse.schedule_wait_v2(p_task_id, p_worker_id, p_fence_token,
+        'checkpoint-retry:' || gen_random_uuid()::text, v_retry.delay_ms, NULL) scheduled;
+  ELSIF v_retry.fence_token = p_fence_token THEN
+    status := 'in_flight';
+  ELSIF starts = 0 AND (SELECT count(*) FROM workhorse.task_checkpoint_retry
+                          WHERE task_id = p_task_id) >= 100 THEN
+    status := 'limit_exceeded';
+  ELSE
+    IF v_runtime.checkpoint_mode IS DISTINCT FROM 'retry' THEN
+      UPDATE workhorse.task_runtime SET checkpoint_mode = 'retry' WHERE task_id = p_task_id;
+      INSERT INTO workhorse.task_fork_barrier VALUES (p_task_id) ON CONFLICT DO NOTHING;
+    END IF;
+    INSERT INTO workhorse.task_checkpoint_retry AS retry (
+      task_id, checkpoint_name, input_fingerprint, max_starts, delay_ms, starts, worker_id, fence_token
+    ) VALUES (
+      p_task_id, p_checkpoint_name, p_input_fingerprint, p_max_starts, p_delay_ms, 1, p_worker_id, p_fence_token
+    ) ON CONFLICT (task_id, checkpoint_name) DO UPDATE
+        SET starts = retry.starts + 1, worker_id = EXCLUDED.worker_id, fence_token = EXCLUDED.fence_token
+      RETURNING retry.starts INTO starts;
+    status := 'execute';
+  END IF;
+  RETURN NEXT;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.terminate_task_v1(
+  p_task_id uuid, p_requested_by text, p_reason text, p_request_id text
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = pg_catalog, pg_temp
+AS $$
+DECLARE
+  v_runtime workhorse.task_runtime%ROWTYPE;
+  v_receipt workhorse.task_termination%ROWTYPE;
+  v_hash bytea;
+  v_now timestamptz;
+  v_error jsonb;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Task termination requires read committed isolation';
+  END IF;
+  IF p_task_id IS NULL OR p_requested_by IS NULL OR char_length(p_requested_by) NOT BETWEEN 1 AND 200
+     OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 2000
+     OR p_request_id IS NULL OR octet_length(p_request_id) NOT BETWEEN 1 AND 512 THEN
+    RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Invalid task termination request';
+  END IF;
+  IF EXISTS (SELECT FROM workhorse.fast_task_runtime WHERE task_id = p_task_id)
+     OR EXISTS (SELECT FROM workhorse.fast_task_outcome WHERE task_id = p_task_id) THEN
+    RETURN 'unsupported';
+  END IF;
+  v_hash := sha256(convert_to(p_request_id, 'UTF8'));
+  SELECT * INTO v_runtime FROM workhorse.task_runtime WHERE task_id = p_task_id FOR UPDATE;
+  IF NOT FOUND THEN
+    SELECT * INTO v_receipt FROM workhorse.task_termination WHERE task_id = p_task_id;
+    IF FOUND THEN
+      IF v_receipt.request_id_hash <> v_hash THEN RETURN 'already_terminal'; END IF;
+      IF v_receipt.requested_by <> p_requested_by OR v_receipt.reason <> p_reason THEN
+        RETURN 'request_conflict';
+      END IF;
+      RETURN 'replayed';
+    END IF;
+    IF EXISTS (SELECT FROM workhorse.task_outcome WHERE task_id = p_task_id) THEN
+      RETURN 'already_terminal';
+    END IF;
+    RETURN 'not_found';
+  END IF;
+
+  IF v_runtime.state <> 'active' THEN
+    SELECT finished_at INTO STRICT v_now FROM workhorse.cancel_v1(p_task_id, p_requested_by, p_reason);
+  ELSE
+    v_now := clock_timestamp();
+    IF v_runtime.cancel_requested_at IS NULL THEN
+      v_error := workhorse.cancellation_envelope_v1(v_now, p_requested_by, p_reason);
+    ELSE
+      v_error := workhorse.cancellation_envelope_v1(
+        v_runtime.cancel_requested_at, v_runtime.cancel_requested_by, v_runtime.cancel_reason
+      );
+    END IF;
+    DELETE FROM workhorse.task_runtime WHERE task_id = p_task_id;
+    INSERT INTO workhorse.task_outcome(
+      task_id, state, current_attempt, fence_token, run_at, error, finished_at, updated_at, history_through_at
+    ) VALUES (
+      p_task_id, 'canceled', v_runtime.current_attempt, v_runtime.fence_token, v_runtime.run_at,
+      v_error, v_now, v_now, v_now
+    );
+    INSERT INTO workhorse.attempt_history(
+      task_id, attempt, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error, occurred_at
+    ) VALUES (
+      p_task_id, v_runtime.current_attempt, v_runtime.fence_token, v_runtime.worker_id, 'canceled',
+      v_runtime.attempt_started_at, v_runtime.acquired_at, v_now, v_error, v_now
+    );
+    INSERT INTO workhorse.task_event(task_id, attempt, event_type, details, occurred_at)
+      VALUES (p_task_id, v_runtime.current_attempt, 'canceled', jsonb_build_object(
+        'requested_at', v_error->'requested_at', 'requested_by', v_error->'requested_by',
+        'reason', v_error->'reason', 'fence_token', v_runtime.fence_token::text, 'source', 'termination'
+      ), v_now);
+  END IF;
+  INSERT INTO workhorse.task_termination(task_id, request_id_hash, requested_by, reason, terminated_at)
+    VALUES (p_task_id, v_hash, p_requested_by, p_reason, v_now);
+  RETURN 'terminated';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.task_update_live_internal_v1(runtime workhorse.task_runtime) RETURNS boolean
+LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT runtime.state = 'active' AND runtime.cancel_requested_at IS NULL
+    AND runtime.expires_at > clock_timestamp()
+    AND (runtime.deadline_at IS NULL OR runtime.deadline_at > clock_timestamp())
+    AND (runtime.attempt_timeout_at IS NULL OR runtime.attempt_timeout_at > clock_timestamp());
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.get_task_state_v1(p_task uuid)
+RETURNS TABLE (state jsonb, revision integer)
+LANGUAGE sql VOLATILE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT publication.state, publication.revision
+    FROM workhorse.task_state_publication publication
+    JOIN workhorse.task_runtime runtime USING (task_id)
+   WHERE publication.task_id = p_task AND runtime.fence_token = publication.published_fence
+     AND workhorse.task_update_live_internal_v1(runtime);
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.get_task_update_v1(p_task uuid, p_request uuid)
+RETURNS TABLE (status text, result jsonb, reason text)
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+  SELECT coalesce(receipt.decision, CASE
+           WHEN runtime.task_id IS NULL OR runtime.cancel_requested_at IS NOT NULL THEN 'closed'
+           ELSE 'pending'
+         END) AS status, receipt.result,
+         CASE WHEN receipt.decision IS NULL THEN
+           CASE WHEN runtime.cancel_requested_at IS NOT NULL THEN 'canceled'
+                WHEN outcome.state = 'succeeded' THEN 'finished'
+                ELSE outcome.state END
+         END AS reason
+    FROM workhorse.task_update_receipt receipt
+    LEFT JOIN workhorse.task_runtime runtime USING (task_id)
+    LEFT JOIN workhorse.task_outcome outcome USING (task_id)
+   WHERE receipt.task_id = p_task AND receipt.request_id = p_request;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.lock_task_update_owner_internal_v1(p_task uuid, p_worker text, p_fence bigint)
+RETURNS workhorse.task_runtime LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  runtime workhorse.task_runtime;
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Task updates require read committed isolation';
+  END IF;
+  SELECT * INTO runtime FROM workhorse.task_runtime
+    WHERE task_id = p_task AND worker_id = p_worker AND fence_token = p_fence FOR UPDATE;
+  IF NOT FOUND THEN RETURN NULL; END IF;
+  PERFORM FROM workhorse.task WHERE id = p_task AND handler_version IS NOT NULL
+    AND runtime.handler_route = ARRAY[task_type, handler_version] COLLATE "C" FOR KEY SHARE;
+  IF NOT FOUND OR NOT workhorse.task_update_live_internal_v1(runtime) THEN RETURN NULL; END IF;
+  RETURN runtime;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.publish_task_state_v1(p_task uuid, p_worker text, p_fence bigint, p_initial jsonb)
+RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  runtime workhorse.task_runtime := workhorse.lock_task_update_owner_internal_v1(p_task, p_worker, p_fence);
+BEGIN
+  IF runtime.task_id IS NULL THEN RETURN 'stale'; END IF;
+  IF p_initial IS NULL OR octet_length(p_initial::text) > 65536 THEN RETURN 'invalid'; END IF;
+  INSERT INTO workhorse.task_state_publication(task_id, published_fence, initial_state, state)
+    VALUES (p_task, p_fence, p_initial, p_initial)
+    ON CONFLICT (task_id) DO UPDATE SET published_fence = EXCLUDED.published_fence
+    WHERE workhorse.task_state_publication.initial_state = EXCLUDED.initial_state;
+  IF NOT FOUND THEN RETURN 'conflict'; END IF;
+  IF NOT workhorse.task_update_live_internal_v1(runtime) THEN RAISE SQLSTATE 'WH001'; END IF;
+  RETURN 'published';
+EXCEPTION WHEN SQLSTATE 'WH001' THEN
+  RETURN 'stale';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.request_task_update_v1(
+  p_task uuid, p_version text, p_request uuid, p_actor text, p_input jsonb
+) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  runtime workhorse.task_runtime;
+  existing record;
+  admission text;
+  mailbox_name constant text := 'workhorse.update';
+BEGIN
+  IF current_setting('transaction_isolation') NOT IN ('read committed', 'read uncommitted') THEN
+    RAISE EXCEPTION USING ERRCODE = '0A000', MESSAGE = 'Task updates require read committed isolation';
+  END IF;
+  IF p_request IS NULL OR p_actor IS NULL OR char_length(p_actor) NOT BETWEEN 1 AND 200
+     OR p_actor <> btrim(p_actor) OR p_input IS NULL OR octet_length(p_input::text) > 65536
+    THEN RETURN 'invalid'; END IF;
+  SELECT * INTO runtime FROM workhorse.task_runtime WHERE task_id = p_task FOR UPDATE;
+  PERFORM FROM workhorse.task WHERE id = p_task AND handler_version = p_version COLLATE "C"
+    AND (runtime.task_id IS NULL OR runtime.handler_route = ARRAY[task_type, handler_version] COLLATE "C")
+    FOR KEY SHARE;
+  IF NOT FOUND THEN RETURN 'stale'; END IF;
+  SELECT signal.requested_by, signal.payload, result.status INTO existing
+    FROM workhorse.task_update_receipt receipt
+    JOIN workhorse.task_signal_inbox signal USING (task_id, position)
+    CROSS JOIN workhorse.get_task_update_v1(p_task, p_request) result
+    WHERE receipt.task_id = p_task AND receipt.request_id = p_request;
+  IF FOUND THEN
+    IF existing.requested_by <> p_actor COLLATE "C" OR existing.payload <> p_input
+      THEN RETURN 'conflict'; END IF;
+    RETURN existing.status;
+  END IF;
+  IF NOT EXISTS (SELECT FROM workhorse.get_task_state_v1(p_task))
+     AND NOT EXISTS (
+       SELECT FROM workhorse.task_signal_inbox signal JOIN workhorse.task_state_publication USING (task_id)
+        WHERE signal.task_id = p_task AND signal.is_task_update AND signal.mailbox = mailbox_name AND signal.sent_at IS NULL
+          AND signal.receive_id = runtime.wait_name AND signal.fence_token = published_fence
+     ) THEN RETURN 'unavailable'; END IF;
+  IF (SELECT count(*) FROM workhorse.task_update_receipt WHERE task_id = p_task) >= 64 THEN RETURN 'full'; END IF;
+  SELECT status INTO admission FROM workhorse.send_inbox_signal_internal_v1(
+    p_task, mailbox_name, p_input, p_request::text, p_actor, p_version, true
+  );
+  IF admission = 'duplicate' THEN RETURN 'conflict'; END IF;
+  IF admission <> 'accepted' THEN RETURN admission; END IF;
+  INSERT INTO workhorse.task_update_receipt(task_id, request_id, position)
+    SELECT p_task, p_request, position FROM workhorse.task_signal_inbox
+     WHERE task_id = p_task AND mailbox = mailbox_name AND idempotency_key_hash =
+       workhorse.idempotency_key_hash_v1('update:' || p_task::text || ':' || mailbox_name, p_request::text);
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing update signal'; END IF;
+  IF runtime.state = 'active' AND NOT workhorse.task_update_live_internal_v1(runtime) THEN RAISE SQLSTATE 'WH001'; END IF;
+  RETURN 'pending';
+EXCEPTION WHEN SQLSTATE 'WH001' THEN
+  RETURN 'unavailable';
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.receive_task_update_v1(p_task uuid, p_worker text, p_fence bigint, p_receive text)
+RETURNS TABLE (status text, request_id uuid, requested_by text, input jsonb)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  runtime workhorse.task_runtime := workhorse.lock_task_update_owner_internal_v1(p_task, p_worker, p_fence);
+  mailbox_name constant text := 'workhorse.update';
+BEGIN
+  IF runtime.task_id IS NULL THEN status := 'stale'; RETURN NEXT; RETURN; END IF;
+  IF NOT EXISTS (SELECT FROM workhorse.task_state_publication WHERE task_id = p_task AND published_fence = p_fence)
+    THEN status := 'unavailable'; RETURN NEXT; RETURN; END IF;
+  IF NOT EXISTS (SELECT FROM workhorse.task_signal_inbox WHERE task_id = p_task AND receive_id = p_receive) THEN
+    IF EXISTS (
+      SELECT FROM workhorse.task_update_receipt receipt JOIN workhorse.task_signal_inbox signal USING (task_id, position)
+       WHERE receipt.task_id = p_task AND receipt.decision IS NULL AND signal.receive_id IS NOT NULL
+    ) THEN status := 'out_of_order'; RETURN NEXT; RETURN; END IF;
+    IF (SELECT count(*) FROM workhorse.task_update_receipt WHERE task_id = p_task AND decision IS NOT NULL) >= 64
+      THEN status := 'full'; RETURN NEXT; RETURN; END IF;
+  END IF;
+  SELECT delivery.status INTO status FROM workhorse.receive_signal_internal_v1(
+    p_task, p_worker, p_fence, mailbox_name, p_receive, NULL, true
+  ) delivery;
+  IF status <> 'delivered' THEN RETURN NEXT; RETURN; END IF;
+  SELECT coalesce(receipt.decision, 'delivered'), receipt.request_id, signal.requested_by, signal.payload
+    INTO status, request_id, requested_by, input
+    FROM workhorse.task_update_receipt receipt JOIN workhorse.task_signal_inbox signal USING (task_id, position)
+   WHERE receipt.task_id = p_task
+     AND signal.mailbox = mailbox_name AND signal.receive_id = p_receive AND signal.consumed_at IS NOT NULL
+     AND NOT EXISTS (SELECT FROM workhorse.task_update_receipt prior WHERE prior.task_id = p_task
+                       AND prior.position < receipt.position AND prior.decision IS NULL);
+  IF NOT FOUND THEN status := 'conflict';
+  ELSIF status = 'delivered' THEN
+    UPDATE workhorse.task_update_receipt receipt SET delivered_fence = p_fence
+     WHERE receipt.task_id = p_task AND receipt.request_id = receive_task_update_v1.request_id;
+  END IF;
+  IF NOT workhorse.task_update_live_internal_v1(runtime) THEN RAISE SQLSTATE 'WH001'; END IF;
+  RETURN NEXT;
+EXCEPTION WHEN SQLSTATE 'WH001' THEN
+  RETURN QUERY SELECT 'stale'::text, NULL::uuid, NULL::text, NULL::jsonb;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION workhorse.acknowledge_task_update_v1(
+  p_task uuid, p_worker text, p_fence bigint, p_receive text, p_request uuid,
+  p_revision integer, p_decision text, p_state jsonb, p_result jsonb
+) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+  runtime workhorse.task_runtime := workhorse.lock_task_update_owner_internal_v1(p_task, p_worker, p_fence);
+  existing workhorse.task_update_receipt;
+BEGIN
+  IF runtime.task_id IS NULL THEN RETURN 'stale'; END IF;
+  IF p_revision IS NULL OR p_decision IS NULL OR p_decision NOT IN ('applied', 'rejected')
+     OR (p_decision = 'applied') <> (p_state IS NOT NULL) OR octet_length(p_state::text) > 65536
+     OR p_result IS NULL OR octet_length(p_result::text) > 65536 THEN RETURN 'invalid'; END IF;
+  SELECT receipt.* INTO existing FROM workhorse.task_update_receipt receipt
+    JOIN workhorse.task_signal_inbox signal USING (task_id, position)
+    WHERE receipt.task_id = p_task AND receipt.request_id = p_request
+      AND receipt.delivered_fence = p_fence AND signal.receive_id = p_receive;
+  IF NOT FOUND THEN RETURN 'not_delivered'; END IF;
+  IF existing.decision IS NOT NULL THEN
+    IF existing.decision <> p_decision OR existing.base_revision <> p_revision
+       OR existing.new_state IS DISTINCT FROM p_state OR existing.result <> p_result
+      THEN RETURN 'conflict'; END IF;
+    RETURN existing.decision;
+  END IF;
+  IF NOT EXISTS (SELECT FROM workhorse.task_state_publication WHERE task_id = p_task
+                   AND published_fence = p_fence AND revision = p_revision)
+    THEN RETURN 'conflict'; END IF;
+  IF p_decision = 'applied' THEN
+    UPDATE workhorse.task_state_publication SET state = p_state, revision = revision + 1 WHERE task_id = p_task;
+  END IF;
+  UPDATE workhorse.task_update_receipt SET decision = p_decision, base_revision = p_revision,
+         new_state = p_state, result = p_result WHERE task_id = p_task AND request_id = p_request;
+  IF NOT workhorse.task_update_live_internal_v1(runtime) THEN RAISE SQLSTATE 'WH001'; END IF;
+  RETURN p_decision;
+EXCEPTION WHEN SQLSTATE 'WH001' THEN
+  RETURN 'stale';
+END;
+$$;
+
 INSERT INTO workhorse.schema_migration(version, description) VALUES
   (6, 'baseline'),
   (7, 'health snapshot without JIT'),
@@ -31437,10 +32147,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (139, 'retry failed task group callback enqueues'),
   (140, 'claim past exhausted named budgets'),
   (141, 'widen task priority checks'),
-  (142, 'accept negative task priorities')
+  (142, 'accept negative task priorities'),
+  (143, 'add durable task compensation, checkpoint retries, task updates and termination')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (142) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (143) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

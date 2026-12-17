@@ -9,23 +9,52 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.4.2 to the next release
 
-Run `workhorse schema migrate`. The command applies migrations 0141 through 0143 and leaves the schema at version 142.
-The SDK schema floor rises from 134 to 142. SQL protocol 5 does not change.
+Run `workhorse schema migrate` with the new build before you deploy its clients.
+The command applies migrations 0141 through 0144 and leaves the schema at version 143.
+The SDK schema floor rises from 134 to 143. SQL protocol 5 does not change.
 
 | Migration                                  | Schema | Change                                              |
 | ------------------------------------------ | ------ | --------------------------------------------------- |
 | `0141-claim-past-exhausted-budgets.sql`    | 140    | Retry without exhausted budgets.                    |
 | `0142-widen-task-priority-checks.sql`      | 141    | Widen four checks without scanning the tables.      |
 | `0143-accept-negative-task-priorities.sql` | 142    | Validate the checks and accept negative priorities. |
+| `0144-durable-task-lifecycle.sql`          | 143    | Add durable task operations and termination.        |
 
 Migration 0141 lets existing workers [claim past exhausted budgets](architecture/lifecycle.md#key-limits-and-the-policy-window)
 without a new priority or queue. Migration 0142 briefly blocks reads and writes.
 Migration 0143 scans the tables while workers can read and write.
-If the migration stops at schema 141, run it again before you start the new clients.
+Migration 0144 briefly locks `task`, `task_runtime` and `task_signal_inbox` to add columns.
+If the migration stops at schema 141 or 142, complete it before you start the new clients.
 
 Upgrade all workers, producers and dashboard hosts before you use a negative priority.
 Reload open dashboards. Older hosts reject a page cursor that contains a negative priority.
 Keep priorities at 0 or higher during a rolling upgrade. Existing tasks keep their priority.
+
+### Enable the new task operations
+
+The new functions use the caller's privileges. Existing workers also call some of them after
+migration. If you restrict grants, pause affected callers before migration. Check these grants
+before you resume them:
+
+- Callers that record failure or cancellation need to read `task.compensation_role` and
+  `task_compensation` and insert into `pending_task_compensation`.
+- Tick callers need `EXECUTE` on `dispatch_task_compensations_v1(integer)` and permission to
+  enqueue cleanup. They must read, update and delete pending rows, update `task.compensation_role`
+  and record `task_compensation.cleanup_task_id`.
+- Checkpoint and continuation callers need access to the new role, mode and operation records.
+  Permit callers must also update `task_runtime.checkpoint_mode`.
+- Callers that register compensation must read `task.payload_redact_keys`.
+- Inbox callers need access to `task_signal_inbox.is_task_update` and `EXECUTE` on the corresponding
+  helper, `send_inbox_signal_internal_v1` or `receive_signal_internal_v1`. Check legacy signal waits
+  for read access to the new column. Keep termination permission separate from ordinary cancellation.
+
+Run `workhorse schema status --json` with the new build. Check that `schema.compatible` is true.
+Use a new handler version for [checkpoint retries](architecture/lifecycle.md#checkpoint-retries),
+[compensation](architecture/lifecycle.md#compensation) and
+[task updates](architecture/lifecycle.md#published-state-and-task-updates). Start matching workers
+before you enqueue those tasks. An older task can lack [the history that excludes a prior permit](architecture/data-model.md#checkpoint-retries-and-compensation).
+Keep a worker running ticks at read committed for cleanup dispatch.
+[Termination](architecture/lifecycle.md#termination) needs no version and does not stop the process.
 
 ## Upgrade from 1.4.1 to 1.4.2
 

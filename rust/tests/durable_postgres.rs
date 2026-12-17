@@ -2,6 +2,8 @@
 //!
 //! Each test drives the real worker, so a suspension releases the task through PostgreSQL and a
 //! replay reads back what the first attempt saved.
+#[path = "durable_postgres/lifecycle.rs"]
+mod lifecycle;
 #[path = "durable_postgres/permits.rs"]
 mod permits;
 mod support;

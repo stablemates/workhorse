@@ -37,6 +37,7 @@ class Admin(_AdminOperations)
   def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
+  def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus
 
 class AdminAudit
   def __init__(self, actor: str, reason: str, request_id: str) -> None
@@ -77,6 +78,7 @@ class AsyncAdmin(_AdminOperations)
   async def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   async def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   async def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
+  async def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus
 
 type AsyncBatchHandler = Callable[[Sequence[AsyncBatchHandlerItem]], Awaitable[Sequence[BatchHandlerOutcome]]]
 
@@ -106,15 +108,21 @@ class AsyncCancellationToken
 type AsyncHandler = Callable[[Any, AsyncHandlerContext], Awaitable[Json]]
 
 class AsyncHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Awaitable[Json]] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Awaitable[Never]] = <_continuation_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Awaitable[Json]] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Awaitable[Never]] = <_continuation_unsupported>, _register_compensation: Callable[[str, Json, CompensationRequest], Awaitable[CompensationRegistration]] = <_task_action_unsupported>, _publish_task_state: Callable[[Json], Awaitable[None]] = <_task_action_unsupported>, _get_task_state: Callable[[], Awaitable[PublishedTaskState | None]] = <_task_action_unsupported>, _receive_update: Callable[[str], Awaitable[TaskUpdateDelivery]] = <_task_action_unsupported>, _acknowledge_update: Callable[[str, str, int, TaskUpdateDecision, Json | _NoInput, Json], Awaitable[TaskUpdateDecision]] = <_task_action_unsupported>) -> None
+  async def acknowledge_update(self, receive_id: str, request_id: str, *, revision: int, decision: TaskUpdateDecision, result: Json, state: Json | _NoInput = <_NoInput>) -> TaskUpdateDecision
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   async def continue_as_new(self, payload: Json) -> Never
   async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
+  async def get_task_state(self) -> PublishedTaskState | None
   async def get_wait(self, name: str) -> TaskWait | None
+  async def publish_task_state(self, initial: Json) -> None
   async def receive_signal(self, name: str, receive_id: str, *, timeout_ms: int | None = None) -> Json
+  async def receive_update(self, receive_id: str) -> TaskUpdateDelivery
+  async def register_compensation(self, name: str, input: Json, cleanup: CompensationRequest) -> CompensationRegistration
+  async def retry_checkpoint(self, name: str, input: Json, max_starts: int, delay_ms: int, operation: Callable[[], Awaitable[_TJson]]) -> _TJson
   async def run_child(self, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   async def run_child_in(self, join_name: str, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   async def run_children(self, children: Sequence[ChildTaskRequest]) -> dict[str, ChildOutcome]
@@ -144,11 +152,14 @@ class AsyncQueue
   @classmethod def from_asyncpg(cls, connection: _AsyncpgConnection, default_queue: str = 'default') -> AsyncQueue
   @classmethod def from_psycopg(cls, connection: _AsyncPsycopgConnectionInput, default_queue: str = 'default') -> AsyncQueue
   async def get_task_group(self, group_id: str) -> TaskGroup | None
+  async def get_task_state(self, task_id: str) -> PublishedTaskState | None
+  async def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None
   async def health(self) -> QueueHealth
   async def list_budgets(self, budget_names: Sequence[str] = ()) -> list[Budget]
   async def list_concurrency_policies(self, queue_names: Sequence[str] = ()) -> list[ConcurrencyPolicy]
   async def list_rate_limit_policies(self, queue_names: Sequence[str] = ()) -> list[RateLimitPolicy]
   async def list_task_group_members(self, group_id: str, *, after: int = 0, limit: int = 100) -> TaskGroupMemberPage
+  async def request_task_update(self, task_id: str, input: Json, *, expected_handler_version: str, request_id: str, requested_by: str) -> TaskUpdateRequestStatus
   async def seal_task_group(self, group_id: str) -> TaskGroup
   async def send_inbox_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str, expected_handler_version: str) -> InboxSignalStatus
   async def send_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str) -> SignalDeliveryResult
@@ -430,6 +441,18 @@ class ClaimedTask
 
 type CompatibilityCode = Literal['schema-not-installed', 'schema-too-old', 'schema-too-new', 'client-protocol-too-old', 'client-protocol-too-new']
 
+class CompensationRegistration
+  def __init__(self, status: Literal['registered', 'existing'], position: int) -> None
+  position: int
+  status: Literal['registered', 'existing']
+
+class CompensationRequest
+  def __init__(self, queue: str, type: str, payload: Json, handler_version: str | None = None) -> None
+  handler_version: str | None = None
+  payload: Json
+  queue: str
+  type: str
+
 class ConcurrencyPolicy
   def __init__(self, namespace: str, queue: str, max_active: int, max_active_per_key: int | None, updated_at: datetime) -> None
   max_active: int
@@ -607,15 +630,21 @@ class FastTierUnsupportedError(WorkhorseError)
 type Handler = Callable[[Any, HandlerContext], Json]
 
 class HandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Json] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, ChildOutcome]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Json] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Never] = <_continuation_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Json] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, ChildOutcome]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Json] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Never] = <_continuation_unsupported>, _register_compensation: Callable[[str, Json, CompensationRequest], CompensationRegistration] = <_task_action_unsupported>, _publish_task_state: Callable[[Json], None] = <_task_action_unsupported>, _get_task_state: Callable[[], PublishedTaskState | None] = <_task_action_unsupported>, _receive_update: Callable[[str], TaskUpdateDelivery] = <_task_action_unsupported>, _acknowledge_update: Callable[[str, str, int, TaskUpdateDecision, Json | _NoInput, Json], TaskUpdateDecision] = <_task_action_unsupported>) -> None
+  def acknowledge_update(self, receive_id: str, request_id: str, *, revision: int, decision: TaskUpdateDecision, result: Json, state: Json | _NoInput = <_NoInput>) -> TaskUpdateDecision
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   def continue_as_new(self, payload: Json) -> Never
   def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
+  def get_task_state(self) -> PublishedTaskState | None
   def get_wait(self, name: str) -> TaskWait | None
+  def publish_task_state(self, initial: Json) -> None
   def receive_signal(self, name: str, receive_id: str, *, timeout_ms: int | None = None) -> Json
+  def receive_update(self, receive_id: str) -> TaskUpdateDelivery
+  def register_compensation(self, name: str, input: Json, cleanup: CompensationRequest) -> CompensationRegistration
+  def retry_checkpoint(self, name: str, input: Json, max_starts: int, delay_ms: int, operation: Callable[[], _TJson]) -> _TJson
   def run_child(self, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   def run_child_in(self, join_name: str, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   def run_children(self, children: Sequence[ChildTaskRequest]) -> dict[str, ChildOutcome]
@@ -724,6 +753,11 @@ class ProtocolCompatibilityError(WorkhorseError)
   def __init__(self, code: CompatibilityCode) -> None
   code: CompatibilityCode  # set by __init__
 
+class PublishedTaskState
+  def __init__(self, state: Json, revision: int) -> None
+  revision: int
+  state: Json
+
 class PurgeIdempotencyConflictError(WorkhorseError)
   def __init__(self, details: Mapping[str, object]) -> None
   details: Mapping[str, object]  # set by __init__
@@ -741,11 +775,14 @@ class Queue
   def enqueue_with_result(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> EnqueueResult
   def find_task_group(self, task_id: str) -> TaskGroupLink | None
   def get_task_group(self, group_id: str) -> TaskGroup | None
+  def get_task_state(self, task_id: str) -> PublishedTaskState | None
+  def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None
   def health(self) -> QueueHealth
   def list_budgets(self, budget_names: Sequence[str] = ()) -> list[Budget]
   def list_concurrency_policies(self, queue_names: Sequence[str] = ()) -> list[ConcurrencyPolicy]
   def list_rate_limit_policies(self, queue_names: Sequence[str] = ()) -> list[RateLimitPolicy]
   def list_task_group_members(self, group_id: str, *, after: int = 0, limit: int = 100) -> TaskGroupMemberPage
+  def request_task_update(self, task_id: str, input: Json, *, expected_handler_version: str, request_id: str, requested_by: str) -> TaskUpdateRequestStatus
   def seal_task_group(self, group_id: str) -> TaskGroup
   def send_inbox_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str, expected_handler_version: str) -> InboxSignalStatus
   def send_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str) -> SignalDeliveryResult
@@ -864,6 +901,12 @@ class StaleLeaseError(LifecycleError)
   task_id: str  # set by __init__
 
 TRACE_ATTRIBUTE_COUNT_LIMIT: int = 8
+
+class TaskActionError(LifecycleError)
+  def __init__(self, task_id: str, action: str, status: str) -> None
+  action: str  # set by __init__
+  status: str  # set by __init__
+  task_id: str  # set by __init__
 
 class TaskCheckpoint
   def __init__(self, task_id: str, name: str, value: Json, attempt: int, fence_token: int, worker_id: str, created_at: datetime, input_fingerprint: str | None = None) -> None
@@ -1194,6 +1237,35 @@ class TaskTypeContracts
   current_version: str
   versions: Mapping[str, TaskContractVersion]
 
+type TaskUpdateDecision = Literal["applied", "rejected"]
+
+class TaskUpdateDelivery
+  def __init__(self, status: Literal['delivered', 'applied', 'rejected'], request_id: str, requested_by: str, input: Json) -> None
+  input: Json
+  request_id: str
+  requested_by: str
+  status: Literal['delivered', 'applied', 'rejected']
+
+class TaskUpdateReceipt
+  def __init__(self, status: Literal['pending', 'applied', 'rejected', 'closed'], result: Json, reason: Literal['canceled', 'failed', 'finished'] | None) -> None
+  reason: Literal['canceled', 'failed', 'finished'] | None
+  result: Json
+  status: Literal['pending', 'applied', 'rejected', 'closed']
+
+type TaskUpdateRequestStatus = Literal[
+    "pending",
+    "applied",
+    "rejected",
+    "closed",
+    "conflict",
+    "unavailable",
+    "invalid",
+    "full",
+    "stale",
+    "limit_exceeded",
+    "not_found",
+]
+
 class TaskValueSizeLimitError(WorkhorseError)
   def __init__(self, task_type: str, value_kind: str, actual_bytes: int, max_bytes: int) -> None
   actual_bytes: int  # set by __init__
@@ -1213,6 +1285,10 @@ class TaskWait
   task_id: str
   wake_at: datetime
   worker_id: str
+
+type TerminationStatus = Literal[
+    "terminated", "replayed", "request_conflict", "already_terminal", "unsupported", "not_found"
+]
 
 class Throttle
   def __init__(self, key: str, window_ms: int, scope: str = 'default') -> None
@@ -1337,6 +1413,7 @@ class Admin(_AdminOperations)
   def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
+  def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus
 
 class AdminAudit
   def __init__(self, actor: str, reason: str, request_id: str) -> None
@@ -1377,6 +1454,7 @@ class AsyncAdmin(_AdminOperations)
   async def set_queue_retry_policy(self, queue_name: str, policy: RetryPolicy | None, audit: AdminAudit) -> RetryPolicy | None
   async def set_queue_tier(self, queue_name: str, tier: QueueTier, audit: AdminAudit) -> QueueTier
   async def set_worker_paused(self, worker_id: str, paused: bool, audit: AdminAudit) -> WorkerPauseResult | None
+  async def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus
 
 class BulkRedriveOptions
   def __init__(self, limit: int = 100, dry_run: bool = False, cursor: DeadLetterCursor | None = None) -> None
@@ -1696,11 +1774,14 @@ class AsyncQueue
   @classmethod def from_asyncpg(cls, connection: _AsyncpgConnection, default_queue: str = 'default') -> AsyncQueue
   @classmethod def from_psycopg(cls, connection: _AsyncPsycopgConnectionInput, default_queue: str = 'default') -> AsyncQueue
   async def get_task_group(self, group_id: str) -> TaskGroup | None
+  async def get_task_state(self, task_id: str) -> PublishedTaskState | None
+  async def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None
   async def health(self) -> QueueHealth
   async def list_budgets(self, budget_names: Sequence[str] = ()) -> list[Budget]
   async def list_concurrency_policies(self, queue_names: Sequence[str] = ()) -> list[ConcurrencyPolicy]
   async def list_rate_limit_policies(self, queue_names: Sequence[str] = ()) -> list[RateLimitPolicy]
   async def list_task_group_members(self, group_id: str, *, after: int = 0, limit: int = 100) -> TaskGroupMemberPage
+  async def request_task_update(self, task_id: str, input: Json, *, expected_handler_version: str, request_id: str, requested_by: str) -> TaskUpdateRequestStatus
   async def seal_task_group(self, group_id: str) -> TaskGroup
   async def send_inbox_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str, expected_handler_version: str) -> InboxSignalStatus
   async def send_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str) -> SignalDeliveryResult
@@ -1724,11 +1805,14 @@ class Queue
   def enqueue_with_result(self, type: str, payload: Json, options: EnqueueOptions | None = None) -> EnqueueResult
   def find_task_group(self, task_id: str) -> TaskGroupLink | None
   def get_task_group(self, group_id: str) -> TaskGroup | None
+  def get_task_state(self, task_id: str) -> PublishedTaskState | None
+  def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None
   def health(self) -> QueueHealth
   def list_budgets(self, budget_names: Sequence[str] = ()) -> list[Budget]
   def list_concurrency_policies(self, queue_names: Sequence[str] = ()) -> list[ConcurrencyPolicy]
   def list_rate_limit_policies(self, queue_names: Sequence[str] = ()) -> list[RateLimitPolicy]
   def list_task_group_members(self, group_id: str, *, after: int = 0, limit: int = 100) -> TaskGroupMemberPage
+  def request_task_update(self, task_id: str, input: Json, *, expected_handler_version: str, request_id: str, requested_by: str) -> TaskUpdateRequestStatus
   def seal_task_group(self, group_id: str) -> TaskGroup
   def send_inbox_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str, expected_handler_version: str) -> InboxSignalStatus
   def send_signal(self, task_id: str, name: str, payload: Json, *, idempotency_key: str, requested_by: str) -> SignalDeliveryResult
@@ -7355,6 +7439,12 @@ class StaleLeaseError(LifecycleError)
   def __init__(self, task_id: str) -> None
   task_id: str  # set by __init__
 
+class TaskActionError(LifecycleError)
+  def __init__(self, task_id: str, action: str, status: str) -> None
+  action: str  # set by __init__
+  status: str  # set by __init__
+  task_id: str  # set by __init__
+
 class TaskContractUnavailableError(WorkhorseError)
   def __init__(self, task_type: str, version: str) -> None
   task_type: str  # set by __init__
@@ -7461,15 +7551,21 @@ class AsyncCancellationToken
   async def wait(self, timeout: float | None = None) -> bool
 
 class AsyncHandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Awaitable[Json]] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Awaitable[Never]] = <_continuation_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: AsyncCancellationToken, _get_checkpoint: Callable[[str], Awaitable[TaskCheckpoint | None]], _get_wait: Callable[[str], Awaitable[TaskWait | None]], _get_progress: Callable[[], Awaitable[TaskProgress | None]], _set_progress: Callable[[Json], Awaitable[TaskProgress]], _checkpoint: Callable[[str, Callable[[], Awaitable[Json]], Json | _NoInput], Awaitable[Json]], _sleep: Callable[[str, int], Awaitable[None]], _sleep_until: Callable[[str, datetime], Awaitable[None]], _wait_for_signal: Callable[[str, int | None], Awaitable[Json]], _wait_for_human: Callable[[str, Json, int | None], Awaitable[Json]], _run_child: Callable[[str, str, Json, EnqueueOptions], Awaitable[Json]], _run_children: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]], _get_task_group: Callable[[], Awaitable[TaskGroupLink | None]] = <_async_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], Awaitable[list[EnqueueResult]]] = <_async_task_groups_unsupported>, _cooldown: Callable[[str, int], Awaitable[datetime | None]] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Awaitable[Json]] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, ChildOutcome]]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], Awaitable[dict[str, Json]]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Awaitable[Json]] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Awaitable[Never]] = <_continuation_unsupported>, _register_compensation: Callable[[str, Json, CompensationRequest], Awaitable[CompensationRegistration]] = <_task_action_unsupported>, _publish_task_state: Callable[[Json], Awaitable[None]] = <_task_action_unsupported>, _get_task_state: Callable[[], Awaitable[PublishedTaskState | None]] = <_task_action_unsupported>, _receive_update: Callable[[str], Awaitable[TaskUpdateDelivery]] = <_task_action_unsupported>, _acknowledge_update: Callable[[str, str, int, TaskUpdateDecision, Json | _NoInput, Json], Awaitable[TaskUpdateDecision]] = <_task_action_unsupported>) -> None
+  async def acknowledge_update(self, receive_id: str, request_id: str, *, revision: int, decision: TaskUpdateDecision, result: Json, state: Json | _NoInput = <_NoInput>) -> TaskUpdateDecision
   cancellation: AsyncCancellationToken
   async def checkpoint(self, name: str, operation: Callable[[], Awaitable[_TJson]], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   async def continue_as_new(self, payload: Json) -> Never
   async def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   async def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   async def get_progress(self) -> TaskProgress | None
+  async def get_task_state(self) -> PublishedTaskState | None
   async def get_wait(self, name: str) -> TaskWait | None
+  async def publish_task_state(self, initial: Json) -> None
   async def receive_signal(self, name: str, receive_id: str, *, timeout_ms: int | None = None) -> Json
+  async def receive_update(self, receive_id: str) -> TaskUpdateDelivery
+  async def register_compensation(self, name: str, input: Json, cleanup: CompensationRequest) -> CompensationRegistration
+  async def retry_checkpoint(self, name: str, input: Json, max_starts: int, delay_ms: int, operation: Callable[[], Awaitable[_TJson]]) -> _TJson
   async def run_child(self, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   async def run_child_in(self, join_name: str, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   async def run_children(self, children: Sequence[ChildTaskRequest]) -> dict[str, ChildOutcome]
@@ -7660,6 +7756,18 @@ class ClaimedTask
   trace_context: Json
   type: str
 
+class CompensationRegistration
+  def __init__(self, status: Literal['registered', 'existing'], position: int) -> None
+  position: int
+  status: Literal['registered', 'existing']
+
+class CompensationRequest
+  def __init__(self, queue: str, type: str, payload: Json, handler_version: str | None = None) -> None
+  handler_version: str | None = None
+  payload: Json
+  queue: str
+  type: str
+
 class ConcurrencyPolicy
   def __init__(self, namespace: str, queue: str, max_active: int, max_active_per_key: int | None, updated_at: datetime) -> None
   max_active: int
@@ -7729,15 +7837,21 @@ class EnqueueResult
   task_id: str
 
 class HandlerContext
-  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Json] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, ChildOutcome]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Json] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Never] = <_continuation_unsupported>) -> None
+  def __init__(self, task: ClaimedTask, cancellation: CancellationToken, _get_checkpoint: Callable[[str], TaskCheckpoint | None], _get_wait: Callable[[str], TaskWait | None], _get_progress: Callable[[], TaskProgress | None], _set_progress: Callable[[Json], TaskProgress], _checkpoint: Callable[[str, Callable[[], Json], Json | _NoInput], Json], _sleep: Callable[[str, int], None], _sleep_until: Callable[[str, datetime], None], _wait_for_signal: Callable[[str, int | None], Json], _wait_for_human: Callable[[str, Json, int | None], Json], _run_child: Callable[[str, str, Json, EnqueueOptions], Json], _run_children: Callable[[Sequence[ChildTaskRequest]], dict[str, ChildOutcome]], _run_children_all: Callable[[Sequence[ChildTaskRequest]], dict[str, Json]], _get_task_group: Callable[[], TaskGroupLink | None] = <_task_groups_unsupported>, _add_to_task_group: Callable[[Sequence[EnqueueRequest]], list[EnqueueResult]] = <_task_groups_unsupported>, _cooldown: Callable[[str, int], datetime | None] = <_cooldown_unsupported>, _run_child_in: Callable[[str, str, str, Json, EnqueueOptions], Json] = <_named_joins_unsupported>, _run_children_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, ChildOutcome]] = <_named_joins_unsupported>, _run_children_all_in: Callable[[str, Sequence[ChildTaskRequest]], dict[str, Json]] = <_named_joins_unsupported>, _receive_signal: Callable[[str, str, int | None], Json] = <_receive_signal_unsupported>, _continue_as_new: Callable[[Json], Never] = <_continuation_unsupported>, _register_compensation: Callable[[str, Json, CompensationRequest], CompensationRegistration] = <_task_action_unsupported>, _publish_task_state: Callable[[Json], None] = <_task_action_unsupported>, _get_task_state: Callable[[], PublishedTaskState | None] = <_task_action_unsupported>, _receive_update: Callable[[str], TaskUpdateDelivery] = <_task_action_unsupported>, _acknowledge_update: Callable[[str, str, int, TaskUpdateDecision, Json | _NoInput, Json], TaskUpdateDecision] = <_task_action_unsupported>) -> None
+  def acknowledge_update(self, receive_id: str, request_id: str, *, revision: int, decision: TaskUpdateDecision, result: Json, state: Json | _NoInput = <_NoInput>) -> TaskUpdateDecision
   cancellation: CancellationToken
   def checkpoint(self, name: str, operation: Callable[[], _TJson], input: Json | _NoInput = <_NoInput>, *, permit: CheckpointPermit | None = None) -> _TJson
   def continue_as_new(self, payload: Json) -> Never
   def cooldown(self, budget_name: str, delay_ms: int) -> datetime | None
   def get_checkpoint(self, name: str) -> TaskCheckpoint | None
   def get_progress(self) -> TaskProgress | None
+  def get_task_state(self) -> PublishedTaskState | None
   def get_wait(self, name: str) -> TaskWait | None
+  def publish_task_state(self, initial: Json) -> None
   def receive_signal(self, name: str, receive_id: str, *, timeout_ms: int | None = None) -> Json
+  def receive_update(self, receive_id: str) -> TaskUpdateDelivery
+  def register_compensation(self, name: str, input: Json, cleanup: CompensationRequest) -> CompensationRegistration
+  def retry_checkpoint(self, name: str, input: Json, max_starts: int, delay_ms: int, operation: Callable[[], _TJson]) -> _TJson
   def run_child(self, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   def run_child_in(self, join_name: str, name: str, type: str, payload: Json, options: EnqueueOptions | None = None) -> Json
   def run_children(self, children: Sequence[ChildTaskRequest]) -> dict[str, ChildOutcome]
@@ -7782,6 +7896,11 @@ MAX_TASK_GROUP_MEMBERS: int = 100000
 MAX_TASK_GROUP_PAGE_SIZE: int = 1000
 
 type NonReplaceableReason = EnqueueNonReplaceableReason
+
+class PublishedTaskState
+  def __init__(self, state: Json, revision: int) -> None
+  revision: int
+  state: Json
 
 type QueueHealth = dict[str, Json]
 
@@ -8007,6 +8126,35 @@ class TaskTypeContracts
   current_version: str
   versions: Mapping[str, TaskContractVersion]
 
+type TaskUpdateDecision = Literal["applied", "rejected"]
+
+class TaskUpdateDelivery
+  def __init__(self, status: Literal['delivered', 'applied', 'rejected'], request_id: str, requested_by: str, input: Json) -> None
+  input: Json
+  request_id: str
+  requested_by: str
+  status: Literal['delivered', 'applied', 'rejected']
+
+class TaskUpdateReceipt
+  def __init__(self, status: Literal['pending', 'applied', 'rejected', 'closed'], result: Json, reason: Literal['canceled', 'failed', 'finished'] | None) -> None
+  reason: Literal['canceled', 'failed', 'finished'] | None
+  result: Json
+  status: Literal['pending', 'applied', 'rejected', 'closed']
+
+type TaskUpdateRequestStatus = Literal[
+    "pending",
+    "applied",
+    "rejected",
+    "closed",
+    "conflict",
+    "unavailable",
+    "invalid",
+    "full",
+    "stale",
+    "limit_exceeded",
+    "not_found",
+]
+
 class TaskWait
   def __init__(self, task_id: str, name: str, mode: Literal['relative', 'absolute'], duration_ms: int | None, requested_wake_at: datetime | None, wake_at: datetime, attempt: int, fence_token: int, worker_id: str, created_at: datetime) -> None
   attempt: int
@@ -8021,6 +8169,10 @@ class TaskWait
   worker_id: str
 
 type TerminalPolicy = DependencyTerminalPolicy
+
+type TerminationStatus = Literal[
+    "terminated", "replayed", "request_conflict", "already_terminal", "unsupported", "not_found"
+]
 
 class Throttle
   def __init__(self, key: str, window_ms: int, scope: str = 'default') -> None

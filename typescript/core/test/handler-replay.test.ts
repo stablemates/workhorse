@@ -11,6 +11,114 @@ import type { Handler } from "../src/worker.js";
 
 type Order = { orderId: string };
 
+describe("replay of compensation, checkpoint retries and updates", () => {
+  const cleanup = { queue: "cleanup", type: "refund", payload: null };
+  const inputFingerprint = checkpointInputFingerprint(42);
+  const policy = { inputFingerprint, maxStarts: 3, delayMs: 100 };
+  const state = {
+    compensations: { charge: { inputFingerprint, cleanup, position: 1 } },
+    checkpointRetries: { charge: policy },
+    checkpoints: { charge: { inputFingerprint, value: null } },
+  };
+
+  it("checks the registration and policy before returning the stored value", async () => {
+    const operation = vi.fn<() => number>(() => 1);
+    const run = (fixture: DurableState) =>
+      replayHandler(
+        async (_, ctx) => {
+          const position = await ctx.registerCompensation("charge", 42, cleanup);
+          return [position, await ctx.retryCheckpoint("charge", 42, 3, 100, operation)];
+        },
+        null,
+        fixture,
+      );
+    await expect(run(state)).resolves.toMatchObject({
+      unused: [],
+      outcome: { status: "completed", result: [1, null] },
+    });
+    await expect(
+      run({ ...state, checkpointRetries: { charge: { ...policy, maxStarts: 2 } } }),
+    ).rejects.toBeInstanceOf(HandlerReplayError);
+    await expect(
+      run({
+        ...state,
+        compensations: {
+          charge: { inputFingerprint, position: 1, cleanup: { ...cleanup, type: "other" } },
+        },
+      }),
+    ).rejects.toBeInstanceOf(HandlerReplayError);
+    await expect(
+      run({
+        compensations: state.compensations,
+        checkpointRetries: { charge: { ...policy, pending: true } },
+      }),
+    ).resolves.toMatchObject({
+      outcome: { status: "suspended", at: { kind: "checkpointRetry", name: "charge" } },
+    });
+    await expect(run({})).rejects.toBeInstanceOf(HandlerReplayError);
+    expect(operation).not.toHaveBeenCalled();
+  });
+
+  it("keeps applied deliveries and state across publication without applying twice", async () => {
+    const fixture: DurableState = {
+      taskState: { initial: 0, state: 3, revision: 1 },
+      updates: {
+        first: { status: "applied", requestId: "one", actor: "buyer", input: 3 },
+        second: { status: "delivered", requestId: "two", actor: "seller", input: null },
+      },
+    };
+    const report = await replayHandler(
+      async (_, ctx) => {
+        await ctx.publishState(0);
+        const first = await ctx.receiveUpdate("first");
+        const second = await ctx.receiveUpdate("second");
+        const revision = (await ctx.getTaskState())!.revision;
+        await ctx.acknowledgeUpdate("second", second.requestId, revision, {
+          decision: "applied",
+          state: null,
+          result: true,
+        });
+        await ctx.publishState(0);
+        const current = await ctx.getTaskState();
+        return [
+          first.status,
+          (await ctx.receiveUpdate("second")).status,
+          current!.state,
+          current!.revision,
+        ];
+      },
+      null,
+      fixture,
+    );
+    expect(report.outcome).toEqual({
+      status: "completed",
+      result: ["applied", "applied", null, 2],
+    });
+    expect(fixture.taskState).toEqual({ initial: 0, state: 3, revision: 1 });
+    expect(fixture.updates?.second).toMatchObject({ status: "delivered" });
+  });
+
+  it("stops at an update reservation and refuses a changed initial state", async () => {
+    const fixture: DurableState = {
+      taskState: { initial: 0, state: null, revision: 1 },
+      updates: { one: { pending: true } },
+    };
+    const run = (initial: number) =>
+      replayHandler(
+        async (_, ctx) => {
+          await ctx.publishState(initial);
+          await ctx.receiveUpdate("one");
+        },
+        null,
+        fixture,
+      );
+    await expect(run(0)).resolves.toMatchObject({
+      outcome: { status: "suspended", at: { kind: "update", name: "one" } },
+    });
+    await expect(run(1)).rejects.toBeInstanceOf(HandlerReplayError);
+  });
+});
+
 it("keeps a receive ID separate from the order and names of child joins", async () => {
   const childJoins = ["first", "second"].map((joinName) => ({
     joinName,

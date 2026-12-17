@@ -34,6 +34,7 @@ mod sql_catalogue_generated;
 mod sqlx_transport;
 mod stdout_log;
 mod task_groups;
+mod task_updates;
 mod telemetry;
 mod types;
 mod value_size;
@@ -43,7 +44,10 @@ mod worker;
 pub use admin::*;
 pub use checkpoint_input::checkpoint_input_fingerprint;
 pub use children::{ChildOutcome, ChildTaskRequest, FailureEnvelope};
-pub use context::{BatchHandlerContext, CheckpointPermit, HandlerContext};
+pub use context::{
+    BatchHandlerContext, CheckpointPermit, CompensationRegistration, CompensationStatus,
+    CompensationTask, HandlerContext,
+};
 pub use deadpool_postgres;
 pub use enqueue::{
     EnqueueBind, EnqueueClient, EnqueueColumn, EnqueueColumnType, EnqueueQuery, EnqueueRow,
@@ -62,6 +66,7 @@ pub use sql_catalogue_generated::{
 #[cfg(feature = "sqlx")]
 pub use sqlx;
 pub use task_groups::*;
+pub use task_updates::*;
 pub use types::*;
 pub use waits::{HumanOutcome, SignalOutcome};
 pub use worker::{

@@ -26,9 +26,14 @@ module Stablemates
       # inside that transaction when several threads share one connection.
       LOCKS = ObjectSpace::WeakMap.new
       LOCKS_GUARD = Mutex.new
+      AUTOCOMMIT_STATEMENTS = [
+        SqlCatalogue::CHECKPOINT_PERMIT_V1, SqlCatalogue::CHECKPOINT_RETRY_V1,
+        SqlCatalogue::REGISTER_TASK_COMPENSATION_V1, SqlCatalogue::PUBLISH_TASK_STATE_V1,
+        SqlCatalogue::RECEIVE_TASK_UPDATE_V1, SqlCatalogue::ACKNOWLEDGE_TASK_UPDATE_V1
+      ].freeze
       # Times one fenced write is sent at most when PostgreSQL rolls it back as a deadlock victim.
       FENCED_WRITE_DEADLOCK_ATTEMPTS = 3
-      private_constant :STRINGS, :FENCED_WRITE_DEADLOCK_ATTEMPTS, :LOCKS, :LOCKS_GUARD
+      private_constant :STRINGS, :FENCED_WRITE_DEADLOCK_ATTEMPTS, :LOCKS, :LOCKS_GUARD, :AUTOCOMMIT_STATEMENTS
 
       def self.lock_for(connection) = LOCKS_GUARD.synchronize { LOCKS[connection] ||= Monitor.new }
 
@@ -75,8 +80,8 @@ module Stablemates
       end
 
       def exec_rows(connection, sql, params)
-        permit = sql.equal?(SqlCatalogue::CHECKPOINT_PERMIT_V1)
-        require_autocommit(connection) if permit
+        autocommit = AUTOCOMMIT_STATEMENTS.include?(sql)
+        require_autocommit(connection) if autocommit
         params = params.call if params.respond_to?(:call)
         result = begin
           connection.exec_params(sql, params, 0, STRINGS)
@@ -85,7 +90,7 @@ module Stablemates
           raise
         end
         begin
-          require_autocommit(connection) if permit
+          require_autocommit(connection) if autocommit
           result.type_map = STRINGS
           result.to_a
         ensure
@@ -97,7 +102,7 @@ module Stablemates
       def require_autocommit(connection)
         return if connection.is_a?(PG::Connection) && connection.transaction_status == PG::PQTRANS_IDLE
 
-        raise Error, "checkpoint permits require a PostgreSQL connection in autocommit mode"
+        raise Error, "this handler operation requires a PostgreSQL connection in autocommit mode"
       end
       private :require_autocommit
 

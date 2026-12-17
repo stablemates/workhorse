@@ -71,6 +71,24 @@ module Stablemates
       :status, :task_id, :state, :current_attempt, :requested_at, :requested_by, :reason, :finished_at
     )
 
+    # The cleanup task to enqueue if the source task fails or is canceled.
+    CompensationRequest = Data.define(:queue, :task_type, :payload, :handler_version) do
+      def initialize(queue:, task_type:, payload:, handler_version: nil) = super
+    end
+
+    # A :registered or :existing cleanup and its position in registration order.
+    CompensationRegistration = Data.define(:status, :position)
+
+    # The state a live handler published and its current revision.
+    TaskState = Data.define(:state, :revision)
+
+    # A :pending, :applied, :rejected or :closed receipt. Only a closed receipt has a reason.
+    TaskUpdate = Data.define(:status, :result, :reason)
+
+    # A request from the update inbox. Only :delivered needs a decision. The request ID and
+    # actor come from the receipt, not from the input.
+    TaskUpdateDelivery = Data.define(:status, :request_id, :requested_by, :input)
+
     # PostgreSQL's disposition for a signal. +status+ is :delivered, :duplicate, :not_waiting,
     # :already_delivered, :stale, or :not_found.
     SignalDeliveryResult = Data.define(:status, :task_id, :name, :payload, :delivered_at, :delivered_by)

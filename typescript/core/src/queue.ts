@@ -186,7 +186,20 @@ import {
   holdHeartbeatConnection,
 } from "./heartbeat-connection.js";
 import { statementPoolCapacity } from "./connection-pool.js";
-import { FastTierUnsupportedError, SchemaCompatibilityError } from "./errors.js";
+import { expectOneRow, FastTierUnsupportedError, SchemaCompatibilityError } from "./errors.js";
+import {
+  validateCheckpointRetry,
+  type AcknowledgeTaskUpdateStatus,
+  type CheckpointRetryResult,
+  type CompensationRegistration,
+  type CompensationRequest,
+  type PublishedTaskState,
+  type PublishTaskStateStatus,
+  type ReceiveTaskUpdateResult,
+  type RequestTaskUpdateStatus,
+  type TaskUpdateDecision,
+  type TaskUpdateReceipt,
+} from "./queue/durable-operations.js";
 import { monotonicNow } from "./timers.js";
 import { queryFencedWrite } from "./queue/fenced-write.js";
 import {
@@ -1138,6 +1151,171 @@ export class Queue {
     } finally {
       client.release(discard);
     }
+  }
+
+  private async durableWrite<TRow extends { status: string }>(
+    statement: keyof typeof SQL_STATEMENTS,
+    task: ClaimedTask,
+    workerId: string,
+    args: readonly unknown[],
+  ): Promise<TRow> {
+    await this.checkSchema();
+    const result = await queryFencedWrite<TRow>(this.database, SQL_STATEMENTS[statement], [
+      task.id,
+      workerId,
+      task.fenceToken.toString(),
+      ...args,
+    ]);
+    return expectOneRow(result, `workhorse.${statement}`);
+  }
+
+  /** Bind a cleanup request to the checkpoint name and input before the external effect. */
+  async registerCompensation(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    inputFingerprint: string,
+    cleanup: CompensationRequest,
+  ): Promise<CompensationRegistration> {
+    return this.durableWrite("register_task_compensation_v1", task, workerId, [
+      name,
+      inputFingerprint,
+      encodeStoredJson(cleanup, "Compensation request"),
+    ]);
+  }
+
+  /** Reserve one operation start, or report its failure and request a durable wait. */
+  async checkpointRetry(
+    task: ClaimedTask,
+    workerId: string,
+    name: string,
+    inputFingerprint: string,
+    maxStarts: number,
+    delayMs: number,
+    action: "start" | "fail",
+  ): Promise<CheckpointRetryResult> {
+    validateCheckpointRetry(maxStarts, delayMs);
+    const row = await this.durableWrite<{
+      status: CheckpointRetryResult["status"];
+      starts: number | null;
+      checkpoint_value: Json;
+      wait_name: string | null;
+    }>("checkpoint_retry_v1", task, workerId, [name, inputFingerprint, maxStarts, delayMs, action]);
+    return {
+      status: row.status,
+      starts: row.starts,
+      checkpointValue: row.checkpoint_value,
+      waitName: row.wait_name,
+    };
+  }
+
+  /** Publish on each claim. The same initial state preserves the latest revision. */
+  async publishTaskState(
+    task: ClaimedTask,
+    workerId: string,
+    initial: Json,
+  ): Promise<PublishTaskStateStatus> {
+    const row = await this.durableWrite<{ status: PublishTaskStateStatus }>(
+      "publish_task_state_v1",
+      task,
+      workerId,
+      [encodeStoredJson(initial, "Initial task state")],
+    );
+    return row.status;
+  }
+
+  /** Read only the explicit state of a live claim, or null if none is available. */
+  async getTaskState<TState extends Json = Json>(
+    taskId: string,
+  ): Promise<PublishedTaskState<TState> | null> {
+    await this.checkSchema();
+    const result = await this.database.query<PublishedTaskState<TState>>(
+      SQL_STATEMENTS.get_task_state_v1,
+      [taskId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Supply a stable request UUID and the authenticated actor. A task retains up to 64 receipts. */
+  async requestTaskUpdate(
+    taskId: string,
+    handlerVersion: string,
+    requestId: string,
+    actor: string,
+    input: Json,
+  ): Promise<RequestTaskUpdateStatus> {
+    validateHandlerVersion(handlerVersion);
+    const encoded = encodeStoredJson(input, "Task update input");
+    await this.checkSchema();
+    const result = await this.database.query<{ status: RequestTaskUpdateStatus }>(
+      SQL_STATEMENTS.request_task_update_v1,
+      [taskId, handlerVersion, requestId, actor, encoded],
+    );
+    return expectOneRow(result, "workhorse.request_task_update_v1").status;
+  }
+
+  /** Read a retained receipt. A missing receipt does not authorize another request. */
+  async getTaskUpdate<TResult extends Json = Json>(
+    taskId: string,
+    requestId: string,
+  ): Promise<TaskUpdateReceipt<TResult> | null> {
+    await this.checkSchema();
+    const result = await this.database.query<TaskUpdateReceipt<TResult>>(
+      SQL_STATEMENTS.get_task_update_v1,
+      [taskId, requestId],
+    );
+    return result.rows[0] ?? null;
+  }
+
+  /** Receive the next update or replay the assignment for this receive ID. */
+  async receiveTaskUpdate<TInput extends Json = Json>(
+    task: ClaimedTask,
+    workerId: string,
+    receiveId: string,
+  ): Promise<ReceiveTaskUpdateResult<TInput>> {
+    const row = await this.durableWrite<{
+      status: ReceiveTaskUpdateResult["status"];
+      request_id: string | null;
+      requested_by: string | null;
+      input: TInput;
+    }>("receive_task_update_v1", task, workerId, [receiveId]);
+    if (row.status !== "delivered" && row.status !== "applied" && row.status !== "rejected")
+      return { status: row.status };
+    if (row.request_id === null || row.requested_by === null)
+      throw new Error("Missing task update identity");
+    return {
+      status: row.status,
+      requestId: row.request_id,
+      actor: row.requested_by,
+      input: row.input,
+    };
+  }
+
+  /** Decide one delivery against the published revision under the current lease. */
+  async acknowledgeTaskUpdate(
+    task: ClaimedTask,
+    workerId: string,
+    receiveId: string,
+    requestId: string,
+    revision: number,
+    decision: TaskUpdateDecision,
+  ): Promise<AcknowledgeTaskUpdateStatus> {
+    const row = await this.durableWrite<{ status: AcknowledgeTaskUpdateStatus }>(
+      "acknowledge_task_update_v1",
+      task,
+      workerId,
+      [
+        receiveId,
+        requestId,
+        revision,
+        decision.decision,
+        decision.decision === "rejected"
+          ? null
+          : encodeStoredJson(decision.state, "Task update state"),
+        encodeStoredJson(decision.result, "Task update result"),
+      ],
+    );
+    return row.status;
   }
 
   async continueAsNew(task: ClaimedTask, workerId: string, payload: Json): Promise<string> {

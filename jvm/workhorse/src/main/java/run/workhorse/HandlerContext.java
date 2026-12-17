@@ -6,6 +6,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.Callable;
 import org.jspecify.annotations.Nullable;
 
@@ -79,6 +80,63 @@ public interface HandlerContext {
       CheckpointPermit permit,
       Callable<T> operation) {
     throw new UnsupportedOperationException("This context does not support checkpoint permits");
+  }
+
+  /**
+   * Registers cleanup before external work in a versioned handler. The name binds the checkpoint
+   * input and cleanup task. Reuse the business key across retries, and use a separate idempotency
+   * key for reversal. The tick enqueues cleanup tasks in reverse order, not execution order.
+   */
+  default CompensationRegistration registerCompensation(
+      String name, @Nullable Object input, TaskCompensation cleanup) {
+    throw new UnsupportedOperationException("This context does not support task compensation");
+  }
+
+  /**
+   * Runs a checkpoint in a versioned handler with 1 to 100 starts across task retries. An operation
+   * failure can suspend the attempt for {@code delay} (1 millisecond to 365 days). A saved result
+   * replays without another start. Do not mix this with permits or batch handlers. External work
+   * must be idempotent because the worker can lose its lease before it saves the result.
+   */
+  default <T extends @Nullable Object> T retryCheckpoint(
+      String name,
+      Type type,
+      @Nullable Object input,
+      int maxStarts,
+      Duration delay,
+      Callable<T> operation) {
+    throw new UnsupportedOperationException("This context does not support checkpoint retries");
+  }
+
+  /**
+   * Publishes the same initial state on each claim of a versioned task. Replay keeps the latest
+   * state. The state limit is 65,536 bytes.
+   */
+  default void publishTaskState(@Nullable Object initial) {
+    throw new UnsupportedOperationException("This context does not support task updates");
+  }
+
+  /**
+   * Receives an update after publication, suspending if necessary. Use a stable receive ID. Act
+   * only on a delivery with status {@link TaskUpdateDelivery.Status#DELIVERED}.
+   */
+  default TaskUpdateDelivery receiveUpdate(String receiveId) {
+    throw new UnsupportedOperationException("This context does not support task updates");
+  }
+
+  /**
+   * Records the decision and result together at the revision from {@link Queue#getTaskState}. For
+   * an applied update, {@code null} is JSON null. For a rejection, pass {@code null} to keep the
+   * previous state. The state and result limits are 65,536 bytes each.
+   */
+  default TaskUpdateDecision acknowledgeUpdate(
+      String receiveId,
+      UUID requestId,
+      int revision,
+      TaskUpdateDecision decision,
+      @Nullable Object state,
+      @Nullable Object result) {
+    throw new UnsupportedOperationException("This context does not support task updates");
   }
 
   /**

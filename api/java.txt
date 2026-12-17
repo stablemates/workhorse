@@ -74,6 +74,8 @@ run.workhorse.Admin: public run.workhorse.TaskGroupMemberPage listTaskGroupMembe
 run.workhorse.Admin: public run.workhorse.TaskGroupMemberPage listTaskGroupMembers(java.util.UUID, long, int)
 run.workhorse.Admin: public run.workhorse.TaskPage listTasks(java.sql.Connection, run.workhorse.TaskQuery)
 run.workhorse.Admin: public run.workhorse.TaskPage listTasks(run.workhorse.TaskQuery)
+run.workhorse.Admin: public run.workhorse.TerminationStatus terminateTask(java.sql.Connection, java.util.UUID, run.workhorse.AdminAudit)
+run.workhorse.Admin: public run.workhorse.TerminationStatus terminateTask(java.util.UUID, run.workhorse.AdminAudit)
 run.workhorse.Admin: public run.workhorse.TimelinePage getTaskTimeline(java.sql.Connection, java.util.UUID, run.workhorse.TimelineQuery)
 run.workhorse.Admin: public run.workhorse.TimelinePage getTaskTimeline(java.util.UUID, run.workhorse.TimelineQuery)
 run.workhorse.Admin: public void assertCompatible()
@@ -335,6 +337,20 @@ run.workhorse.CompatibilityException.Code: enum constant SCHEMA_TOO_NEW
 run.workhorse.CompatibilityException.Code: enum constant SCHEMA_TOO_OLD
 run.workhorse.CompatibilityException.Code: public static run.workhorse.CompatibilityException.Code valueOf(java.lang.String)
 run.workhorse.CompatibilityException.Code: public static run.workhorse.CompatibilityException.Code[] values()
+
+@NullMarked public record run.workhorse.CompensationRegistration(run.workhorse.CompensationRegistration.Status status, int position)
+run.workhorse.CompensationRegistration: public CompensationRegistration(run.workhorse.CompensationRegistration.Status, int)
+run.workhorse.CompensationRegistration: public final boolean equals(java.lang.Object)
+run.workhorse.CompensationRegistration: public final int hashCode()
+run.workhorse.CompensationRegistration: public final java.lang.String toString()
+run.workhorse.CompensationRegistration: public int position()
+run.workhorse.CompensationRegistration: public run.workhorse.CompensationRegistration.Status status()
+
+@NullMarked public enum run.workhorse.CompensationRegistration.Status
+run.workhorse.CompensationRegistration.Status: enum constant EXISTING
+run.workhorse.CompensationRegistration.Status: enum constant REGISTERED
+run.workhorse.CompensationRegistration.Status: public static run.workhorse.CompensationRegistration.Status valueOf(java.lang.String)
+run.workhorse.CompensationRegistration.Status: public static run.workhorse.CompensationRegistration.Status[] values()
 
 @NullMarked public record run.workhorse.ConcurrencyPolicy(java.lang.String namespace, java.lang.String queue, int maxActive, @Nullable java.lang.Integer maxActivePerKey, java.time.Instant updatedAt)
 run.workhorse.ConcurrencyPolicy: public @Nullable java.lang.Integer maxActivePerKey()
@@ -620,11 +636,16 @@ run.workhorse.HandlerContext: public abstract void sleep(java.lang.String, java.
 run.workhorse.HandlerContext: public abstract void sleepUntil(java.lang.String, java.time.Instant)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T checkpoint(java.lang.String, java.lang.reflect.Type, @Nullable run.workhorse.CheckpointOptions, run.workhorse.CheckpointPermit, java.util.concurrent.Callable<T>)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T receiveSignal(java.lang.String, java.lang.String, java.lang.reflect.Type, @Nullable java.time.Duration)
+run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T retryCheckpoint(java.lang.String, java.lang.reflect.Type, @Nullable java.lang.Object, int, java.time.Duration, java.util.concurrent.Callable<T>)
 run.workhorse.HandlerContext: public default <T extends @Nullable java.lang.Object> T runChildIn(java.lang.String, java.lang.String, java.lang.String, @Nullable java.lang.Object, run.workhorse.EnqueueOptions, java.lang.reflect.Type)
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, @Nullable java.lang.Object> runChildrenAllIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Map<java.lang.String, run.workhorse.ChildOutcome> runChildrenIn(java.lang.String, java.util.List<run.workhorse.ChildRequest>)
 run.workhorse.HandlerContext: public default java.util.Optional<java.time.Instant> cooldown(java.lang.String, java.time.Duration)
+run.workhorse.HandlerContext: public default run.workhorse.CompensationRegistration registerCompensation(java.lang.String, @Nullable java.lang.Object, run.workhorse.TaskCompensation)
+run.workhorse.HandlerContext: public default run.workhorse.TaskUpdateDecision acknowledgeUpdate(java.lang.String, java.util.UUID, int, run.workhorse.TaskUpdateDecision, @Nullable java.lang.Object, @Nullable java.lang.Object)
+run.workhorse.HandlerContext: public default run.workhorse.TaskUpdateDelivery receiveUpdate(java.lang.String)
 run.workhorse.HandlerContext: public default void continueAsNew(@Nullable java.lang.Object)
+run.workhorse.HandlerContext: public default void publishTaskState(@Nullable java.lang.Object)
 
 @NullMarked public record run.workhorse.HumanWait(java.util.UUID taskId, java.lang.String queue, java.lang.String taskType, java.lang.String name, int attempt, java.time.Instant createdAt, java.time.Instant deadlineAt, @Nullable java.lang.Object context)
 run.workhorse.HumanWait: public @Nullable java.lang.Object context()
@@ -733,9 +754,21 @@ run.workhorse.NamedOperationException: protected NamedOperationException(java.la
 run.workhorse.NamedOperationException: public java.lang.String name()
 run.workhorse.NamedOperationException: public java.lang.String operation()
 
+@NullMarked public final class run.workhorse.OperationRefusedException extends run.workhorse.NamedOperationException
+run.workhorse.OperationRefusedException: public OperationRefusedException(java.lang.String, java.lang.String, java.lang.String)
+run.workhorse.OperationRefusedException: public java.lang.String status()
+
 @NullMarked public final class run.workhorse.ProgressRateLimitedException extends run.workhorse.WorkhorseException
 run.workhorse.ProgressRateLimitedException: public ProgressRateLimitedException(java.time.Duration)
 run.workhorse.ProgressRateLimitedException: public java.time.Duration retryAfter()
+
+@NullMarked public record run.workhorse.PublishedTaskState(@Nullable java.lang.Object state, int revision)
+run.workhorse.PublishedTaskState: public @Nullable java.lang.Object state()
+run.workhorse.PublishedTaskState: public PublishedTaskState(@Nullable java.lang.Object, int)
+run.workhorse.PublishedTaskState: public final boolean equals(java.lang.Object)
+run.workhorse.PublishedTaskState: public final int hashCode()
+run.workhorse.PublishedTaskState: public final java.lang.String toString()
+run.workhorse.PublishedTaskState: public int revision()
 
 @NullMarked public final class run.workhorse.PurgeIdempotencyConflictException extends run.workhorse.DiagnosedException
 run.workhorse.PurgeIdempotencyConflictException: public PurgeIdempotencyConflictException(java.util.Map<java.lang.String, @Nullable java.lang.Object>)
@@ -772,10 +805,14 @@ run.workhorse.Queue: public java.util.List<run.workhorse.RateLimitPolicy> syncRa
 run.workhorse.Queue: public java.util.List<run.workhorse.RateLimitPolicy> syncRateLimitPolicies(java.lang.String, java.util.List<run.workhorse.RateLimitPolicyDefinition>, boolean)
 run.workhorse.Queue: public java.util.List<run.workhorse.RateLimitPolicy> syncRateLimitPolicies(java.sql.Connection, java.lang.String, java.util.List<run.workhorse.RateLimitPolicyDefinition>)
 run.workhorse.Queue: public java.util.List<run.workhorse.RateLimitPolicy> syncRateLimitPolicies(java.sql.Connection, java.lang.String, java.util.List<run.workhorse.RateLimitPolicyDefinition>, boolean)
+run.workhorse.Queue: public java.util.Optional<run.workhorse.PublishedTaskState> getTaskState(java.sql.Connection, java.util.UUID)
+run.workhorse.Queue: public java.util.Optional<run.workhorse.PublishedTaskState> getTaskState(java.util.UUID)
 run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskGroup> getTaskGroup(java.sql.Connection, java.util.UUID)
 run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskGroup> getTaskGroup(java.util.UUID)
 run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskGroupLink> findTaskGroup(java.sql.Connection, java.util.UUID)
 run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskGroupLink> findTaskGroup(java.util.UUID)
+run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskUpdateReceipt> getTaskUpdate(java.sql.Connection, java.util.UUID, java.util.UUID)
+run.workhorse.Queue: public java.util.Optional<run.workhorse.TaskUpdateReceipt> getTaskUpdate(java.util.UUID, java.util.UUID)
 run.workhorse.Queue: public run.workhorse.CancelResult cancel(java.sql.Connection, java.util.UUID, @Nullable java.lang.String, @Nullable java.lang.String)
 run.workhorse.Queue: public run.workhorse.CancelResult cancel(java.util.UUID, @Nullable java.lang.String, @Nullable java.lang.String)
 run.workhorse.Queue: public run.workhorse.EnqueueResult enqueue(java.lang.String, @Nullable java.lang.Object)
@@ -804,6 +841,8 @@ run.workhorse.Queue: public run.workhorse.TaskGroupMemberPage listTaskGroupMembe
 run.workhorse.Queue: public run.workhorse.TaskGroupMemberPage listTaskGroupMembers(java.sql.Connection, java.util.UUID, long, int)
 run.workhorse.Queue: public run.workhorse.TaskGroupMemberPage listTaskGroupMembers(java.util.UUID)
 run.workhorse.Queue: public run.workhorse.TaskGroupMemberPage listTaskGroupMembers(java.util.UUID, long, int)
+run.workhorse.Queue: public run.workhorse.TaskUpdateStatus requestTaskUpdate(java.sql.Connection, java.util.UUID, java.lang.String, java.util.UUID, java.lang.String, @Nullable java.lang.Object)
+run.workhorse.Queue: public run.workhorse.TaskUpdateStatus requestTaskUpdate(java.util.UUID, java.lang.String, java.util.UUID, java.lang.String, @Nullable java.lang.Object)
 run.workhorse.Queue: public void assertCompatible()
 run.workhorse.Queue: public void assertCompatible(java.sql.Connection)
 run.workhorse.Queue: public void syncContracts(java.sql.Connection, java.util.Map<java.lang.String, run.workhorse.TaskTypeContracts>)
@@ -1045,6 +1084,17 @@ run.workhorse.TaskCheckpoint: public java.lang.String workerId()
 run.workhorse.TaskCheckpoint: public java.time.Instant createdAt()
 run.workhorse.TaskCheckpoint: public java.util.UUID taskId()
 run.workhorse.TaskCheckpoint: public long fenceToken()
+
+@NullMarked public record run.workhorse.TaskCompensation(java.lang.String queue, java.lang.String type, @Nullable java.lang.Object payload, @Nullable java.lang.String handlerVersion)
+run.workhorse.TaskCompensation: public @Nullable java.lang.Object payload()
+run.workhorse.TaskCompensation: public @Nullable java.lang.String handlerVersion()
+run.workhorse.TaskCompensation: public TaskCompensation(java.lang.String, java.lang.String, @Nullable java.lang.Object)
+run.workhorse.TaskCompensation: public TaskCompensation(java.lang.String, java.lang.String, @Nullable java.lang.Object, @Nullable java.lang.String)
+run.workhorse.TaskCompensation: public final boolean equals(java.lang.Object)
+run.workhorse.TaskCompensation: public final int hashCode()
+run.workhorse.TaskCompensation: public final java.lang.String toString()
+run.workhorse.TaskCompensation: public java.lang.String queue()
+run.workhorse.TaskCompensation: public java.lang.String type()
 
 @NullMarked public record run.workhorse.TaskContractVersion(java.lang.Object payloadSchema, java.lang.Object resultSchema, @Nullable java.lang.Long maxPayloadBytes, @Nullable java.lang.Long maxResultBytes, java.util.List<java.lang.String> sensitivePayloadKeys, java.util.List<java.lang.String> sensitiveResultKeys)
 run.workhorse.TaskContractVersion: public @Nullable java.lang.Long maxPayloadBytes()
@@ -1507,6 +1557,68 @@ run.workhorse.TaskTypeContracts: public final java.lang.String toString()
 run.workhorse.TaskTypeContracts: public java.lang.String currentVersion()
 run.workhorse.TaskTypeContracts: public java.util.Map<java.lang.String, run.workhorse.TaskContractVersion> versions()
 
+@NullMarked public enum run.workhorse.TaskUpdateDecision
+run.workhorse.TaskUpdateDecision: enum constant APPLIED
+run.workhorse.TaskUpdateDecision: enum constant REJECTED
+run.workhorse.TaskUpdateDecision: public static run.workhorse.TaskUpdateDecision valueOf(java.lang.String)
+run.workhorse.TaskUpdateDecision: public static run.workhorse.TaskUpdateDecision[] values()
+
+@NullMarked public record run.workhorse.TaskUpdateDelivery(run.workhorse.TaskUpdateDelivery.Status status, java.util.UUID requestId, java.lang.String requestedBy, @Nullable java.lang.Object input)
+run.workhorse.TaskUpdateDelivery: public @Nullable java.lang.Object input()
+run.workhorse.TaskUpdateDelivery: public TaskUpdateDelivery(run.workhorse.TaskUpdateDelivery.Status, java.util.UUID, java.lang.String, @Nullable java.lang.Object)
+run.workhorse.TaskUpdateDelivery: public final boolean equals(java.lang.Object)
+run.workhorse.TaskUpdateDelivery: public final int hashCode()
+run.workhorse.TaskUpdateDelivery: public final java.lang.String toString()
+run.workhorse.TaskUpdateDelivery: public java.lang.String requestedBy()
+run.workhorse.TaskUpdateDelivery: public java.util.UUID requestId()
+run.workhorse.TaskUpdateDelivery: public run.workhorse.TaskUpdateDelivery.Status status()
+
+@NullMarked public enum run.workhorse.TaskUpdateDelivery.Status
+run.workhorse.TaskUpdateDelivery.Status: enum constant APPLIED
+run.workhorse.TaskUpdateDelivery.Status: enum constant DELIVERED
+run.workhorse.TaskUpdateDelivery.Status: enum constant REJECTED
+run.workhorse.TaskUpdateDelivery.Status: public static run.workhorse.TaskUpdateDelivery.Status valueOf(java.lang.String)
+run.workhorse.TaskUpdateDelivery.Status: public static run.workhorse.TaskUpdateDelivery.Status[] values()
+
+@NullMarked public record run.workhorse.TaskUpdateReceipt(run.workhorse.TaskUpdateReceipt.Status status, @Nullable java.lang.Object result, @Nullable run.workhorse.TaskUpdateReceipt.Reason reason)
+run.workhorse.TaskUpdateReceipt: public @Nullable java.lang.Object result()
+run.workhorse.TaskUpdateReceipt: public @Nullable run.workhorse.TaskUpdateReceipt.Reason reason()
+run.workhorse.TaskUpdateReceipt: public TaskUpdateReceipt(run.workhorse.TaskUpdateReceipt.Status, @Nullable java.lang.Object, @Nullable run.workhorse.TaskUpdateReceipt.Reason)
+run.workhorse.TaskUpdateReceipt: public final boolean equals(java.lang.Object)
+run.workhorse.TaskUpdateReceipt: public final int hashCode()
+run.workhorse.TaskUpdateReceipt: public final java.lang.String toString()
+run.workhorse.TaskUpdateReceipt: public run.workhorse.TaskUpdateReceipt.Status status()
+
+@NullMarked public enum run.workhorse.TaskUpdateReceipt.Reason
+run.workhorse.TaskUpdateReceipt.Reason: enum constant CANCELED
+run.workhorse.TaskUpdateReceipt.Reason: enum constant FAILED
+run.workhorse.TaskUpdateReceipt.Reason: enum constant FINISHED
+run.workhorse.TaskUpdateReceipt.Reason: public static run.workhorse.TaskUpdateReceipt.Reason valueOf(java.lang.String)
+run.workhorse.TaskUpdateReceipt.Reason: public static run.workhorse.TaskUpdateReceipt.Reason[] values()
+
+@NullMarked public enum run.workhorse.TaskUpdateReceipt.Status
+run.workhorse.TaskUpdateReceipt.Status: enum constant APPLIED
+run.workhorse.TaskUpdateReceipt.Status: enum constant CLOSED
+run.workhorse.TaskUpdateReceipt.Status: enum constant PENDING
+run.workhorse.TaskUpdateReceipt.Status: enum constant REJECTED
+run.workhorse.TaskUpdateReceipt.Status: public static run.workhorse.TaskUpdateReceipt.Status valueOf(java.lang.String)
+run.workhorse.TaskUpdateReceipt.Status: public static run.workhorse.TaskUpdateReceipt.Status[] values()
+
+@NullMarked public enum run.workhorse.TaskUpdateStatus
+run.workhorse.TaskUpdateStatus: enum constant APPLIED
+run.workhorse.TaskUpdateStatus: enum constant CLOSED
+run.workhorse.TaskUpdateStatus: enum constant CONFLICT
+run.workhorse.TaskUpdateStatus: enum constant FULL
+run.workhorse.TaskUpdateStatus: enum constant INVALID
+run.workhorse.TaskUpdateStatus: enum constant LIMIT_EXCEEDED
+run.workhorse.TaskUpdateStatus: enum constant NOT_FOUND
+run.workhorse.TaskUpdateStatus: enum constant PENDING
+run.workhorse.TaskUpdateStatus: enum constant REJECTED
+run.workhorse.TaskUpdateStatus: enum constant STALE
+run.workhorse.TaskUpdateStatus: enum constant UNAVAILABLE
+run.workhorse.TaskUpdateStatus: public static run.workhorse.TaskUpdateStatus valueOf(java.lang.String)
+run.workhorse.TaskUpdateStatus: public static run.workhorse.TaskUpdateStatus[] values()
+
 @NullMarked public record run.workhorse.TaskWait(java.util.UUID taskId, java.lang.String name, run.workhorse.TaskWaitMode mode, @Nullable java.time.Duration duration, @Nullable java.time.Instant requestedWakeAt, java.time.Instant wakeAt, int attempt, long fenceToken, java.lang.String workerId, java.time.Instant createdAt)
 run.workhorse.TaskWait: public @Nullable java.time.Duration duration()
 run.workhorse.TaskWait: public @Nullable java.time.Instant requestedWakeAt()
@@ -1528,6 +1640,16 @@ run.workhorse.TaskWaitMode: enum constant ABSOLUTE
 run.workhorse.TaskWaitMode: enum constant RELATIVE
 run.workhorse.TaskWaitMode: public static run.workhorse.TaskWaitMode valueOf(java.lang.String)
 run.workhorse.TaskWaitMode: public static run.workhorse.TaskWaitMode[] values()
+
+@NullMarked public enum run.workhorse.TerminationStatus
+run.workhorse.TerminationStatus: enum constant ALREADY_TERMINAL
+run.workhorse.TerminationStatus: enum constant NOT_FOUND
+run.workhorse.TerminationStatus: enum constant REPLAYED
+run.workhorse.TerminationStatus: enum constant REQUEST_CONFLICT
+run.workhorse.TerminationStatus: enum constant TERMINATED
+run.workhorse.TerminationStatus: enum constant UNSUPPORTED
+run.workhorse.TerminationStatus: public static run.workhorse.TerminationStatus valueOf(java.lang.String)
+run.workhorse.TerminationStatus: public static run.workhorse.TerminationStatus[] values()
 
 @NullMarked public record run.workhorse.Throttle(java.lang.String key, java.time.Duration window, java.lang.String scope)
 run.workhorse.Throttle: public Throttle(java.lang.String, java.time.Duration)

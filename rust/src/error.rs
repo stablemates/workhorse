@@ -13,6 +13,7 @@ use crate::compatibility::CompatibilityCode;
 pub enum Operation {
     Enqueue,
     Cancel,
+    TerminateTask,
     SendSignal,
     SendInboxSignal,
     CompleteHumanWait,
@@ -28,6 +29,14 @@ pub enum Operation {
     RegisterWorker,
     Maintenance,
     Checkpoint,
+    RegisterCompensation,
+    RetryCheckpoint,
+    PublishTaskState,
+    GetTaskState,
+    RequestTaskUpdate,
+    GetTaskUpdate,
+    ReceiveUpdate,
+    AcknowledgeUpdate,
     Sleep,
     WaitForSignal,
     ReceiveSignal,
@@ -45,6 +54,7 @@ impl fmt::Display for Operation {
         formatter.write_str(match self {
             Self::Enqueue => "enqueue",
             Self::Cancel => "cancel",
+            Self::TerminateTask => "terminate task",
             Self::SendSignal => "send signal",
             Self::SendInboxSignal => "send inbox signal",
             Self::CompleteHumanWait => "complete human wait",
@@ -60,6 +70,14 @@ impl fmt::Display for Operation {
             Self::RegisterWorker => "register worker",
             Self::Maintenance => "maintenance",
             Self::Checkpoint => "checkpoint",
+            Self::RegisterCompensation => "register compensation",
+            Self::RetryCheckpoint => "retry checkpoint",
+            Self::PublishTaskState => "publish task state",
+            Self::GetTaskState => "get task state",
+            Self::RequestTaskUpdate => "request task update",
+            Self::GetTaskUpdate => "get task update",
+            Self::ReceiveUpdate => "receive update",
+            Self::AcknowledgeUpdate => "acknowledge update",
             Self::Sleep => "sleep",
             Self::WaitForSignal => "wait for signal",
             Self::ReceiveSignal => "receive signal",
@@ -229,6 +247,8 @@ pub enum Error {
     LeaseLost { task_id: Uuid, operation: Operation },
     #[error("{operation} {name} conflicts with a different retained request")]
     Conflict { operation: Operation, name: String },
+    #[error("{operation} {name} refused: {status}")]
+    DurableRefusal { operation: Operation, name: String, status: String },
     /// A checkpoint name is stored with the fingerprint of a different input (ADR 0098). The
     /// stored value is the result of another input, so a retry of the same handler cannot succeed.
     #[error("Checkpoint {name} for task {task_id} stores the result of a different input")]
@@ -366,6 +386,11 @@ impl Error {
             Self::Conflict { operation, name } => {
                 Self::Conflict { operation: *operation, name: name.clone() }
             }
+            Self::DurableRefusal { operation, name, status } => Self::DurableRefusal {
+                operation: *operation,
+                name: name.clone(),
+                status: status.clone(),
+            },
             Self::CheckpointInputConflict {
                 task_id,
                 name,

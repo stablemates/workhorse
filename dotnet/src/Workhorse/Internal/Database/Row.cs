@@ -99,6 +99,8 @@ internal sealed class Row(IReadOnlyDictionary<string, object?> values)
         return document.RootElement.Clone();
     }
 
+    internal JsonElement RequiredJson(string column) => Json(column) ?? throw Invalid(column);
+
     private static WorkhorseException Invalid(string column) =>
         new($"PostgreSQL returned an invalid {column} column");
 }

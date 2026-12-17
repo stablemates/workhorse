@@ -301,9 +301,11 @@ stop the exporters during the upgrade.
 
 ### Upgrade from 1.4.2 to the next release
 
-Run `workhorse schema migrate` before deployment. Migrations 0141 through 0143 install schema 142.
-All SDKs require schema 142 and SQL protocol 5. Workers can [claim past exhausted budgets](/docs/concurrency-policies)
-without a priority change.
+Run `workhorse schema migrate` before deployment. Migrations 0141 through 0144 install schema 143.
+All new SDKs require schema 143 and SQL protocol 5. Use a new handler version for checkpoint retries,
+compensation and task updates. Keep ticks at read committed for cleanup. Termination fences writes
+but does not stop a process. Check [grants](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#enable-the-new-task-operations).
+Workers can [claim past exhausted budgets](/docs/concurrency-policies) without a priority change.
 
 Keep priorities at 0 or higher until you upgrade all workers, producers and dashboard hosts and
 reload open dashboards. Older hosts reject negative priorities in page cursors.

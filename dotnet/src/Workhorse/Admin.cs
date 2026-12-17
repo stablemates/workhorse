@@ -170,6 +170,24 @@ public sealed class Admin
             },
             cancellationToken);
 
+    /// <summary>
+    /// Cancels a full-tier task immediately and fences writes from its active attempt. This does
+    /// not stop the handler process or undo external effects. Retry with the same audit request ID.
+    /// </summary>
+    public Task<TerminationStatus> TerminateTaskAsync(Guid taskId, AdminAudit audit, CancellationToken cancellationToken = default)
+    {
+        Audit(audit);
+        return RunAsync(
+            async (connection, token) =>
+            {
+                var statement = SqlCatalogue.TerminateTaskV1;
+                var rows = await Sql.RowsAsync(connection, statement, [Parameters.Uuid(taskId), .. AuditParameters(audit)], token)
+                    .ConfigureAwait(false);
+                return Wire.Required<TerminationStatus>(statement.Name, TaskGroups.ExactlyOne(rows, statement.Name).Text("status"));
+            },
+            cancellationToken);
+    }
+
     /// <summary>One page of the events and attempts of the task, newest first.</summary>
     /// <exception cref="ArgumentException">The cursor belongs to another task.</exception>
     public Task<TimelinePage> GetTaskTimelineAsync(Guid taskId, TimelineQuery query, CancellationToken cancellationToken = default)

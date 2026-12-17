@@ -168,7 +168,10 @@ function describeFunction(
   const columns = new Map<string, string>();
   for (const field of (table[1] ?? "").split(", ")) {
     const separator = field.indexOf(" ");
-    if (separator > 0) columns.set(field.slice(0, separator), field.slice(separator + 1));
+    if (separator > 0) {
+      const name = field.slice(0, separator).replace(/^"(.*)"$/, "$1");
+      columns.set(name, field.slice(separator + 1));
+    }
   }
   return {
     ...withDefaults,

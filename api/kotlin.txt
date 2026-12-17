@@ -45,6 +45,7 @@ run.workhorse.kotlin: public suspend fun run.workhorse.Admin.setQueueHistorySusp
 run.workhorse.kotlin: public suspend fun run.workhorse.Admin.setQueueRetryPolicySuspend(queue: String, policy: Map<String, *>?, audit: run.workhorse.AdminAudit, connection: java.sql.Connection? = null): Map<String, Any?>?
 run.workhorse.kotlin: public suspend fun run.workhorse.Admin.setQueueTierSuspend(queue: String, tier: run.workhorse.QueueTier, audit: run.workhorse.AdminAudit, connection: java.sql.Connection? = null): run.workhorse.QueueTier
 run.workhorse.kotlin: public suspend fun run.workhorse.Admin.setWorkerPausedSuspend(workerId: String, paused: Boolean, audit: run.workhorse.AdminAudit, connection: java.sql.Connection? = null): run.workhorse.WorkerPauseResult?
+run.workhorse.kotlin: public suspend fun run.workhorse.Admin.terminateTaskSuspend(taskId: java.util.UUID, audit: run.workhorse.AdminAudit, connection: java.sql.Connection? = null): run.workhorse.TerminationStatus
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.addToTaskGroupSuspend(groupId: java.util.UUID, requests: List<run.workhorse.EnqueueRequest>, connection: java.sql.Connection? = null): List<run.workhorse.EnqueueResult>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.assertCompatibleSuspend(connection: java.sql.Connection? = null): Unit
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.cancelSuspend(taskId: java.util.UUID, requestedBy: String? = null, reason: String? = null, connection: java.sql.Connection? = null): run.workhorse.CancelResult
@@ -55,11 +56,14 @@ run.workhorse.kotlin: public suspend fun run.workhorse.Queue.enqueueManySuspend(
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.enqueueSuspend(taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions = EnqueueOptions.defaults(), connection: java.sql.Connection? = null): run.workhorse.EnqueueResult
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.findTaskGroupSuspend(taskId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.TaskGroupLink?
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.getTaskGroupSuspend(groupId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.TaskGroup?
+run.workhorse.kotlin: public suspend fun run.workhorse.Queue.getTaskStateSuspend(taskId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.PublishedTaskState?
+run.workhorse.kotlin: public suspend fun run.workhorse.Queue.getTaskUpdateSuspend(taskId: java.util.UUID, requestId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.TaskUpdateReceipt?
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.healthSuspend(connection: java.sql.Connection? = null): run.workhorse.QueueHealth
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.listBudgetsSuspend(names: List<String>? = null, connection: java.sql.Connection? = null): List<run.workhorse.Budget>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.listConcurrencyPoliciesSuspend(queues: List<String>? = null, connection: java.sql.Connection? = null): List<run.workhorse.ConcurrencyPolicy>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.listRateLimitPoliciesSuspend(queues: List<String>? = null, connection: java.sql.Connection? = null): List<run.workhorse.RateLimitPolicy>
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.listTaskGroupMembersSuspend(groupId: java.util.UUID, after: Long = 0, limit: Int = 100, connection: java.sql.Connection? = null): run.workhorse.TaskGroupMemberPage
+run.workhorse.kotlin: public suspend fun run.workhorse.Queue.requestTaskUpdateSuspend(taskId: java.util.UUID, handlerVersion: String, requestId: java.util.UUID, actor: String, input: Any?, connection: java.sql.Connection? = null): run.workhorse.TaskUpdateStatus
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.sealTaskGroupSuspend(groupId: java.util.UUID, connection: java.sql.Connection? = null): run.workhorse.TaskGroup
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.sendInboxSignalSuspend(taskId: java.util.UUID, name: String, payload: Any?, idempotencyKey: String, requestedBy: String, expectedHandlerVersion: String, connection: java.sql.Connection? = null): run.workhorse.InboxSignalStatus
 run.workhorse.kotlin: public suspend fun run.workhorse.Queue.sendSignalSuspend(taskId: java.util.UUID, name: String, payload: Any?, idempotencyKey: String, requestedBy: String, connection: java.sql.Connection? = null): run.workhorse.SignalDeliveryResult
@@ -101,6 +105,7 @@ run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.setQueueHistorySuspen
 run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.setQueueRetryPolicySuspend(String, Map<String, *>?, run.workhorse.AdminAudit, java.sql.Connection?)
 run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.setQueueTierSuspend(String, run.workhorse.QueueTier, run.workhorse.AdminAudit, java.sql.Connection?)
 run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.setWorkerPausedSuspend(String, Boolean, run.workhorse.AdminAudit, java.sql.Connection?)
+run.workhorse.kotlin.AdminSuspend: fun run.workhorse.Admin.terminateTaskSuspend(java.util.UUID, run.workhorse.AdminAudit, java.sql.Connection?)
 
 jvm file class run.workhorse.kotlin.BlockingKt
 run.workhorse.kotlin.BlockingKt: fun <reified T> javaTypeOf()
@@ -116,11 +121,14 @@ run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.enqueueManySuspend(Li
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.enqueueSuspend(String, Any?, run.workhorse.EnqueueOptions, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.findTaskGroupSuspend(java.util.UUID, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.getTaskGroupSuspend(java.util.UUID, java.sql.Connection?)
+run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.getTaskStateSuspend(java.util.UUID, java.sql.Connection?)
+run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.getTaskUpdateSuspend(java.util.UUID, java.util.UUID, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.healthSuspend(java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.listBudgetsSuspend(List<String>?, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.listConcurrencyPoliciesSuspend(List<String>?, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.listRateLimitPoliciesSuspend(List<String>?, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.listTaskGroupMembersSuspend(java.util.UUID, Long, Int, java.sql.Connection?)
+run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.requestTaskUpdateSuspend(java.util.UUID, String, java.util.UUID, String, Any?, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.sealTaskGroupSuspend(java.util.UUID, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.sendInboxSignalSuspend(java.util.UUID, String, Any?, String, String, String, java.sql.Connection?)
 run.workhorse.kotlin.QueueSuspend: fun run.workhorse.Queue.sendSignalSuspend(java.util.UUID, String, Any?, String, String, java.sql.Connection?)
@@ -142,14 +150,19 @@ public final class run.workhorse.kotlin.SuspendHandlerContext
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> checkpoint(name: String, type: java.lang.reflect.Type, options: run.workhorse.CheckpointOptions?, operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> checkpoint(name: String, type: java.lang.reflect.Type, options: run.workhorse.CheckpointOptions?, permit: run.workhorse.CheckpointPermit?, operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> receiveSignal(name: String, receiveId: String, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
+run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> retryCheckpoint(name: String, type: java.lang.reflect.Type, input: Any?, maxStarts: Int, delay: java.time.Duration, operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> runChild(name: String, taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions, resultType: java.lang.reflect.Type): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> runChildIn(joinName: String, name: String, taskType: String, payload: Any?, options: run.workhorse.EnqueueOptions, resultType: java.lang.reflect.Type): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForHuman(name: String, context: Any?, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
 run.workhorse.kotlin.SuspendHandlerContext: @PublishedApi internal suspend fun <T> waitForSignal(name: String, type: java.lang.reflect.Type, timeout: java.time.Duration?): T
+run.workhorse.kotlin.SuspendHandlerContext: public suspend fun acknowledgeUpdate(receiveId: String, requestId: java.util.UUID, revision: Int, decision: run.workhorse.TaskUpdateDecision, state: Any?, result: Any?): run.workhorse.TaskUpdateDecision
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun continueAsNew(payload: Any?): Nothing
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun cooldown(budgetName: String, delay: java.time.Duration): java.time.Instant?
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun getCheckpoint(name: String): run.workhorse.TaskCheckpoint?
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun getProgress(): run.workhorse.TaskProgress?
+run.workhorse.kotlin.SuspendHandlerContext: public suspend fun publishTaskState(initial: Any?): Unit
+run.workhorse.kotlin.SuspendHandlerContext: public suspend fun receiveUpdate(receiveId: String): run.workhorse.TaskUpdateDelivery
+run.workhorse.kotlin.SuspendHandlerContext: public suspend fun registerCompensation(name: String, input: Any?, cleanup: run.workhorse.TaskCompensation): run.workhorse.CompensationRegistration
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun runChildren(children: List<run.workhorse.ChildRequest>): Map<String, run.workhorse.ChildOutcome>
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun runChildrenAll(children: List<run.workhorse.ChildRequest>): Map<String, Any?>
 run.workhorse.kotlin.SuspendHandlerContext: public suspend fun runChildrenAllIn(joinName: String, children: List<run.workhorse.ChildRequest>): Map<String, Any?>
@@ -160,6 +173,7 @@ run.workhorse.kotlin.SuspendHandlerContext: public suspend fun sleepUntil(name: 
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> checkpoint(name: String, options: run.workhorse.CheckpointOptions? = null, noinline operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> checkpoint(name: String, permit: run.workhorse.CheckpointPermit, options: run.workhorse.CheckpointOptions? = null, noinline operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> receiveSignal(name: String, receiveId: String, timeout: java.time.Duration? = null): T
+run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> retryCheckpoint(name: String, input: Any?, maxStarts: Int, delay: java.time.Duration, noinline operation: suspend () -> T): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> runChild(name: String, taskType: String, payload: Any? = null, options: run.workhorse.EnqueueOptions = EnqueueOptions.defaults()): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> runChildIn(joinName: String, name: String, taskType: String, payload: Any? = null, options: run.workhorse.EnqueueOptions = EnqueueOptions.defaults()): T
 run.workhorse.kotlin.SuspendHandlerContext: public suspend inline fun <reified T> waitForHuman(name: String, context: Any? = null, timeout: java.time.Duration? = null): T

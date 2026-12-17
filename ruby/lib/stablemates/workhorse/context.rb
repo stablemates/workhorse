@@ -140,6 +140,7 @@ module Stablemates
         @calls_lock = Mutex.new
         @calls = Hash.new { |calls, kind| calls[kind] = {} }
         @checkpoint_cache = {}
+        @compensation_inputs = {}
         @checkpoint_fence_stale = Concurrent::AtomicBoolean.new(false)
         @gate = CheckpointGate.new(cancellation) { checkpoint_live! }
         @task_group = TaskGroupContext.new(
@@ -178,7 +179,7 @@ module Stablemates
       # call compares nothing.
       def checkpoint(name, input: NO_INPUT, permit: nil, &block)
         unless permit.nil?
-          name = permit_checkpoint_name(name)
+          name = checked_checkpoint_name(name)
           permit = checked_permit(permit)
           raise ArgumentError, "batch handlers cannot use checkpoint permits" if @batch
         end
@@ -187,6 +188,9 @@ module Stablemates
         raise ArgumentError, "checkpoint needs a block" if block.nil?
 
         fingerprint = input.equal?(NO_INPUT) ? nil : Workhorse.checkpoint_input_fingerprint(input)
+        registered = @calls_lock.synchronize { @compensation_inputs[name] }
+        raise CheckpointInputConflictError.new(name, registered, fingerprint) if registered && registered != fingerprint
+
         @gate.check! if permit
         overlap = ->(running) { check_input(name, running, fingerprint) }
         once(:checkpoint, name, fingerprint, overlap: overlap, permitted: !permit.nil?) do
@@ -205,6 +209,68 @@ module Stablemates
           check_checkpoint_fence!
           save_checkpoint(name, fingerprint, block.call)
         end
+      end
+
+      # Register a CompensationRequest before the external operation. Use the same business key
+      # on each try and a separate idempotency key for the reversal. The tick enqueues cleanup
+      # tasks in reverse registration order but does not control their execution order.
+      def register_compensation(name, input:, cleanup:)
+        name = checked_checkpoint_name(name)
+        durable_name(name, "checkpoint")
+        durable!("task compensation")
+        fingerprint = Workhorse.checkpoint_input_fingerprint(input)
+        request = compensation_request(cleanup)
+        live!(:register_compensation)
+        row = write(SqlCatalogue::REGISTER_TASK_COMPENSATION_V1, name, fingerprint, request)
+        status = expect(:register_compensation, row, %w[registered existing], name)
+        @calls_lock.synchronize { @compensation_inputs[name] = fingerprint }
+        CompensationRegistration.new(status.to_sym, Integer(row.fetch("position")))
+      end
+
+      # Run the block at most +max_starts+ times across all claims of this task. A failed
+      # operation can suspend the task for +delay_ms+ milliseconds. A saved value replays
+      # without a start. A crash can consume a start, so make the operation safe to repeat.
+      def retry_checkpoint(name, input:, max_starts:, delay_ms:, &operation)
+        name = checked_checkpoint_name(name)
+        durable_name(name, "checkpoint")
+        raise ArgumentError, "batch handlers cannot retry checkpoints" if @batch
+        raise ArgumentError, "retry_checkpoint needs a block" unless operation
+        raise ArgumentError, "max_starts must be an integer from 1 to 100" unless
+          max_starts.is_a?(Integer) && max_starts.between?(1, 100)
+        raise ArgumentError, "delay_ms must be an integer from 1 to #{MAX_WAIT_MS}" unless
+          delay_ms.is_a?(Integer) && delay_ms.between?(1, MAX_WAIT_MS)
+
+        durable!("checkpoint retries")
+        fingerprint = Workhorse.checkpoint_input_fingerprint(input)
+        request = [name, fingerprint, max_starts, delay_ms]
+        @gate.check!
+        row = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "start")
+        case row.fetch("status")
+        when "existing" then return Values.parse_json(row.fetch("checkpoint_value"))
+        when "input_conflict" then raise CheckpointInputConflictError.new(name, nil, fingerprint)
+        when "policy_conflict" then raise ConflictError.new(:retry_checkpoint, name)
+        end
+        expect(:retry_checkpoint, row, %w[execute], name)
+        @gate.check!
+        value = begin
+          operation.call
+        rescue => error
+          cause = error
+          16.times do
+            break unless cause
+            raise if cause.is_a?(Error)
+
+            cause = cause.cause
+          end
+          @gate.check!
+          failure = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "fail")
+          raise if failure.fetch("status") == "exhausted"
+
+          expect(:retry_checkpoint, failure, %w[scheduled], name)
+          suspend(:suspended_for_wait)
+        end
+        @gate.check!
+        save_checkpoint(name, fingerprint, value)
       end
 
       # Suspends the attempt for +seconds+ under the durable timer +name+. Returns at once when the
@@ -253,6 +319,56 @@ module Stablemates
 
           signal_result(:receive_signal, name, row)
         end
+      end
+
+      # Publish the same initial state on each claim. This keeps the latest committed revision.
+      def publish_task_state(initial)
+        durable!("task updates")
+        live!(:publish_task_state)
+        row = write(SqlCatalogue::PUBLISH_TASK_STATE_V1, Values.json(initial, "initial state"))
+        expect(:publish_task_state, row, %w[published], @task.id).to_sym
+      end
+
+      # Read the current state and revision without caching them between decisions.
+      def get_task_state = @queue.get_task_state(@task.id)
+
+      # Suspends until a request arrives. Reuse the same receive ID on replay. Do not apply
+      # the update again if the TaskUpdateDelivery is already :applied or :rejected.
+      def receive_update(receive_id)
+        external_name(receive_id, "update receive ID")
+        durable!("task updates")
+        once(:receive_update, receive_id) do
+          live!(:receive_update)
+          row = write(SqlCatalogue::RECEIVE_TASK_UPDATE_V1, receive_id)
+          suspend(:suspended_for_wait) if row.fetch("status") == "waiting"
+
+          status = expect(:receive_update, row, %w[delivered applied rejected], receive_id)
+          TaskUpdateDelivery.new(status.to_sym, row.fetch("request_id"), row.fetch("requested_by"),
+            Values.parse_json(row.fetch("input")))
+        end
+      end
+
+      # Commit the decision and result together at the given revision. With :applied, supply
+      # the new state, including nil for JSON null. With :rejected, omit the state.
+      def acknowledge_update(receive_id, request_id:, revision:, decision:, result:, state: NO_INPUT)
+        external_name(receive_id, "update receive ID")
+        request_id = Values.task_id(request_id, "update request ID")
+        raise ArgumentError, "revision must be a non-negative integer" unless revision.is_a?(Integer) && revision >= 0
+        case decision
+        when :applied
+          raise ArgumentError, "an applied update requires state" if state.equal?(NO_INPUT)
+
+          document = Values.json(state, "update state")
+        when :rejected
+          raise ArgumentError, "a rejected update cannot change state" unless state.equal?(NO_INPUT)
+        else raise ArgumentError, "decision must be :applied or :rejected"
+        end
+
+        durable!("task updates")
+        live!(:acknowledge_update)
+        row = write(SqlCatalogue::ACKNOWLEDGE_TASK_UPDATE_V1, receive_id, request_id, revision,
+          decision.to_s, document, Values.json(result, "update result"))
+        expect(:acknowledge_update, row, [decision.to_s], receive_id).to_sym
       end
 
       # Returns the decision a person recorded for the wait +name+, suspending the attempt until one
@@ -380,6 +496,19 @@ module Stablemates
 
       private
 
+      def compensation_request(cleanup)
+        raise ArgumentError, "cleanup must be a CompensationRequest" unless cleanup.is_a?(CompensationRequest)
+
+        {"queue name" => cleanup.queue, "task type" => cleanup.task_type}.each do |label, value|
+          raise ArgumentError, "#{label} must be a non-empty String" unless value.is_a?(String) && !value.empty?
+
+          NameSizeLimitError.check(label, value)
+        end
+        request = {"queue" => cleanup.queue, "type" => cleanup.task_type, "payload" => cleanup.payload}
+        request["handlerVersion"] = Values.handler_version(cleanup.handler_version) unless cleanup.handler_version.nil?
+        Values.json(request, "cleanup")
+      end
+
       def check_checkpoint_fence!
         live!(:checkpoint)
         raise LeaseLostError.new(@task.id, :checkpoint) if @checkpoint_fence_stale.true?
@@ -397,7 +526,7 @@ module Stablemates
         raise LeaseLostError.new(@task.id, :checkpoint) if expired || @arbiter.outcome
       end
 
-      def permit_checkpoint_name(value)
+      def checked_checkpoint_name(value)
         name = value.encode(Encoding::UTF_8) if value.is_a?(String)
         return name.freeze if name&.valid_encoding? && !name.include?("\0")
 
@@ -801,6 +930,10 @@ module Stablemates
         when "stale" then raise LeaseLostError.new(@task.id, operation)
         when "conflict" then raise ConflictError.new(operation, name)
         when *known then status
+        when "limit_exceeded" then raise LimitExceededError.new(operation, name)
+        when "already_waiting" then raise AlreadyWaitingError.new(operation, name)
+        when "invalid", "unsupported", "unavailable", "full", "out_of_order", "not_delivered", "in_flight", "not_started", "exhausted"
+          raise OperationRefusedError.new(operation, name, status.to_sym)
         else raise UnexpectedStatusError.new(operation, status)
         end
       end

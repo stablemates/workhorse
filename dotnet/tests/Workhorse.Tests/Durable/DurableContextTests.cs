@@ -21,7 +21,7 @@ namespace Workhorse.Tests.Durable;
 /// another pass holds. This class has a database of its own, so its passes do not make a pass of a
 /// parallel class skip a routine (SM-1732).
 /// </remarks>
-public sealed class DurableContextTests(ScratchDatabase database) : IClassFixture<ScratchDatabase>
+public sealed partial class DurableContextTests(ScratchDatabase database) : IClassFixture<ScratchDatabase>
 {
     private readonly string _queue = UniqueQueue("durable");
 
@@ -1386,6 +1386,11 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
                 () => context.SleepAsync("nap", TimeSpan.FromSeconds(1)),
                 () => context.WaitForSignalAsync<object?>("approved", null),
                 () => context.ReceiveSignalAsync<object?>("updates", "first", null),
+                () => context.RegisterCompensationAsync("pay", null, new CompensationRequest { Queue = _queue, TaskType = "refund" }),
+                () => context.RetryCheckpointAsync("pay", null, 2, TimeSpan.FromSeconds(1), _ => Task.FromResult(1)),
+                () => context.PublishTaskStateAsync(1),
+                () => context.ReceiveUpdateAsync("first"),
+                () => context.AcknowledgeUpdateAsync("first", Guid.NewGuid(), 0, TaskUpdateDecision.Applied, null, null),
             ];
             foreach (var call in calls)
             {
@@ -1401,7 +1406,10 @@ public sealed class DurableContextTests(ScratchDatabase database) : IClassFixtur
         });
 
         Assert.True(await worker.RunOnceAsync(Token));
-        Assert.Equal(["checkpoints", "checkpoint permits", "progress", "cooldown", "durable waits", "signal waits", "signal waits"], features);
+        Assert.Equal(["checkpoints", "checkpoint permits", "progress", "cooldown", "durable waits", "signal waits", "signal waits",
+            "compensation", "checkpoint retries", "task state", "task updates", "task updates"], features);
+        var audit = new AdminAudit { Actor = "ops", Reason = "stop", RequestId = "stop-fast" };
+        Assert.Equal(TerminationStatus.Unsupported, await new Admin(DataSource).TerminateTaskAsync(taskId, audit, Token));
         Assert.Equal(0L, await ScalarAsync(DataSource, "SELECT count(*) FROM workhorse.task_checkpoint WHERE task_id = $1", taskId));
     }
 

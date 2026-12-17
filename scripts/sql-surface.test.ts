@@ -35,6 +35,9 @@ describe("parsing the installed schema", () => {
       ],
     });
     expect(schema.functions.get("claim_v1")?.[0]?.returns).toContain("fence_token bigint");
+    expect(schema.functions.get("register_task_compensation_v1")?.[0]?.returns).toBe(
+      'table(status text, "position" integer)',
+    );
   });
 
   it("reads a view's projected columns and resolves their types through the table", () => {
@@ -77,6 +80,10 @@ describe("parsing the installed schema", () => {
 describe("deriving the governed set", () => {
   const derived = deriveGovernedSurface(schema, [
     { filename: "reader.sql", text: "SELECT paused FROM workhorse.queue_control" },
+    {
+      filename: "registration.sql",
+      text: "SELECT * FROM workhorse.register_task_compensation_v1()",
+    },
   ]);
 
   it("governs a relation a reader names, and only the columns that reader mentions", () => {
@@ -106,6 +113,13 @@ describe("deriving the governed set", () => {
       columns: { occurred_at: "timestamptz" },
     });
     expect(retained.relations.no_such_relation).toBeUndefined();
+  });
+
+  it("keeps the names of quoted result columns without SQL delimiters", () => {
+    expect(derived.functions.register_task_compensation_v1?.returnsColumnOrder).toEqual([
+      "status",
+      "position",
+    ]);
   });
 
   it("records what no supported release reads as an internal helper", () => {

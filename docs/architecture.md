@@ -50,6 +50,10 @@ columns, and limits of that area. For an explanation of a concept, read the
 
 - The [atomic lifecycle](architecture/lifecycle.md#atomic-lifecycle): enqueue, claim, suspension,
   retry, and terminal outcome
+- [Checkpoint retries](architecture/lifecycle.md#checkpoint-retries),
+  [compensation](architecture/lifecycle.md#compensation),
+  [published state and task updates](architecture/lifecycle.md#published-state-and-task-updates),
+  and [termination](architecture/lifecycle.md#termination)
 - [Delivery semantics](architecture/lifecycle.md#delivery-semantics)
 - [Read models and health](architecture/lifecycle.md#read-models-and-health)
 

@@ -1,6 +1,11 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { checkedPermit } from "./checkpoint-permit.js";
-import { FastTierUnsupportedError } from "./errors.js";
+import { FastTierUnsupportedError, WorkhorseError } from "./errors.js";
+import {
+  DurableOperationError,
+  validateCheckpointRetry,
+  type TaskUpdateDelivery,
+} from "./queue/durable-operations.js";
 import { childOptionsForComparison, childSetForComparison } from "./queue/budget-cost.js";
 import {
   CheckpointInputConflictError,
@@ -14,6 +19,7 @@ import {
 } from "./queue/child-tasks.js";
 import { checkedOptions } from "./queue/enqueue-contracts.js";
 import { encodeExternalWaitValue, type ExternalWaitOptions } from "./queue/external-waits.js";
+import { terminalReplayError } from "./queue/replay-conflicts.js";
 import { SignalReceiveConflictError } from "./queue/signals.js";
 import { checkedCopy } from "./queue/stored-json.js";
 import type { TaskAttempt } from "./task-attempt.js";
@@ -158,6 +164,30 @@ export function createHandlerContext(
   return {
     ...context,
     cooldown: guard("cooldown", context.cooldown),
+    registerCompensation: checked(
+      "compensation",
+      context.registerCompensation,
+      (name, input, cleanup) => [
+        name,
+        checkedCopy(input, "Compensation input"),
+        checkedCopy(cleanup, "Compensation request"),
+      ],
+    ),
+    publishState: checked("task state", context.publishState, (initial) => [
+      checkedCopy(initial, "Initial task state"),
+    ]),
+    getTaskState: guard("task state", context.getTaskState),
+    receiveUpdate: guard("task updates", context.receiveUpdate),
+    acknowledgeUpdate: checked(
+      "task updates",
+      context.acknowledgeUpdate,
+      (receiveId, requestId, revision, decision) => [
+        receiveId,
+        requestId,
+        revision,
+        checkedCopy(decision, "Task update decision"),
+      ],
+    ),
     continueAsNew: checked("continuation", context.continueAsNew, (value: Json) => [
       checkedCopy(value, `Payload of task type ${task.type}`),
     ]),
@@ -264,6 +294,8 @@ function createDurableHandlerContext(
     return updated;
   };
   let continuing = false;
+  const compensationInputs = new Map<string, string>();
+  const retrying = new Set<string>();
   const inFlightCheckpoints = new Map<
     string,
     { execution: Promise<Json>; fingerprint: string | null; permitted: boolean }
@@ -284,8 +316,12 @@ function createDurableHandlerContext(
     const permit = requested === undefined ? undefined : checkedPermit(name, operation, requested);
     if (permit && batch) throw new TypeError("Batch handlers cannot use checkpoint permits");
     if (fastTier === true) throw new FastTierUnsupportedError(task.queue, "checkpoints");
+    if (retrying.has(name)) throw new DurableOperationError(task.id, "checkpoint", "in_flight");
     const fingerprint =
       options.input === undefined ? null : checkpointInputFingerprint(options.input);
+    const registered = compensationInputs.get(name);
+    if (registered !== undefined && registered !== fingerprint)
+      throw new DurableOperationError(task.id, "checkpoint", "input_conflict");
     const gate = permit && attempt.permits();
     gate?.requireActive();
     if (gate && continuing) throw new Error("Continuation is in progress");
@@ -336,6 +372,60 @@ function createDurableHandlerContext(
       return await execution;
     } finally {
       if (inFlightCheckpoints.get(name)?.execution === execution) inFlightCheckpoints.delete(name);
+    }
+  };
+  const retryCheckpoint = async <TValue extends Json>(
+    name: string,
+    input: Json,
+    maxStarts: number,
+    delayMs: number,
+    operation: () => Promise<TValue | void> | TValue | void,
+  ): Promise<TValue> => {
+    if (batch) throw new TypeError("Batch handlers cannot retry checkpoints");
+    if (fastTier === true) throw new FastTierUnsupportedError(task.queue, "checkpoint retries");
+    if (!queue.checkpointRetry)
+      throw new TypeError("This worker queue does not support checkpoint retries");
+    if (typeof operation !== "function") throw new TypeError("Expected a checkpoint operation");
+    validateCheckpointRetry(maxStarts, delayMs);
+    const fingerprint = checkpointInputFingerprint(input);
+    if (retrying.has(name) || inFlightCheckpoints.has(name))
+      throw new DurableOperationError(task.id, "retryCheckpoint", "in_flight");
+    retrying.add(name);
+    try {
+      if (typeof fastTier === "function" && (await fastTier()))
+        throw new FastTierUnsupportedError(task.queue, "checkpoint retries");
+      attempt.requireLease();
+      const args = [task, workerId, name, fingerprint, maxStarts, delayMs] as const;
+      const start = await queue.checkpointRetry(...args, "start");
+      if (start.status === "existing") return start.checkpointValue as TValue;
+      if (start.status !== "execute")
+        throw new DurableOperationError(task.id, "retryCheckpoint", start.status);
+      attempt.requireLease();
+      let value: TValue | void;
+      try {
+        value = await operation();
+      } catch (error) {
+        if (
+          attempt.isSuspensionSignal(error) ||
+          error instanceof WorkhorseError ||
+          terminalReplayError(error) !== undefined ||
+          (error instanceof Error && error.name === "AbortError")
+        )
+          throw error;
+        attempt.requireLease();
+        const failed = await queue.checkpointRetry(...args, "fail");
+        if (failed.status === "scheduled") return attempt.suspend("suspended_for_wait");
+        if (failed.status === "exhausted") throw error;
+        throw new DurableOperationError(task.id, "retryCheckpoint", failed.status);
+      }
+      attempt.requireLease();
+      const saved = await queue.saveCheckpoint(task, workerId, name, value ?? null, {
+        inputFingerprint: fingerprint,
+      });
+      checkpoints.set(name, saved);
+      return saved.value as TValue;
+    } finally {
+      retrying.delete(name);
     }
   };
   const inFlightWaits = new Map<string, Promise<void>>();
@@ -558,10 +648,66 @@ function createDurableHandlerContext(
     getWait,
     getProgress,
     setProgress,
+    retryCheckpoint: retryCheckpoint as HandlerContext["retryCheckpoint"],
+    async registerCompensation(name, input, cleanup) {
+      attempt.requireLease();
+      if (!queue.registerCompensation)
+        throw new TypeError("This worker queue does not support compensation");
+      const fingerprint = checkpointInputFingerprint(input);
+      const row = await queue.registerCompensation(task, workerId, name, fingerprint, cleanup);
+      if ((row.status !== "registered" && row.status !== "existing") || row.position === null)
+        throw new DurableOperationError(task.id, "registerCompensation", row.status);
+      compensationInputs.set(name, fingerprint);
+      return row.position;
+    },
+    async publishState(initial) {
+      attempt.requireLease();
+      if (!queue.publishTaskState)
+        throw new TypeError("This worker queue does not support task state");
+      const status = await queue.publishTaskState(task, workerId, initial);
+      if (status !== "published") throw new DurableOperationError(task.id, "publishState", status);
+    },
+    async getTaskState<TState extends Json>() {
+      attempt.requireLease();
+      if (!queue.getTaskState) throw new TypeError("This worker queue does not support task state");
+      return queue.getTaskState<TState>(task.id);
+    },
+    async receiveUpdate<TInput extends Json>(
+      receiveId: string,
+    ): Promise<TaskUpdateDelivery<TInput>> {
+      attempt.requireLease();
+      if (!queue.receiveTaskUpdate)
+        throw new TypeError("This worker queue does not support task updates");
+      const row = await queue.receiveTaskUpdate<TInput>(task, workerId, receiveId);
+      if (row.status === "waiting") return attempt.suspend("suspended_for_wait");
+      if (row.status !== "delivered" && row.status !== "applied" && row.status !== "rejected")
+        throw new DurableOperationError(task.id, "receiveUpdate", row.status);
+      return row;
+    },
+    async acknowledgeUpdate(receiveId, requestId, revision, decision) {
+      attempt.requireLease();
+      if (!queue.acknowledgeTaskUpdate)
+        throw new TypeError("This worker queue does not support task updates");
+      const status = await queue.acknowledgeTaskUpdate(
+        task,
+        workerId,
+        receiveId,
+        requestId,
+        revision,
+        decision,
+      );
+      if (status !== "applied" && status !== "rejected")
+        throw new DurableOperationError(task.id, "acknowledgeUpdate", status);
+      return status;
+    },
     async continueAsNew(payload) {
       attempt.requireLease();
       attempt.permitGate?.requireActive();
-      if (continuing || Array.from(inFlightCheckpoints.values()).some((call) => call.permitted))
+      if (
+        continuing ||
+        retrying.size > 0 ||
+        Array.from(inFlightCheckpoints.values()).some((call) => call.permitted)
+      )
         throw new Error("Cannot continue during a checkpoint permit or another continuation");
       if (!queue.continueAsNew)
         throw new TypeError("This worker queue does not support continuation");

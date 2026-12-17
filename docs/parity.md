@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 142. It owns one question: which language can use which capability today. What each
+version 143. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -52,33 +52,34 @@ caller-owned tx" cell describes the `Workhorse` package, so EF Core 10 does not 
 
 <!-- BEGIN GENERATED PARITY CLIENT -->
 
-| Capability                                 | TypeScript | Python    | Go        | Rust      | Ruby      | JVM       | .NET      |
-| ------------------------------------------ | ---------- | --------- | --------- | --------- | --------- | --------- | --------- |
-| Transactional enqueue in a caller-owned tx | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Atomic batch enqueue                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Task groups with completion callbacks      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Task group names                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Delayed enqueue (`runAt` / `run_at`)       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Priority                                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Tags and max attempts                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Persisted retry policies                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Absolute deadlines and execution timeouts  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Enqueue idempotency                        | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Keyed debounce                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Keyed throttle                             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Task dependencies with terminal policies   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Concurrency keys                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Concurrency policy management              | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Rate-limit policy management               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Minimum claim interval factory             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Named budget management                    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Weighted named budget admission            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Recurring schedule definition sync         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Payload and result contracts               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Compatibility refusal before mutation      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Public startup schema compatibility check  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| SQL protocol conformance fixtures executed | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
-| Enqueue trace-context propagation          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Capability                                    | TypeScript | Python    | Go        | Rust      | Ruby      | JVM       | .NET      |
+| --------------------------------------------- | ---------- | --------- | --------- | --------- | --------- | --------- | --------- |
+| Read published task state and request updates | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Transactional enqueue in a caller-owned tx    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Atomic batch enqueue                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Task groups with completion callbacks         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Task group names                              | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Delayed enqueue (`runAt` / `run_at`)          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Priority                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Tags and max attempts                         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Persisted retry policies                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Absolute deadlines and execution timeouts     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Enqueue idempotency                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Keyed debounce                                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Keyed throttle                                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Task dependencies with terminal policies      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Concurrency keys                              | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Concurrency policy management                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Rate-limit policy management                  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Minimum claim interval factory                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Named budget management                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Weighted named budget admission               | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Recurring schedule definition sync            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Payload and result contracts                  | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Compatibility refusal before mutation         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Public startup schema compatibility check     | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| SQL protocol conformance fixtures executed    | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Enqueue trace-context propagation             | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 
 <!-- END GENERATED PARITY CLIENT -->
 
@@ -136,6 +137,9 @@ telemetry, and graceful shutdown.
 | Heartbeats, lease recovery, fenced ownership                | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Cooperative cancellation delivery                           | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Notification-assisted dispatch with polling                 | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Register compensation before an operation                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Retry a checkpoint across claims                            | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
+| Publish state and acknowledge updates                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Durable checkpoints (handler context)                       | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Checkpoint permits                                          | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Checkpoint input check                                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
@@ -277,6 +281,63 @@ continue until the shutdown deadline. See [worker registration logs](architectur
 The guards differ because each SDK owns its run and stop tasks. They do not order writes from
 independent objects. Give old SDKs and direct SQL callers distinct IDs, or stop the old owner
 and wait for all its writes before reuse, including after rollback. See [ADR 0135](decisions/0135-generate-worker-ids-and-let-applications-name-workers.md).
+
+## Durable task operations
+
+[ADR 0147](decisions/0147-keep-durable-operations-with-the-task.md) applies to all seven core SDKs.
+Use a versioned full-tier handler. The operator can terminate an unversioned full-tier task too.
+Use the native SDK, not an Active Job handler, to register cleanup, retry a checkpoint or receive
+an update. The dashboard and CLI can request cancellation but cannot terminate a task.
+
+| SDK        | Register cleanup            | Retry delay                        | Publish state           | General refusal                                                |
+| ---------- | --------------------------- | ---------------------------------- | ----------------------- | -------------------------------------------------------------- |
+| TypeScript | `registerCompensation`      | `retryCheckpoint`, milliseconds    | `publishState`          | `DurableOperationError`                                        |
+| Python     | `register_compensation`     | `retry_checkpoint`, milliseconds   | `publish_task_state`    | `TaskActionError`                                              |
+| Go         | `RegisterCompensation`      | `RetryCheckpoint`, `time.Duration` | `PublishTaskState`      | `CompensationError`, `CheckpointRetryError`, `TaskUpdateError` |
+| Rust       | `register_compensation`     | `retry_checkpoint`, `Duration`     | `publish_task_state`    | `Error::DurableRefusal`                                        |
+| Ruby       | `register_compensation`     | `retry_checkpoint`, milliseconds   | `publish_task_state`    | `OperationRefusedError`                                        |
+| JVM        | `registerCompensation`      | `retryCheckpoint`, `Duration`      | `publishTaskState`      | `OperationRefusedException`                                    |
+| .NET       | `RegisterCompensationAsync` | `RetryCheckpointAsync`, `TimeSpan` | `PublishTaskStateAsync` | `OperationRefusedException`                                    |
+
+Use whole milliseconds for portable delays. The TypeScript handler returns the registration
+position. The other handlers also report whether the registration already existed. Each SDK
+uses its own lease, conflict and input errors where available. A checkpoint permit after retry
+tracking starts raises SQLSTATE `0A000`. Do not overlap operations on the same checkpoint. Some
+SDKs share matching calls in one handler, while others refuse a second call with `in_flight`.
+All SDKs count the start before calling the operation. They do not retry a failed checkpoint
+save as an operation failure. On the last start, an operation failure keeps its original error.
+
+If a handler propagates `conflict` from registration, publication, delivery or acknowledgement,
+the worker fails the task without another attempt. The same rule applies to `input_conflict`,
+`policy_conflict` and `exhausted` from a checkpoint start. The worker also checks wrapped errors.
+This rule applies to handler errors, not a status that a client reads from a receipt.
+TypeScript and Python keep the refusal error name. Go and Rust use a name for each conflict or
+exhaustion. Ruby uses its conflict errors or `OperationRefusedError` for exhaustion. The JVM and
+.NET use their conflict or refusal exceptions.
+Go names a publication conflict `TaskUpdateConflictError`. Rust names it `TaskStateConflictError`.
+
+On each claim, wait for registration to finish before you call the checkpoint. All seven handler
+contexts check the registered input before an ordinary checkpoint operation runs. A different or
+omitted input is a terminal conflict. Supply JSON null explicitly if you registered JSON null.
+
+Do not put durable calls inside the operation. A nested replay conflict does not schedule a
+checkpoint retry. Go recognizes typed refusals, replay conflicts and cancellation or suspension
+errors, not all driver errors. The other SDKs exclude their base SDK errors. Rust also excludes
+panics and terminal handler errors. The JVM excludes `Error`. For wrapped errors other than
+replay conflicts, Go, Ruby and Rust can also recognize an SDK error in the cause chain. In Ruby the retry delay uses
+milliseconds, even though `sleep` uses seconds.
+
+Read published state and update receipts through the queue or client. Python calls the actor
+`requested_by` in `request_task_update`. Only a `delivered` update
+needs a decision. A replay can report `applied` or `rejected`. A missing row differs from a
+row that holds JSON null. For rejection, omit the new state. The database stores the receipt
+and the state change in one transaction. The request and termination statuses use strings in
+TypeScript and Python, named strings in Go, symbols in Ruby and enums in Rust, the JVM and .NET.
+
+These operations add no SDK log event or span. A retry or an update wait uses the existing
+suspension path. A handler can observe a lost lease after termination while the database records
+`canceled`. See [worker log differences](#worker-log-differences) and
+[settlement records and spans](#settlement-records-and-spans). Cleanup dispatch runs in SQL.
 
 ## Checkpoint permits
 
@@ -1041,6 +1102,9 @@ and carries one JSON `Hash`, so any SDK can enqueue or handle it.
 | Task dependencies with terminal policies     | Native only | Native only             |
 | Recurring schedule definition sync           | Native only | Native only             |
 | Cooperative cancellation delivery            | Native only | Native only             |
+| Register compensation before an operation    | Native only | Native only             |
+| Retry a checkpoint across claims             | Native only | Native only             |
+| Publish state and acknowledge updates        | Native only | Native only             |
 | Durable checkpoints (handler context)        | Native only | Native only             |
 | Checkpoint permits                           | Native only | Native only             |
 | Durable timers (`sleep` / `sleepUntil`)      | Native only | Native only             |
@@ -1709,6 +1773,7 @@ before 1.0.0.
 
 | Capability                                 | PostgreSQL | Dashboard | CLI       |
 | ------------------------------------------ | ---------- | --------- | --------- |
+| Audited task termination                   | Supported  | Absent    | Absent    |
 | Task lookup, listing, and timeline         | Supported  | Supported | Supported |
 | Queue health snapshot                      | Supported  | Supported | Supported |
 | Cancellation requests                      | Supported  | Supported | Supported |
@@ -1748,6 +1813,7 @@ through its own public SDK.
 
 | Capability                                 | TypeScript | Python    | Go        | Rust      | Ruby      | JVM       | .NET      |
 | ------------------------------------------ | ---------- | --------- | --------- | --------- | --------- | --------- | --------- |
+| Audited task termination                   | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Task lookup, listing, and timeline         | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Queue health snapshot                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |
 | Cancellation requests                      | Supported  | Supported | Supported | Supported | Supported | Supported | Supported |

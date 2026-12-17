@@ -125,6 +125,11 @@ internal static class FailureEnvelope
                 return conflict;
             }
 
+            if (current is OperationRefusedException { Status: "input_conflict" or "policy_conflict" or "exhausted" } refusal)
+            {
+                return refusal;
+            }
+
             // Not replay conflicts, but terminal: a retry replays the same child calls and gets the
             // same refusal (SM-2025).
             if (current is LimitExceededException { Operation: "runChild" or "runChildren" } limit)

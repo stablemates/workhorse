@@ -9,8 +9,8 @@ from typing import Literal
 PROTOCOL_VERSION = 5
 MINIMUM_PROTOCOL_VERSION = 5
 MAXIMUM_PROTOCOL_VERSION = 5
-MINIMUM_SCHEMA_VERSION = 142
-MAXIMUM_SCHEMA_VERSION = 142
+MINIMUM_SCHEMA_VERSION = 143
+MAXIMUM_SCHEMA_VERSION = 143
 DEFAULT_VALUE_MAX_BYTES = 1048576
 MAX_BATCH_SIZE = 1000
 
@@ -811,6 +811,42 @@ SQL_STATEMENTS: dict[str, tuple[str, str]] = {
         "SELECT group_id, recorded_pending, pending, action FROM workhorse.repair_task_group_drift_v1(%s::integer, %s::text, %s::text, %s::text)",
         "SELECT group_id, recorded_pending, pending, action FROM workhorse.repair_task_group_drift_v1($1::integer, $2::text, $3::text, $4::text)",
     ),
+    "register_task_compensation_v1": (
+        'SELECT status, "position" FROM workhorse.register_task_compensation_v1(%s::uuid, %s::text, %s::bigint, %s::text, %s::text, %s::jsonb)',
+        'SELECT status, "position" FROM workhorse.register_task_compensation_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::jsonb)',
+    ),
+    "checkpoint_retry_v1": (
+        "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1(%s::uuid, %s::text, %s::bigint, %s::text, %s::text, %s::integer, %s::bigint, %s::text)",
+        "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::integer, $7::bigint, $8::text)",
+    ),
+    "publish_task_state_v1": (
+        "SELECT workhorse.publish_task_state_v1(%s::uuid, %s::text, %s::bigint, %s::jsonb) AS status",
+        "SELECT workhorse.publish_task_state_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS status",
+    ),
+    "get_task_state_v1": (
+        "SELECT state, revision FROM workhorse.get_task_state_v1(%s::uuid)",
+        "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)",
+    ),
+    "request_task_update_v1": (
+        "SELECT workhorse.request_task_update_v1(%s::uuid, %s::text, %s::uuid, %s::text, %s::jsonb) AS status",
+        "SELECT workhorse.request_task_update_v1($1::uuid, $2::text, $3::uuid, $4::text, $5::jsonb) AS status",
+    ),
+    "get_task_update_v1": (
+        "SELECT status, result, reason FROM workhorse.get_task_update_v1(%s::uuid, %s::uuid)",
+        "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)",
+    ),
+    "receive_task_update_v1": (
+        "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1(%s::uuid, %s::text, %s::bigint, %s::text)",
+        "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text)",
+    ),
+    "acknowledge_task_update_v1": (
+        "SELECT workhorse.acknowledge_task_update_v1(%s::uuid, %s::text, %s::bigint, %s::text, %s::uuid, %s::integer, %s::text, %s::jsonb, %s::jsonb) AS status",
+        "SELECT workhorse.acknowledge_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::uuid, $6::integer, $7::text, $8::jsonb, $9::jsonb) AS status",
+    ),
+    "terminate_task_v1": (
+        "SELECT workhorse.terminate_task_v1(%s::uuid, %s::text, %s::text, %s::text) AS status",
+        "SELECT workhorse.terminate_task_v1($1::uuid, $2::text, $3::text, $4::text) AS status",
+    ),
 }
 
 
@@ -873,6 +909,15 @@ class StatementRegistry:
     queue_tier: DriverStatement
     compatibility: DriverStatement
     database_time: DriverStatement
+    register_task_compensation: DriverStatement
+    checkpoint_retry: DriverStatement
+    publish_task_state: DriverStatement
+    get_task_state: DriverStatement
+    request_task_update: DriverStatement
+    get_task_update: DriverStatement
+    receive_task_update: DriverStatement
+    acknowledge_task_update: DriverStatement
+    terminate_task: DriverStatement
 
 
 STATEMENTS = StatementRegistry(
@@ -928,4 +973,13 @@ STATEMENTS = StatementRegistry(
     queue_tier=_statement("queue_tier"),
     compatibility=_statement("compatibility_state"),
     database_time=_statement("database_time"),
+    register_task_compensation=_statement("register_task_compensation_v1"),
+    checkpoint_retry=_statement("checkpoint_retry_v1"),
+    publish_task_state=_statement("publish_task_state_v1"),
+    get_task_state=_statement("get_task_state_v1"),
+    request_task_update=_statement("request_task_update_v1"),
+    get_task_update=_statement("get_task_update_v1"),
+    receive_task_update=_statement("receive_task_update_v1"),
+    acknowledge_task_update=_statement("acknowledge_task_update_v1"),
+    terminate_task=_statement("terminate_task_v1"),
 )

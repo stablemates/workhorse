@@ -9,7 +9,13 @@ import socket
 import traceback
 from bisect import insort
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import Future, InvalidStateError, TimeoutError as FutureTimeoutError, wait
+from concurrent.futures import (
+    CancelledError,
+    Future,
+    InvalidStateError,
+    TimeoutError as FutureTimeoutError,
+    wait,
+)
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -117,7 +123,7 @@ from ._telemetry import (
     task_span_attributes as _task_span_attributes,
 )
 from ._version import WORKHORSE_VERSION as _WORKHORSE_VERSION
-from .client import Queue, _serialize_batch
+from .client import Queue, _published_state, _serialize_batch
 from .errors import (
     CancellationRequestedError,
     CheckpointConflictError,
@@ -145,12 +151,14 @@ from .errors import (
     SignalWaitLeaseLostError,
     SignalWaitLimitExceededError,
     StaleLeaseError,
+    TaskActionError,
     TaskContractUnavailableError,
     TaskContractValidationError,
     TaskValueSizeLimitError,
     WaitConflictError,
     WaitLeaseLostError,
     WaitLimitExceededError,
+    WorkhorseError,
     _translate_database_error,
 )
 from .types import (
@@ -161,16 +169,22 @@ from .types import (
     ChildOutcome,
     ChildTaskRequest,
     ClaimedTask,
+    CompensationRegistration,
+    CompensationRequest,
     EnqueueOptions,
     EnqueueRequest,
     EnqueueResult,
     HandlerContext,
     Json,
+    PublishedTaskState,
     TaskCheckpoint,
     TaskGroupLink,
     TaskProgress,
+    TaskUpdateDecision,
+    TaskUpdateDelivery,
     TaskWait,
     _CheckpointFlight,
+    _CheckpointRetry,
     _NoInput,
     _PreparedCheckpoint,
     _validate_task_group_add,
@@ -792,6 +806,7 @@ class _HandlerDurability:
         # Each running checkpoint call keeps its input fingerprint, so an overlapping call with
         # the same name compares its input before it shares the result.
         self._checkpoint_calls: dict[str, _CheckpointFlight] = {}
+        self._compensation_inputs: dict[str, str] = {}
         self.permits = _PermitGate(
             task,
             worker_id,
@@ -842,6 +857,11 @@ class _HandlerDurability:
             self.run_children_all_in,
             self.receive_signal,
             self.continue_as_new,
+            self.register_compensation,
+            self.publish_task_state,
+            self.get_task_state,
+            self.receive_update,
+            self.acknowledge_update,
         )
 
     def _fast_tier_context(self) -> HandlerContext:
@@ -883,7 +903,106 @@ class _HandlerDurability:
             reject("child tasks"),
             reject("signal waits"),
             reject("continuation"),
+            reject("task compensation"),
+            reject("task state"),
+            reject("task state"),
+            reject("task updates"),
+            reject("task updates"),
         )
+
+    def _write_task_action(
+        self, statement: _DriverStatement, action: str, accepted: tuple[str, ...], *values: object
+    ) -> _Row:
+        self._cancellation.raise_if_cancelled()
+        parameters = (self._task.id, self._worker_id, self._task.fence_token, *values)
+        row = _require_lifecycle_row(_fenced_write_rows(self._executor, statement, parameters))
+        status = row["status"]
+        if status == "stale":
+            raise StaleLeaseError(self._task.id)
+        if status not in accepted:
+            raise TaskActionError(self._task.id, action, str(status))
+        return row
+
+    def register_compensation(
+        self, name: str, input: Json, cleanup: CompensationRequest
+    ) -> CompensationRegistration:
+        request = {"queue": cleanup.queue, "type": cleanup.type, "payload": cleanup.payload}
+        if cleanup.handler_version is not None:
+            request["handlerVersion"] = _check_handler_version(cleanup.handler_version)
+        fingerprint = _checkpoint_input_fingerprint(input)
+        row = self._write_task_action(
+            _STATEMENTS.register_task_compensation,
+            "register compensation",
+            ("registered", "existing"),
+            name,
+            fingerprint,
+            json.dumps(request, separators=(",", ":"), allow_nan=False),
+        )
+        position = row["position"]
+        if type(position) is not int:
+            raise RuntimeError("Missing compensation position")
+        with self.permits.condition:
+            self._compensation_inputs[name] = fingerprint
+        return CompensationRegistration(
+            cast(Literal["registered", "existing"], row["status"]), position
+        )
+
+    def publish_task_state(self, initial: Json) -> None:
+        self._write_task_action(
+            _STATEMENTS.publish_task_state,
+            "publish task state",
+            ("published",),
+            json.dumps(initial, separators=(",", ":"), allow_nan=False),
+        )
+
+    def get_task_state(self) -> PublishedTaskState | None:
+        return _published_state(self._executor.rows(_STATEMENTS.get_task_state, (self._task.id,)))
+
+    def receive_update(self, receive_id: str) -> TaskUpdateDelivery:
+        row = self._write_task_action(
+            _STATEMENTS.receive_task_update,
+            "receive update",
+            ("waiting", "delivered", "applied", "rejected"),
+            _validate_wait_name(receive_id, "Task update receive ID"),
+        )
+        if row["status"] == "waiting":
+            raise self._suspension(cancel=self._arbiter.submit("suspended_for_wait"))
+        if row["request_id"] is None or not isinstance(row["requested_by"], str):
+            raise RuntimeError("Missing task update identity")
+        return TaskUpdateDelivery(
+            cast(Literal["delivered", "applied", "rejected"], row["status"]),
+            str(row["request_id"]),
+            row["requested_by"],
+            cast(Json, row["input"]),
+        )
+
+    def acknowledge_update(
+        self,
+        receive_id: str,
+        request_id: str,
+        revision: int,
+        decision: TaskUpdateDecision,
+        state: Json | _NoInput,
+        result: Json,
+    ) -> TaskUpdateDecision:
+        if decision not in ("applied", "rejected") or (decision == "applied") != (
+            state is not _NoInput.NO_INPUT
+        ):
+            raise ValueError("Supply state for applied updates only")
+        self._write_task_action(
+            _STATEMENTS.acknowledge_task_update,
+            "acknowledge update",
+            (decision,),
+            receive_id,
+            request_id,
+            revision,
+            decision,
+            None
+            if state is _NoInput.NO_INPUT
+            else json.dumps(state, separators=(",", ":"), allow_nan=False),
+            json.dumps(result, separators=(",", ":"), allow_nan=False),
+        )
+        return decision
 
     def _load_checkpoints(self) -> dict[str, TaskCheckpoint]:
         with self._lock:
@@ -1079,8 +1198,11 @@ class _HandlerDurability:
         operation: Callable[[], Json],
         input: Json | _NoInput = _NoInput.NO_INPUT,
         permit: CheckpointPermit | None = None,
+        retry: _CheckpointRetry | None = None,
     ) -> Json:
-        return self._prepare_checkpoint(name, operation, input, permit, CancellationToken()).run()
+        return self._prepare_checkpoint(
+            name, operation, input, permit, CancellationToken(), retry=retry
+        ).run()
 
     def _prepare_checkpoint(
         self,
@@ -1090,22 +1212,28 @@ class _HandlerDurability:
         permit: CheckpointPermit | None,
         caller: CancellationToken,
         previous: _CheckpointFlight | None = None,
+        retry: _CheckpointRetry | None = None,
     ) -> _PreparedCheckpoint:
         if permit is not None:
             _validate_permit(name, permit)
-            if not callable(operation):
-                raise TypeError("Checkpoint operation must be callable")
+        if (permit is not None or retry is not None) and not callable(operation):
+            raise TypeError("Checkpoint operation must be callable")
         if self._fast_tier:
             raise FastTierUnsupportedError(self._task.queue, "checkpoints")
         fingerprint = None if input is _NoInput.NO_INPUT else _checkpoint_input_fingerprint(input)
         gate = self.permits
         caller._on_cancel(gate.notify)
         with gate.condition:
+            registered = self._compensation_inputs.get(name)
+            if retry is None and registered is not None and registered != fingerprint:
+                raise TaskActionError(self._task.id, "checkpoint", "input_conflict")
             if permit is not None:
                 gate.check(caller)
             running = previous or self._checkpoint_calls.get(name)
             if running is not None:
                 self._check_input(name, running.fingerprint, fingerprint)
+                if running.retry != retry:
+                    raise TaskActionError(self._task.id, "retry checkpoint", "policy_conflict")
                 shared = running.result
                 metered = running.metered or permit is not None
 
@@ -1119,7 +1247,7 @@ class _HandlerDurability:
                     return shared.result()
 
                 return _PreparedCheckpoint(join, running)
-            flight = _CheckpointFlight(fingerprint, permit is not None)
+            flight = _CheckpointFlight(fingerprint, permit is not None, retry)
             self._checkpoint_calls[name] = flight
 
         def finish(error: BaseException | None, value: Json = None) -> None:
@@ -1133,7 +1261,14 @@ class _HandlerDurability:
 
         def run() -> Json:
             try:
-                result = self._run_checkpoint(name, operation, fingerprint, permit, caller)
+                if retry is not None:
+                    if fingerprint is None or permit is not None:
+                        raise ValueError(
+                            "Checkpoint retries require input and do not support permits"
+                        )
+                    result = self._run_retry_checkpoint(name, operation, fingerprint, retry, caller)
+                else:
+                    result = self._run_checkpoint(name, operation, fingerprint, permit, caller)
             except BaseException as error:
                 finish(error)
                 raise
@@ -1141,6 +1276,48 @@ class _HandlerDurability:
             return result
 
         return _PreparedCheckpoint(run, flight)
+
+    def _run_retry_checkpoint(
+        self,
+        name: str,
+        operation: Callable[[], Json],
+        fingerprint: str,
+        retry: _CheckpointRetry,
+        caller: CancellationToken,
+    ) -> Json:
+        parameters = (name, fingerprint, retry.max_starts, retry.delay_ms)
+        self.permits.check(caller)
+        row = self._write_task_action(
+            _STATEMENTS.checkpoint_retry,
+            "start checkpoint",
+            ("existing", "execute"),
+            *parameters,
+            "start",
+        )
+        if row["status"] == "existing":
+            return cast(Json, row["checkpoint_value"])
+        self.permits.check(caller)
+        self.permits.check_fence(name)
+        try:
+            value = operation()
+        except (CancelledError, WorkhorseError):
+            raise
+        except Exception as error:
+            if _durable_replay_conflict(error) is not None:
+                raise
+            self.permits.check(caller)
+            failure = self._write_task_action(
+                _STATEMENTS.checkpoint_retry,
+                "retry checkpoint",
+                ("scheduled", "exhausted"),
+                *parameters,
+                "fail",
+            )
+            if failure["status"] == "exhausted":
+                raise
+            raise self._suspension(cancel=self._arbiter.submit("suspended_for_wait")) from None
+        caller.raise_if_cancelled()
+        return self._save_checkpoint(name, value, fingerprint)
 
     def _run_checkpoint(
         self,
@@ -5632,6 +5809,13 @@ def _durable_replay_conflict(error: BaseException) -> BaseException | None:
     traceback shows.
     """
     for current in _causes(error):
+        if isinstance(current, TaskActionError) and current.status in (
+            "conflict",
+            "input_conflict",
+            "policy_conflict",
+            "exhausted",
+        ):
+            return current
         if isinstance(
             current,
             (

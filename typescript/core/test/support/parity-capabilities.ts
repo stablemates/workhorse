@@ -160,6 +160,29 @@ export interface ProductParityRow {
  * server, and the embedded backend must pass the shared `dashboard/v1` HTTP fixtures.
  */
 const pythonAdmin = { file: "test_admin.py", pattern: "admin." } as const;
+const durableLifecycle = { fixtures: ["scenarios/durable-task-lifecycle"] } as const;
+const updateEvidence = {
+  dotnet: {
+    file: "Workhorse.Tests/Durable/DurableContextTaskLifecycleTests.cs",
+    test: "UpdatesSuspendAndReplayDecisionsWithoutChangingStateTwice",
+  },
+  jvm: {
+    file: "run/workhorse/DurableContextDatabaseTest.java",
+    test: "taskUpdatesSuspendAndReplayDecisionsWithoutReplacingState",
+  },
+  ruby: {
+    file: "integration/task_recovery_spec.rb",
+    example:
+      "suspends, publishes each claim, and replays an applied update without changing state twice",
+  },
+  rust: durableLifecycle,
+  typescript: {
+    file: "integration-durable-operations.test.ts",
+    pattern: "published state and update receipts",
+  },
+  python: { file: "test_task_actions.py", pattern: "test_update_replay_and_null_state" },
+  go: { file: "task_updates_test.go", pattern: "TestTaskUpdateSuspensionDecisionAndReceiptReplay" },
+} as const;
 const checkpointPermit = {
   fixtures: [
     "scenarios/checkpoint-permit-suspension",
@@ -175,6 +198,7 @@ const weightedBudget = {
 } as const;
 
 export const PARITY_CLIENT_ROWS: readonly ParityRow[] = [
+  { capability: "Read published task state and request updates", ...updateEvidence },
   {
     capability: "Transactional enqueue in a caller-owned tx",
     dotnet: {
@@ -1132,6 +1156,52 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
     go: { file: "notifications_test.go", pattern: "otif" },
   },
   {
+    capability: "Register compensation before an operation",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTaskLifecycleTests.cs",
+      test: "CompensationBindsInputAndCleanupBeforeTheTickDispatchesIt",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "terminationFencesWritesClosesReceiptsAndDispatchesCleanup",
+    },
+    ruby: {
+      file: "integration/task_recovery_spec.rb",
+      example:
+        "keeps the registered cleanup across attempts and lets the tick enqueue it after failure",
+    },
+    rust: durableLifecycle,
+    typescript: { file: "integration-durable-operations.test.ts", pattern: "registerCompensation" },
+    python: { file: "test_task_actions.py", pattern: "test_retry_and_compensation_across_workers" },
+    go: {
+      file: "task_compensation_test.go",
+      pattern: "TestCompensationRegistrationAndTerminationFence",
+    },
+  },
+  {
+    capability: "Retry a checkpoint across claims",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTaskLifecycleTests.cs",
+      test: "CheckpointRetrySuspendsOnceAndReplaysTheSavedNull",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "retryCheckpointSuspendsAndReplaysWithTheRegisteredInput",
+    },
+    ruby: {
+      file: "integration/task_recovery_spec.rb",
+      example: "suspends for a retry without a task failure and replays a saved JSON null",
+    },
+    rust: durableLifecycle,
+    typescript: { file: "integration-checkpoint-retries.test.ts", pattern: "retryCheckpoint" },
+    python: { file: "test_task_actions.py", pattern: "test_exhaustion_preserves_error" },
+    go: {
+      file: "checkpoint_retry_test.go",
+      pattern: "TestRetryCheckpointSuspendsOnceAndReplaysTheSavedValue",
+    },
+  },
+  { capability: "Publish state and acknowledge updates", ...updateEvidence },
+  {
     capability: "Durable checkpoints (handler context)",
     dotnet: { fixtures: ["runtime/durable-wait-suspension-and-checkpoint-replay"] },
     jvm: { fixtures: ["runtime/durable-wait-suspension-and-checkpoint-replay"] },
@@ -1571,6 +1641,29 @@ export const PARITY_WORKER_ROWS: readonly ParityRow[] = [
 
 export const PARITY_OPERATOR_ROWS: readonly ParityRow[] = [
   {
+    capability: "Audited task termination",
+    dotnet: {
+      file: "Workhorse.Tests/Durable/DurableContextTaskLifecycleTests.cs",
+      test: "TerminationFencesAnActiveHandlerAndClosesItsPendingUpdate",
+    },
+    jvm: {
+      file: "run/workhorse/DurableContextDatabaseTest.java",
+      test: "terminationFencesWritesClosesReceiptsAndDispatchesCleanup",
+    },
+    ruby: {
+      file: "integration/task_recovery_spec.rb",
+      example:
+        "terminates an active task, closes its pending receipt and fences the running handler",
+    },
+    rust: durableLifecycle,
+    typescript: { file: "integration-durable-operations.test.ts", pattern: "terminateTask" },
+    python: { file: "test_task_actions.py", pattern: "test_terminate_fences_handler" },
+    go: {
+      file: "task_compensation_test.go",
+      pattern: "TestCompensationRegistrationAndTerminationFence",
+    },
+  },
+  {
     capability: "Task lookup, listing, and timeline",
     dotnet: {
       file: "Workhorse.Tests/AdminDatabaseTests.cs",
@@ -1809,6 +1902,12 @@ export const PARITY_OPERATOR_ROWS: readonly ParityRow[] = [
 /** Operator capabilities implemented by PostgreSQL and exposed through product surfaces. */
 export const PRODUCT_PARITY_ROWS: readonly ProductParityRow[] = [
   {
+    capability: "Audited task termination",
+    postgresql: { file: "integration-task-termination.test.ts", pattern: "terminate_task_v1" },
+    dashboard: { absent: "The dashboard requests cancellation but cannot force settlement." },
+    cli: { absent: "The CLI requests cancellation but cannot force settlement." },
+  },
+  {
     capability: "Task lookup, listing, and timeline",
     postgresql: {
       file: "integration-operator-reads.test.ts",
@@ -2021,6 +2120,9 @@ export const ACTIVE_JOB_PARITY_ROWS: readonly ActiveJobParityRow[] = [
   },
   ...[
     "Cooperative cancellation delivery",
+    "Register compensation before an operation",
+    "Retry a checkpoint across claims",
+    "Publish state and acknowledge updates",
     "Durable checkpoints (handler context)",
     "Checkpoint permits",
     "Durable timers (`sleep` / `sleepUntil`)",

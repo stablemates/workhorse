@@ -3350,7 +3350,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 142,
+                "schemaVersion": 143,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -6160,6 +6160,120 @@
             }
           ]
         }
+      }
+    ]
+  },
+  {
+    "id": "durable-task-lifecycle",
+    "steps": [
+      {
+        "id": "enqueue-order",
+        "sql": "SELECT outcome FROM workhorse.enqueue_many_v2($1::jsonb)",
+        "parameters": [
+          [{ "type": "order", "queue": "protocol-order", "payload": 1, "handlerVersion": "blue" }]
+        ],
+        "expect": { "rows": [{ "outcome": "accepted" }] }
+      },
+      {
+        "id": "claim-order",
+        "sql": "SELECT jsonb_build_object('id', task_id, 'fence', fence_token) AS value FROM workhorse.claim_many_v3('protocol-order', 'owner', 1, 30000, NULL, $1::jsonb)",
+        "parameters": [{ "order": "blue" }],
+        "expect": {
+          "rows": [{ "value": { "id": { "$type": "uuid" }, "fence": { "$type": "integer" } } }]
+        },
+        "capture": { "task": "0.value.id", "fence": "0.value.fence" }
+      },
+      {
+        "id": "publish-order-state",
+        "sql": "SELECT workhorse.publish_task_state_v1($1::uuid, 'owner', $2::bigint, $3::jsonb) AS status",
+        "parameters": [{ "$ref": "task" }, { "$ref": "fence" }, { "quantity": 1 }],
+        "expect": { "rows": [{ "status": "published" }] }
+      },
+      {
+        "id": "request-quantity-change",
+        "sql": "SELECT workhorse.request_task_update_v1($1::uuid, 'blue', $2::uuid, 'buyer', $3::jsonb) AS status",
+        "parameters": [{ "$ref": "task" }, "00000000-0000-4000-8000-000000000001", { "add": 2 }],
+        "expect": { "rows": [{ "status": "pending" }] }
+      },
+      {
+        "id": "receive-quantity-change",
+        "sql": "SELECT status, request_id::text, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, 'owner', $2::bigint, 'first')",
+        "parameters": [{ "$ref": "task" }, { "$ref": "fence" }],
+        "expect": {
+          "rows": [
+            {
+              "status": "delivered",
+              "request_id": "00000000-0000-4000-8000-000000000001",
+              "requested_by": "buyer",
+              "input": { "add": 2 }
+            }
+          ]
+        },
+        "capture": { "request": "0.request_id" }
+      },
+      {
+        "id": "apply-quantity-change",
+        "sql": "SELECT workhorse.acknowledge_task_update_v1($1::uuid, 'owner', $2::bigint, 'first', $3::uuid, 0, 'applied', $4::jsonb, $5::jsonb) AS status",
+        "parameters": [
+          { "$ref": "task" },
+          { "$ref": "fence" },
+          { "$ref": "request" },
+          { "quantity": 3 },
+          { "added": 2 }
+        ],
+        "expect": { "rows": [{ "status": "applied" }] }
+      },
+      {
+        "id": "read-updated-order",
+        "sql": "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)",
+        "parameters": [{ "$ref": "task" }],
+        "expect": { "rows": [{ "state": { "quantity": 3 }, "revision": 1 }] }
+      },
+      {
+        "id": "register-release-before-reservation",
+        "sql": "SELECT status, \"position\" FROM workhorse.register_task_compensation_v1($1::uuid, 'owner', $2::bigint, 'reserve', repeat('a', 64), $3::jsonb)",
+        "parameters": [
+          { "$ref": "task" },
+          { "$ref": "fence" },
+          { "type": "release", "queue": "protocol-release", "payload": { "quantity": 3 } }
+        ],
+        "expect": { "rows": [{ "status": "registered", "position": 1 }] }
+      },
+      {
+        "id": "start-reservation",
+        "sql": "SELECT status, starts FROM workhorse.checkpoint_retry_v1($1::uuid, 'owner', $2::bigint, 'reserve', repeat('a', 64), 2, 1000, 'start')",
+        "parameters": [{ "$ref": "task" }, { "$ref": "fence" }],
+        "expect": { "rows": [{ "status": "execute", "starts": 1 }] }
+      },
+      {
+        "id": "refuse-duplicate-start",
+        "sql": "SELECT status, starts FROM workhorse.checkpoint_retry_v1($1::uuid, 'owner', $2::bigint, 'reserve', repeat('a', 64), 2, 1000, 'start')",
+        "parameters": [{ "$ref": "task" }, { "$ref": "fence" }],
+        "expect": { "rows": [{ "status": "in_flight", "starts": 1 }] }
+      },
+      {
+        "id": "terminate-active-order",
+        "sql": "SELECT workhorse.terminate_task_v1($1::uuid, 'operator', 'stop order', 'stop-1') AS status",
+        "parameters": [{ "$ref": "task" }],
+        "expect": { "rows": [{ "status": "terminated" }] }
+      },
+      {
+        "id": "read-update-receipt-after-termination",
+        "sql": "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)",
+        "parameters": [{ "$ref": "task" }, { "$ref": "request" }],
+        "expect": { "rows": [{ "status": "applied", "result": { "added": 2 }, "reason": null }] }
+      },
+      {
+        "id": "dispatch-compensation",
+        "sql": "SELECT phase FROM workhorse.tick_v1(10, 10) WHERE error IS NULL AND NOT skipped_lock ORDER BY phase",
+        "parameters": [],
+        "expect": { "rows": [{ "phase": "promote" }, { "phase": "recover" }] }
+      },
+      {
+        "id": "claim-release",
+        "sql": "SELECT task_type, payload FROM workhorse.claim_many_v1('protocol-release', 'cleanup', 1, 30000)",
+        "parameters": [],
+        "expect": { "rows": [{ "task_type": "release", "payload": { "quantity": 3 } }] }
       }
     ]
   }

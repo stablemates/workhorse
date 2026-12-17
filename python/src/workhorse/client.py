@@ -90,6 +90,7 @@ from .types import (
     HumanWaitCompletionResult,
     InboxSignalStatus,
     Json,
+    PublishedTaskState,
     QueueHealth,
     RateLimit,
     RateLimitPolicy,
@@ -102,6 +103,8 @@ from .types import (
     TaskGroupLink,
     TaskGroupMemberPage,
     TaskTypeContracts,
+    TaskUpdateReceipt,
+    TaskUpdateRequestStatus,
     _validate_task_group_add,
 )
 
@@ -371,6 +374,34 @@ class Queue:
         self._executor.rows(_STATEMENTS.sync_contracts, (payload,))
         self._contracts.clear()
         self._contracts_enabled = True
+
+    def get_task_state(self, task_id: str) -> PublishedTaskState | None:
+        """Read only the state that a live task explicitly published."""
+        self._compatibility.assert_compatible()
+        return _published_state(self._executor.rows(_STATEMENTS.get_task_state, (task_id,)))
+
+    def request_task_update(
+        self,
+        task_id: str,
+        input: Json,
+        *,
+        expected_handler_version: str,
+        request_id: str,
+        requested_by: str,
+    ) -> TaskUpdateRequestStatus:
+        """Submit one update. Keep the same request UUID and input on a retry."""
+        parameters = _update_parameters(
+            task_id, expected_handler_version, request_id, requested_by, input
+        )
+        self._compatibility.assert_compatible()
+        return _update_status(self._executor.rows(_STATEMENTS.request_task_update, parameters))
+
+    def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None:
+        """Read a receipt. A missing receipt does not mean it is safe to submit again."""
+        self._compatibility.assert_compatible()
+        return _update_receipt(
+            self._executor.rows(_STATEMENTS.get_task_update, (task_id, request_id))
+        )
 
     def send_signal(
         self,
@@ -835,6 +866,36 @@ class AsyncQueue:
         await self._executor.rows(_STATEMENTS.sync_contracts, (payload,))
         self._contracts.clear()
         self._contracts_enabled = True
+
+    async def get_task_state(self, task_id: str) -> PublishedTaskState | None:
+        """Read only the state that a live task explicitly published."""
+        await self._compatibility.assert_compatible()
+        return _published_state(await self._executor.rows(_STATEMENTS.get_task_state, (task_id,)))
+
+    async def request_task_update(
+        self,
+        task_id: str,
+        input: Json,
+        *,
+        expected_handler_version: str,
+        request_id: str,
+        requested_by: str,
+    ) -> TaskUpdateRequestStatus:
+        """Submit one update. Keep the same request UUID and input on a retry."""
+        parameters = _update_parameters(
+            task_id, expected_handler_version, request_id, requested_by, input
+        )
+        await self._compatibility.assert_compatible()
+        return _update_status(
+            await self._executor.rows(_STATEMENTS.request_task_update, parameters)
+        )
+
+    async def get_task_update(self, task_id: str, request_id: str) -> TaskUpdateReceipt | None:
+        """Read a receipt. A missing receipt does not mean it is safe to submit again."""
+        await self._compatibility.assert_compatible()
+        return _update_receipt(
+            await self._executor.rows(_STATEMENTS.get_task_update, (task_id, request_id))
+        )
 
     async def send_signal(
         self,
@@ -1378,6 +1439,48 @@ def _inbox_signal_parameters(
 ) -> tuple[object, ...]:
     parameters = _signal_parameters(task_id, name, payload, idempotency_key, requested_by)
     return (*parameters, _check_handler_version(expected_handler_version))
+
+
+def _published_state(rows: Sequence[_Row]) -> PublishedTaskState | None:
+    if not rows:
+        return None
+    row = _one_row(rows, "workhorse.get_task_state_v1")
+    return PublishedTaskState(cast(Json, row["state"]), cast(int, row["revision"]))
+
+
+def _update_parameters(
+    task_id: str, version: str, request_id: str, requested_by: str, input: Json
+) -> tuple[object, ...]:
+    return (
+        task_id,
+        _check_handler_version(version),
+        request_id,
+        requested_by,
+        json.dumps(input, separators=(",", ":"), allow_nan=False),
+    )
+
+
+def _update_status(rows: Sequence[_Row]) -> TaskUpdateRequestStatus:
+    status = _one_row(rows, "workhorse.request_task_update_v1")["status"]
+    if status not in get_args(TaskUpdateRequestStatus.__value__):
+        raise RuntimeError(f"Unexpected task update status: {status}")
+    return cast(TaskUpdateRequestStatus, status)
+
+
+def _update_receipt(rows: Sequence[_Row]) -> TaskUpdateReceipt | None:
+    if not rows:
+        return None
+    row = _one_row(rows, "workhorse.get_task_update_v1")
+    status = row["status"]
+    reason = row["reason"]
+    if status not in ("pending", "applied", "rejected", "closed") or reason not in (
+        None,
+        "canceled",
+        "failed",
+        "finished",
+    ):
+        raise RuntimeError("Unexpected task update receipt")
+    return TaskUpdateReceipt(status, cast(Json, row["result"]), reason)
 
 
 def _log_signal_processed(task_id: str, name: str, status: str) -> None:

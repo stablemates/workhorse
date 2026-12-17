@@ -1027,6 +1027,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "accept negative task priorities",
     kind: "additive",
   },
+  {
+    fromVersion: 142,
+    toVersion: 143,
+    file: "0144-durable-task-lifecycle.sql",
+    description: "add durable task compensation, checkpoint retries, task updates and termination",
+    kind: "additive",
+  },
 ];
 
 /**

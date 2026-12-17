@@ -376,15 +376,14 @@ npm exec --no -- workhorse schema status --json
 
 The command exits with 0 if this build accepts the installed schema. It exits with 1 if this build
 refuses the schema, or if the PostgreSQL major version is too old. The JSON output gives the schema
-and the PostgreSQL results separately. This part of the output is for a current schema of release
-1.4.2:
+and the PostgreSQL results separately. This example uses the next build, not release 1.4.2:
 
 ```json
 {
   "schema": {
-    "installedVersion": 142,
-    "expectedVersion": 142,
-    "minimumVersion": 142,
+    "installedVersion": 143,
+    "expectedVersion": 143,
+    "minimumVersion": 143,
     "state": "current",
     "compatible": true,
     "refusal": null,
