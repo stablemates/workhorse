@@ -492,7 +492,7 @@ function CheckpointValue({
       read={read}
       label={label}
       emptyLabel="This checkpoint stored no value."
-      copyLabel={`the ${checkpoint.name} interim result`}
+      copyLabel={`the ${checkpoint.name} checkpoint result`}
       maxHeight={maxHeight}
     />
   );
@@ -587,7 +587,7 @@ function PlannedDurability({ task }: { task: DashboardTaskDetail }) {
           <Text c="dimmed" size="xs">
             {hasEvidencePastPersistentBoundary
               ? "An earlier demo saved checkpoints after the current failure boundary. Workhorse keeps that evidence below. "
-              : "Workhorse keeps the interim results that it already saved. "}
+              : "Workhorse keeps the saved checkpoints. "}
             {persistentFailure.reason}
           </Text>
         </Paper>
@@ -658,7 +658,7 @@ function PlannedDurability({ task }: { task: DashboardTaskDetail }) {
       {unmatchedCheckpoints.length > 0 ? (
         <Box mt="md">
           <Text fw={600} size="xs" mb={4}>
-            Additional interim results
+            Additional saved checkpoints
           </Text>
           <Stack gap="xs">
             {unmatchedCheckpoints.map((checkpoint) => (
@@ -682,8 +682,8 @@ export function TaskCheckpoints({ task }: { task: DashboardTaskDetail }) {
   const count = task.checkpoints.length;
   return (
     <SequenceStep
-      id="interim-results-heading"
-      title="Interim results"
+      id="saved-checkpoints-heading"
+      title="Saved checkpoints"
       icon={<StackIcon />}
       compact={!task.durability && count === 0 && !task.truncated.checkpoints}
       aside={
@@ -696,11 +696,9 @@ export function TaskCheckpoints({ task }: { task: DashboardTaskDetail }) {
     >
       {/* Named once, here, so the rest of the section never has to re-explain what it is showing. */}
       <Text c="dimmed" size="xs" mb="sm">
-        Interim results show completed work rather than current progress. Workhorse saves each
-        result at a named restart boundary, and later attempts reuse it.
-        {task.truncated.checkpoints
-          ? " This task saved more results than the drawer shows; these are its most recent."
-          : ""}
+        Each checkpoint stores the result of completed work. Later attempts reuse the result instead
+        of doing that work again.
+        {task.truncated.checkpoints ? " This list shows only the most recent checkpoints." : ""}
       </Text>
       {task.durability ? (
         <PlannedDurability task={task} />
@@ -750,7 +748,7 @@ export function TaskProgress({ task }: { task: DashboardTaskDetail }) {
   return (
     <SequenceStep
       id="task-progress-heading"
-      title="Latest progress"
+      title="Reported progress"
       icon={<PulseIcon />}
       compact={!progress}
       aside={
@@ -766,15 +764,15 @@ export function TaskProgress({ task }: { task: DashboardTaskDetail }) {
             {formatRelative(progress.updatedAt)}
           </Text>
           <JsonValue
-            label="Mutable progress"
+            label="Each progress update replaces the previous one."
             value={progress.value}
-            emptyLabel="The worker reported JSON null as its latest progress."
-            copyLabel="the latest task progress"
+            emptyLabel="The worker reported JSON null as the progress value."
+            copyLabel="the reported progress"
           />
         </Paper>
       ) : (
         <Text c="dimmed" size="sm">
-          This task has not reported mutable progress.
+          No worker has reported progress for this task.
         </Text>
       )}
     </SequenceStep>

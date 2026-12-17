@@ -445,7 +445,7 @@ In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags
 open a successful `demo.paginated-inventory` task. Each new page needs a permit. In **Task history**,
 **Waiting for permit** shows the time from **Permit pending** to **Permit check due**.
 **Execution since final claim** excludes that wait. The handler reuses the pages in
-**Interim results** without another charge.
+**Saved checkpoints** without another charge.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/rate-limits-checkpoint-permit-narrow-dark.png">

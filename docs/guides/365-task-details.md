@@ -3,7 +3,7 @@
 An indicator is an icon with a label. It can show a wait, a setting or a past event.
 Use task details to check which one explains a delay.
 
-The drawer and the task page show **Input**, **Latest progress**, **Interim results** and **Outcome** in order.
+The drawer and the task page show **Input**, **Reported progress**, **Saved checkpoints** and **Outcome** in order.
 Expand an empty row for an explanation. Check the accepted enqueue mode under **Input**.
 
 ## Check a wait and its history
