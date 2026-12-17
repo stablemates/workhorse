@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Links } from "./links.js";
+import { actionLabel, type Links } from "./links.js";
 import { task, type inspect, type Snapshot } from "./protocol.js";
 
 type Client = Awaited<ReturnType<typeof inspect>>;
@@ -203,11 +203,36 @@ export async function record(
   }
 }
 
+export function actionGroups(tasks: Task[], links: Links) {
+  const groups = new Map<string, { order: number; ids: Set<string> }>();
+  for (const { id } of tasks) {
+    if (!links.outcomes.has(id)) continue;
+    for (const { action } of links.actions?.get(id) ?? []) {
+      const label = actionLabel(action);
+      const group = groups.get(label) ?? {
+        order: action?.action ?? Infinity,
+        ids: new Set<string>(),
+      };
+      group.ids.add(id);
+      groups.set(label, group);
+    }
+  }
+  return groups;
+}
+
 export function filtered(snapshot: Snapshot, filter: string, links?: Links) {
+  const linked = links ? snapshot.tasks.filter(({ id }) => links.outcomes.has(id)) : [];
+  const groups = links?.thisTab && links.actions ? actionGroups(linked, links) : undefined;
+  const selected = links?.thisTab && links.actionFilter;
+  const ids = selected ? groups?.get(selected)?.ids : undefined;
+  const source = selected
+    ? linked.filter(({ id }) => ids?.has(id))
+    : links?.thisTab
+      ? linked
+      : snapshot.tasks;
   const query = filter.trim().toLowerCase();
-  return snapshot.tasks.filter(
-    (row) =>
-      (!links?.thisTab || links.outcomes.has(row.id)) &&
-      [row.type, row.queue, row.id, row.state].some((value) => value.toLowerCase().includes(query)),
+  const rows = source.filter((row) =>
+    [row.type, row.queue, row.id, row.state].some((value) => value.toLowerCase().includes(query)),
   );
+  return { rows, total: source.length, linked: linked.length, groups };
 }

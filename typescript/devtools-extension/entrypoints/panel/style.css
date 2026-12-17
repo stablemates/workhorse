@@ -148,6 +148,7 @@ code {
   user-select: all;
 }
 input,
+select,
 button {
   font: inherit;
   background: var(--paper);
@@ -159,6 +160,18 @@ button {
 input {
   flex: 1 1 210px;
   min-width: 0;
+}
+.action-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.action-filter select {
+  min-width: 0;
+  font-weight: 400;
 }
 button,
 summary {

@@ -9,7 +9,7 @@ import {
 } from "./protocol.js";
 import { installation } from "./installation.js";
 import { linkRequests } from "./links.js";
-import { filtered, record, type Recording } from "./recording.js";
+import { actionGroups, filtered, record, type Recording } from "./recording.js";
 
 export type HistoryRead = { taskId: string; kind: HistoryKind; result?: TaskHistory | null };
 
@@ -308,7 +308,7 @@ export function createController(origin: () => Promise<string>, getKey = install
       if ((await origin()) !== tabOrigin) throw new Error();
       signal.throwIfAborted();
       if (client.remaining() <= 0) throw new Error();
-      const tasks = filtered(snapshot, filter, recording.links);
+      const { rows: tasks } = filtered(snapshot, filter, recording.links);
       if (tasks.length)
         save(
           JSON.stringify(
@@ -344,12 +344,35 @@ export function createController(origin: () => Promise<string>, getKey = install
       if (
         view.phase !== "connected" ||
         !view.recording?.links ||
-        view.recording.status === "exporting"
+        view.recording.status === "exporting" ||
+        view.recording.links.thisTab === value
       )
         return;
       update({
         ...view,
-        recording: { ...view.recording, links: { ...view.recording.links, thisTab: value } },
+        recording: {
+          ...view.recording,
+          links: { ...view.recording.links, thisTab: value, actionFilter: undefined },
+        },
+      });
+    },
+    filterAction(label: string) {
+      if (
+        view.phase !== "connected" ||
+        !view.snapshot ||
+        !view.recording?.links?.thisTab ||
+        !view.recording.links.actions ||
+        view.recording.status === "exporting"
+      )
+        return;
+      const { links } = view.recording;
+      if (label && !actionGroups(view.snapshot.tasks, links).has(label)) return;
+      update({
+        ...view,
+        recording: {
+          ...view.recording,
+          links: { ...links, actionFilter: label || undefined },
+        },
       });
     },
     pause,
