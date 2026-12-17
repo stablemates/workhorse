@@ -13420,8 +13420,8 @@ $$;
 -- charges every bucket once with the number of starts it admitted. A row that has both a limited
 -- key and a limited budget can use a key rank and then miss its budget rank, so a round can admit
 -- fewer rows than one-at-a-time claims would. A short round is repeated from a fresh window, with
--- budget locks it can take without waiting, until the limit, an empty round, exhausted capacity, or
--- a window that no further round can change. A round on a queue with no per-key rule and no locked
+-- budget locks it can take without waiting. A full window that starts nothing can retry once
+-- without exhausted locked budgets. A round on a queue with no per-key rule and no locked
 -- budget skips the window. It locks the first ready rows up to the room directly, stops at a row
 -- that names a budget, and ends the batch.
 --
@@ -13431,9 +13431,9 @@ $$;
 -- custom plan, because the generic estimate for an array parameter is pessimistic, and replanning
 -- them on every call doubled the latency of a claim.
 -- claim_policy_batch_v3 selects ready rows without a version and rows that match a registered
--- handler version. With a filter, it merges up to 1,000 rows per route, including the route
+-- handler version. With a filter or on retry, it merges up to 1,000 rows per route, including the route
 -- without a version, and keeps the first 1,000 in claim order before it applies the type filter.
--- The budget sample and the admission window use the first 100 rows that pass the filter.
+-- The sample and window take up to 100 matching rows after excluding v_skip_budgets.
 -- A row that the filter skips gets no lock, takes no key or budget rank and changes no bucket.
 -- A round can read the head twice. The pick must follow the budget locks and the clock sample.
 CREATE OR REPLACE FUNCTION workhorse.claim_policy_batch_v3(
@@ -13461,6 +13461,8 @@ DECLARE
   v_rate_policy workhorse.rate_limit_policy%ROWTYPE;
   v_budget_name text;
   v_waiting_budgets text[] := '{}';
+  v_exhausted_budgets text[];
+  v_skip_budgets text[] := '{}';
   v_budget_names text[] := '{}';
   v_first_round boolean := true;
   v_now timestamptz;
@@ -13568,9 +13570,8 @@ BEGIN
        WHERE runtime.state = 'ready' AND runtime.queue_name = p_queue_name
          AND runtime.budget_name IS NOT NULL
     ) THEN
-      -- With a filter, the sample is the window of the rows that the filter names: the first 100
-      -- of them among the first 1,000 route-compatible ready rows.
-      IF NOT v_filtered THEN
+      -- A filter or retry takes the first 100 matches among 1,000 route-compatible ready rows.
+      IF v_head = 100 THEN
         v_sample := ARRAY(
           SELECT DISTINCT sample.budget_name
             FROM (
@@ -13593,7 +13594,8 @@ BEGIN
                        p_queue_name, p_task_types, p_handler_versions
                      ) head
                 JOIN workhorse.task task ON task.id = head.task_id
-               WHERE p_task_types IS NULL OR task.task_type = ANY (p_task_types)
+               WHERE (p_task_types IS NULL OR task.task_type = ANY (p_task_types))
+                 AND (head.budget_name IS NULL OR head.budget_name <> ALL(v_skip_budgets))
                ORDER BY head.priority DESC, head.sequence, head.task_id
                LIMIT 100
             ) sample
@@ -13827,9 +13829,9 @@ BEGIN
     ELSE
       -- The window reads without locking, and only the admitted rows are locked (SM-801). A null
       -- room means no rule limits that key or budget. The window holds the first 100 ready rows
-      -- that the filter names among the first v_head ready rows. Without a filter, v_head is 100,
+      -- that the filter names among the first v_head ready rows. Without a filter or retry, v_head is 100,
       -- and the window is the first 100 ready rows whose deadline and execution budget allow a
-      -- start. With a filter, the head counts every ready row, also one whose deadline or
+      -- start. With a filter or retry, the head counts every ready row, also one whose deadline or
       -- execution budget is over, so the read stays at 1,000 rows. The window then drops such a
       -- row. A row that the filter skips gets no key rank and
       -- no budget rank, so it changes no admission count.
@@ -13839,7 +13841,7 @@ BEGIN
                 task.execution_timeout_ms
            FROM workhorse.task_runtime runtime
            JOIN workhorse.task task ON task.id = runtime.task_id
-          WHERE NOT v_filtered AND runtime.handler_route IS NULL
+          WHERE v_head = 100 AND runtime.handler_route IS NULL
             AND runtime.state = 'ready' AND runtime.queue_name = p_queue_name
             AND (runtime.deadline_at IS NULL OR runtime.deadline_at > v_now)
             AND (task.execution_timeout_ms IS NULL OR runtime.execution_used_ms < task.execution_timeout_ms)
@@ -13853,11 +13855,12 @@ BEGIN
                  p_queue_name, p_task_types, p_handler_versions
                ) ready
           JOIN workhorse.task task ON task.id = ready.task_id
-         WHERE v_filtered
+         WHERE v_head = 1000
       ), ready_window AS MATERIALIZED (
         SELECT head.task_id, head.concurrency_key, head.budget_name, head.budget_cost, head.priority, head.sequence
           FROM ready_head head
          WHERE (p_task_types IS NULL OR head.task_type = ANY (p_task_types))
+           AND (head.budget_name IS NULL OR head.budget_name <> ALL(v_skip_budgets))
            AND (head.deadline_at IS NULL OR head.deadline_at > v_now)
            AND (head.execution_timeout_ms IS NULL OR head.execution_used_ms < head.execution_timeout_ms)
            AND NOT EXISTS (
@@ -14010,10 +14013,20 @@ BEGIN
                 FROM eligible),
              (SELECT count(*)::integer FROM fits),
              (SELECT count(*)::integer FROM ready_head),
-             v_waiting_budgets || (SELECT waiting_budgets FROM key_order ORDER BY position DESC LIMIT 1)
-        INTO v_picked, v_ready_at, v_window, v_mixed, v_fit, v_scanned, v_waiting_budgets;
+             v_waiting_budgets || (SELECT waiting_budgets FROM key_order ORDER BY position DESC LIMIT 1),
+             ARRAY(SELECT room.budget_name FROM budget_room room
+                    WHERE room.budget_name = ANY(v_budget_names)
+                      AND (room.room <= 0 OR room.tokens < 1))
+        INTO v_picked, v_ready_at, v_window, v_mixed, v_fit, v_scanned, v_waiting_budgets,
+             v_exhausted_budgets;
     END IF;
     v_claimed := COALESCE(cardinality(v_picked), 0);
+    IF NOT v_direct AND v_claimed = 0 AND v_window = 100
+       AND cardinality(v_skip_budgets) = 0 AND cardinality(v_exhausted_budgets) > 0 THEN
+      v_skip_budgets := v_exhausted_budgets;
+      v_head := 1000;
+      CONTINUE;
+    END IF;
     EXIT WHEN v_claimed = 0;
 
     -- Spread the picked rows over the held shards' room. A queue with no concurrency policy puts
@@ -31136,7 +31149,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[139] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[140] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31421,10 +31434,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (136, 'record the queue on full-tier task outcomes'),
   (137, 'index and count dashboard outcomes by state and queue'),
   (138, 'bound the dashboard activity lookup by task and attempt'),
-  (139, 'retry failed task group callback enqueues')
+  (139, 'retry failed task group callback enqueues'),
+  (140, 'claim past exhausted named budgets')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (139) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (140) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

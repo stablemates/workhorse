@@ -7,6 +7,19 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.4.2 to the next release
+
+Run `workhorse schema migrate`. The command applies migration 0141 and leaves the schema at version 140.
+This change does not raise the floor, so it stays 134. SQL protocol 5 does not change.
+
+| Migration                               | Schema | Change                           |
+| --------------------------------------- | ------ | -------------------------------- |
+| `0141-claim-past-exhausted-budgets.sql` | 140    | Retry without exhausted budgets. |
+
+The migration replaces the claim function and the checkpoint fork preview. Existing workers use
+the new claim rule after the migration commits. No task needs a new priority or a different queue.
+See [the policy window](architecture/lifecycle.md#key-limits-and-the-policy-window) for the search limit.
+
 ## Upgrade from 1.4.1 to 1.4.2
 
 Before migration, make any cleanup action safe to repeat with a late callback.

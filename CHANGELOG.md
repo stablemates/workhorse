@@ -22,6 +22,13 @@ The 0.x releases were a public beta, and any 0.x minor release could change beha
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## Unreleased
+
+If a full window of ready tasks starts nothing, a claim can retry once without exhausted named
+budgets. This lets a worker claim unrelated tasks in the same queue without a priority change.
+The retry checks up to 100 candidates among the first 1,000 ready tasks with a compatible route.
+Run `workhorse schema migrate` to apply migration 0141 (schema 140). SQL protocol 5 does not change.
+
 ## 1.4.2 — 2026-12-15
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

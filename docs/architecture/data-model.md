@@ -1966,6 +1966,7 @@ The preview in migration 0135 accepts only schema 134. Migration 0136 replaces i
 preview that accepts only schema 135. Migration 0137 installs the preview for schemas 136 and 137.
 Migration 0139 installs the preview for schema 138 only.
 Migration 0140 installs the preview for schema 139 only.
+Migration 0141 installs the preview for schema 140 only.
 This check prevents a new fork until a review confirms
 that the fork preserves the routing rules, admission rules and durable records of a new schema.
 
@@ -3288,7 +3289,8 @@ For a task that names a budget, the `claimed` event records the name, cost and w
 `details.claim_budget`. See [Claim budget](dashboard.md#claim-budget) for the limits on this record
 and the estimate for the full cost in task detail.
 
-Before it reads the clock, the claim samples up to 100 ready rows in priority order. For each
+Before it reads the clock, each round samples up to 100 ready rows in priority order. The
+[retry](lifecycle.md#key-limits-and-the-policy-window) omits exhausted budgets. For each
 distinct budget name in the sample, it takes the exclusive transaction advisory lock
 `workhorse:budget:<budget_name>` in name order. It cannot admit a task whose budget it did not lock.
 

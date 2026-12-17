@@ -3,6 +3,13 @@
 `stablemates-workhorse` gem versions and release notes live here. The gem carries the version the
 other SDKs carry, because every tag names one release of all of them.
 
+## Unreleased
+
+If a full window of ready tasks starts nothing, a claim can retry once without exhausted named
+budgets. This lets a worker claim unrelated tasks in the same queue without a priority change.
+The retry checks up to 100 candidates among the first 1,000 ready tasks with a compatible route.
+Use the Workhorse CLI from this release to apply migration 0141 (schema 140). SQL protocol 5 does not change.
+
 ## 1.4.2 — 2026-12-15
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

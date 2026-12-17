@@ -1372,15 +1372,15 @@ clock. See [`budget`](data-model.md#budget-and-budget_bucket).
   It can skip a blocked budget inside the same 100-row window.
 - Claims of unrelated budgets do not serialize.
 - A queue with no budget-named ready work takes no budget lock.
-- A claim that skips a saturated budget locks no ready row.
+- A claim locks no ready row that it skips because a budget is full.
 
 [Checkpoint permits](data-model.md#checkpoint-permits) share the budget lock and rate bucket
 with claims. They do not consume concurrency capacity.
 
 #### Key limits and the policy window
 
-If concurrency-key or rate-key limits apply, `claim_policy_batch_v3` inspects at most the first 100
-ready rows. It orders them by priority descending, FIFO sequence, and task identity. A claim with a
+If a key limit or a named budget applies, `claim_policy_batch_v3` checks up to 100 ready rows per
+round. It orders them by priority descending, FIFO sequence, and task identity. A claim with a
 task-type list inspects the first 100 rows of the listed types among the first 1,000 ready rows with a compatible route
 ([Task-type filter](#task-type-filter)). In this section, "the first 100 ready rows" means that
 window. It selects the
@@ -1391,8 +1391,15 @@ earliest candidate whose queue-scoped key has concurrency capacity and a rate to
 - The transaction consumes queue and key tokens only after its runtime update selects a candidate.
 - Competing worker processes serialize on each shard lock. Thus one durable token admits one start,
   even if claims overlap.
-- If the claim reads the full window and admits nothing, it returns null. The Worker then enters
-  its normal bounded empty-claim wait, not a claim loop.
+- From schema 140, if a full window admits nothing, the claim can retry once. It must hold a
+  budget lock for a budget with no free slot or less than one token. For the rest of the claim,
+  it excludes those budgets from the lock sample and the window. A missing lock alone does not
+  qualify. Neither does a full key or a cost above the burst. A positive token balance of at least
+  one token does not trigger a retry just because the first task costs more than the balance.
+- The retry selects up to 100 candidates among the first 1,000 route-compatible ready rows, even
+  without a task-type list. It applies the same filters, order and admission rules. It never waits
+  for another budget lock. If the retry admits nothing, the batch ends. Tasks beyond that bound
+  can still wait for earlier tasks to leave the ready state.
 
 That window reads without locking. `claim_policy_batch_v3` takes a row lock, with
 `FOR NO KEY UPDATE SKIP LOCKED`, only on the candidates that it admits. Thus, if a claim admits
@@ -1423,7 +1430,7 @@ it then computes the shard count and a home shard, `pg_backend_pid() % shards`. 
 `admission_shard` rows do not match that count, it calls `rebalance_admission_shards_v1` and holds
 every shard. The batch then runs rounds. Each round:
 
-1. Locks the budgets that the first 100 compatible ready rows name, in name order. Only a first round that did
+1. Locks the budgets in the [policy window](#key-limits-and-the-policy-window) in name order. Only a first round that did
    not rebalance waits for each lock. Any other round uses `pg_try_advisory_xact_lock` and skips a
    budget that it cannot lock. A queue with no ready row that names a budget skips this sample.
 2. In the first round, takes the first shard lock that it can get at once, starting at the home
@@ -1445,8 +1452,9 @@ every shard. The batch then runs rounds. Each round:
    first round can have skipped it. It then reads the shards again. The batch never counts a shard
    that another claim holds. Thus the batch never spends room that another claim can be spending. A
    round with no room ends the batch.
-6. Reads the first 100 admissible ready rows without locking, in priority, sequence, and
-   task-identity order. It computes each key's room from `max_active_per_key` and the key bucket. It
+6. Reads up to 100 ready rows without locking, in priority, sequence, and task-identity order.
+   On [retry](#key-limits-and-the-policy-window), it omits exhausted budgets before it takes those rows.
+   It computes each key's room from `max_active_per_key` and the key bucket. It
    skips a budget that the claim did not lock. For each locked budget, it skips rows whose cost
    exceeds the burst. Among otherwise eligible rows, the count through this row must fit the
    free slots under `budget.max_active`. The sum of costs through this row must fit the tokens in

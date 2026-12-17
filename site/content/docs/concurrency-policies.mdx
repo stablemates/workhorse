@@ -235,8 +235,7 @@ More detail: [Data model: Synchronization](https://github.com/stablemates/workho
 
 ## Keep a full key from blocking other work
 
-If the first ready tasks of a queue all have a full key, Workhorse does not stop at them. It looks
-further in the queue for work that it can admit.
+Workhorse can skip a full key to start work for another key.
 
 **Example.** `tenant-a` is full. Fifty more `tenant-a` tasks wait at the front of `mail`, and one
 `tenant-b` task waits after them.
@@ -245,10 +244,8 @@ further in the queue for work that it can admit.
 2. Workhorse passes over the fifty `tenant-a` tasks. They stay ready.
 3. Workhorse admits the `tenant-b` task.
 
-If one key is full, Workhorse can admit later ready work for a different key. Workhorse searches
-only a limited window of ready tasks, in [priority](/docs/priority) order and then in FIFO order.
-Thus, the cost of a claim does not increase with the number of tasks of a full key. A task after the
-end of the window waits until the window moves.
+Workhorse checks a limited window of ready tasks in [priority](/docs/priority) order, then FIFO
+order. If one full key fills the window, later tasks must wait for the window to move.
 
 `Queue.health()` reports a limited summary of each policy: the active capacity, the blocked ready
 work, and the number of full keys. Ready work that waits for a full policy appears as
@@ -261,9 +258,12 @@ beside a finished task, the dashboard labels the limits as the current policy of
 <details>
 <summary>Reference: policy window and health</summary>
 
-**Window.** With a per-key rule or a named budget, a claim inspects at most the first 100 ready
-rows. It orders them by priority descending, FIFO sequence, and task identity. It admits the
-earliest rows whose key has room. Passed-over rows stay ready and unlocked.
+**Window.** With a key limit or named budget, each round checks up to 100 ready rows in descending
+priority, then sequence and task ID order. Skipped rows stay ready and unlocked.
+
+From schema 140, a full window that admits nothing can trigger one retry. The claim excludes
+locked budgets with no free slot or less than one token. It searches only the first 1,000
+route-compatible ready rows. A second blocked window ends the claim.
 
 **`QueueHealth.concurrencyPolicies`.** Each entry has `namespace`, `queue`, `maxActive`, `active`,
 `available`, `blockedReady`, `maxActivePerKey`, `saturatedKeys`, and `highestKeyActive`. `capped`
@@ -425,18 +425,16 @@ A synchronization waits for each claim that admits work against a budget that it
 removes. Thus, a claim checks the room and charges the rate under one definition. A new definition
 applies from the next claim.
 
-A budget counts each valid lease once, even if the
-[cost per start](/docs/rate-limits#charge-a-different-cost-for-each-start) exceeds one token.
-If a lease expires, the budget gets its capacity back. A
-release wakes each queue that has ready work that names the budget. A claim passes over a full
-budget inside the same limited window that it uses for keys. Thus, other work in the queue
-continues.
+A valid lease uses one slot regardless of the
+[cost per start](/docs/rate-limits#charge-a-different-cost-for-each-start). Expiry frees the slot.
+A release wakes queues with ready work for that budget.
 
-If a worker asks for several tasks, it can get fewer tasks than the limits allow. Workhorse admits a
-batch in rounds. Each round ranks each ready task in its key and in its budget. A task with a
-limited key and a limited budget can get a key rank but miss its budget rank. Then the round leaves
-another task of that key waiting, although the key had room. Workhorse never admits more than a
-limit allows. A later round or claim can take the waiting task.
+If a document group uses all its budget slots and fills the window, a worker can look past it
+once. A notification behind the group can then start at the same priority.
+
+Each round of a batch ranks tasks by key and by budget. A task can take a key rank but miss its
+budget rank. Another task with that key can then wait until a later round or claim, even with a
+free slot. A batch can thus start fewer tasks than the limits allow.
 
 In TypeScript, `Queue.health()` reports each budget under `budgetPolicies`: its active count,
 blocked ready work and saturation. `Queue.budgetStatuses` returns the same data alone. The only label on the
@@ -460,7 +458,7 @@ At least one of `maxActive` and `rate` is required. One call accepts at most 10,
 for every name it defines or can prune, in name order. A claim holds the per-budget lock from
 admission to the bucket charge.
 
-**Claim.** A claim locks the budgets named by the first 100 ready rows, in name order. Only the
+**Claim.** Each round locks the budgets in its window of up to 100 rows, in name order. Only the
 first round of a batch waits for a budget lock. A budget the claim did not lock has no room for it.
 
 **Release.** `notify_budget_capacity_v1` wakes at most 100 waiting queues per release.

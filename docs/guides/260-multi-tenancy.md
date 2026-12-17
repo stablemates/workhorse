@@ -100,7 +100,7 @@ but no limit across queues. If the handler enqueues more work, give that work al
 
 - The dashboard wire validator accepts at most 20 selected tags.
 - `Admin.listTasks` has no tag filter.
-- The claim inspects at most the first 100 ready rows of the queue, in priority, sequence, and
+- Each round checks up to 100 ready rows of the queue in priority, sequence, and
   task-identity order. The rows of a saturated key stay in that window.
 - `sync_budgets_v1` accepts at most 10,000 definitions per call. On the benchmark host, one budget
   per tenant costs about 130 microseconds per tenant to synchronize.
@@ -215,8 +215,7 @@ each step.
 
 - `claim_v1` counts one key through `task_runtime_active_queue_key_expiry_idx`.
 - It counts one budget through `task_runtime_active_budget_expiry_idx`.
-- When a per-key limit or budget passes over saturated work, the claim inspects at most 100 ready
-  rows.
+- Each round checks up to 100 candidates. A claim can retry once without exhausted budgets.
 
 `pnpm benchmark:tenant-cardinality` loads one queue with 100 through 100,000 tenants. Each tenant
 has a key, a tag, and optionally its own budget. The queue has 80 saturated rows at the head of the

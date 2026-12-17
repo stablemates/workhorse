@@ -914,6 +914,7 @@ describe("schema installation", () => {
       { version: 137, description: "index and count dashboard outcomes by state and queue" },
       { version: 138, description: "bound the dashboard activity lookup by task and attempt" },
       { version: 139, description: "retry failed task group callback enqueues" },
+      { version: 140, description: "claim past exhausted named budgets" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

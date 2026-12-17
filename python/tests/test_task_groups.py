@@ -22,6 +22,7 @@ from workhorse import (
     AsyncWorker,
     Debounce,
     BatchHandlerItem,
+    BudgetDefinition,
     EnqueueOptions,
     EnqueueRequest,
     FastTierUnsupportedError,
@@ -222,6 +223,23 @@ def test_block_form_creates_nothing_when_the_block_raises(database_url: str) -> 
         with pytest.raises(RuntimeError, match="has not created"):
             builder.result
         assert connection.execute("SELECT count(*) FROM workhorse.task_group").fetchone() == (0,)
+
+
+def test_worker_runs_unrelated_work_behind_a_group_at_its_budget_limit(database_url: str) -> None:
+    with clients(database_url) as (connection, queue, _admin):
+        queue.sync_budgets("reports", [BudgetDefinition("documents", max_active=20)])
+        with queue.task_group() as builder:
+            builder.add([member("default", index, budget="documents") for index in range(250)])
+        assert len(claim(connection, "default", 20)) == 20
+        queue.enqueue("notify", "ready")
+
+    seen: list[object] = []
+    worker = Worker(worker_pool, worker_name="shared")
+    worker.handle("member", lambda payload, context: seen.append(payload))
+    worker.handle("notify", lambda payload, context: seen.append(payload))
+    assert worker.run_once() is True
+    assert seen == ["ready"]
+    assert worker.run_once() is False
 
 
 def test_a_callback_handler_reads_the_group_through_the_context(database_url: str) -> None:
