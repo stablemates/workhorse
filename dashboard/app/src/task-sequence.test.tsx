@@ -39,7 +39,7 @@ describe("task sequence", () => {
     expect(html.match(/<section aria-labelledby="[^"]+"/g)).toEqual([
       '<section aria-labelledby="task-input-heading"',
       '<section aria-labelledby="task-progress-heading"',
-      '<section aria-labelledby="interim-results-heading"',
+      '<section aria-labelledby="saved-checkpoints-heading"',
       '<section aria-labelledby="task-outcome-heading"',
     ]);
     expect(html).toContain("Copy the task input as JSON");
@@ -49,9 +49,12 @@ describe("task sequence", () => {
     expect(html).toContain(">false</dd>");
     expect(html).toContain(">null</dd>");
     expect(html.match(/aria-expanded="false"/g)).toHaveLength(3);
+    expect(html).toContain(">Reported progress<");
     expect(html).toContain("Not reported");
+    expect(html).toContain("No worker has reported progress for this task.");
     expect(html).toContain("0 checkpoints");
-    expect(html).toContain("Interim results show completed work");
+    expect(html).toContain(">Saved checkpoints<");
+    expect(html).toContain("Later attempts reuse the result");
     expect(html).toContain("No final outcome yet");
     expect(html).not.toContain("Final result");
   });
@@ -89,7 +92,7 @@ describe("task sequence", () => {
     });
     expect(html).toContain("No inventory");
     expect(html).toContain("This demo fails every attempt");
-    expect(html).not.toContain('aria-controls="interim-results-heading-details"');
+    expect(html).not.toContain('aria-controls="saved-checkpoints-heading-details"');
     expect(html).not.toContain('aria-controls="task-outcome-heading-details"');
   });
 
@@ -116,6 +119,8 @@ describe("task sequence", () => {
     });
     expect(html).not.toContain('aria-expanded="false"');
     expect(html).toContain("Revision 2");
+    expect(html).toContain("Each progress update replaces the previous one.");
+    expect(html).toContain("Copy the reported progress");
     expect(html).toContain("1 checkpoint");
     expect(html).toContain("archive");
     expect(html).toContain("Final result");

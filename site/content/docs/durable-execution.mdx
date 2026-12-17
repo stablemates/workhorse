@@ -294,7 +294,7 @@ before a wait idempotent. Or put the operation in a checkpoint, as the example d
 `welcome`.
 
 In the [checkpoint demo](https://demo.workhorse.run/production/tasks?type=demo.durable-checkpoint),
-open a task that succeeded after a retry. Compare `createdOnAttempt` in **Interim results** with
+open a task that succeeded after a retry. Compare `createdOnAttempt` in **Saved checkpoints** with
 `attempt` in **Outcome**. The handler used a result from the earlier attempt.
 
 To stop the handler, `ctx.sleep` and `ctx.sleepUntil` throw a control signal. Do not catch this
@@ -583,7 +583,7 @@ send the task ID, a colon and the checkpoint name as the provider idempotency ke
 5. A later replay returns the saved result without another charge, even if the rate or cost changed.
 
 In the [checkpoint permit demo](https://demo.workhorse.run/production/tasks?tags=checkpoint-permit),
-open a successful `demo.paginated-inventory` task. In **Interim results**, find the saved pages.
+open a successful `demo.paginated-inventory` task. In **Saved checkpoints**, find the saved pages.
 In **Outcome**, compare each page's `nextCursor` with the next page's `cursor`. When the task
 resumes, it uses the saved cursor instead of fetching the previous page again. The saved page
 keeps the earlier claim's `fence` and `fetchedAt` time.

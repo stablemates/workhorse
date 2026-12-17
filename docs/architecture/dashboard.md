@@ -1955,7 +1955,7 @@ If either event has expired, task detail can omit the worker filter. It does not
 
 #### Sections
 
-The drawer and task page show **Input**, **Latest progress**, **Interim results** and **Outcome** in order.
+The drawer and task page show **Input**, **Reported progress**, **Saved checkpoints** and **Outcome** in order.
 **Input** includes the accepted enqueue mode. For a simple object, the dashboard shows fields and keeps the JSON for copying.
 An empty progress, checkpoint or outcome row expands to explain what is missing.
 

@@ -372,7 +372,7 @@ The rates limit when work can start. They do not guarantee exact start times.
   **Execution since final claim** excludes the waits. **Attempt history** includes them in the
   elapsed time.
 
-  In **Interim results**, look for `fetch-page-1`, `fetch-page-2` and `fetch-page-3`. On each
+  In **Saved checkpoints**, look for `fetch-page-1`, `fetch-page-2` and `fetch-page-3`. On each
   new claim, the handler reuses saved pages without another charge. In **Outcome**, compare
   `fetchedAt` and `fence` in `pages`. Each saved page keeps the time and fence of its first fetch.
 
