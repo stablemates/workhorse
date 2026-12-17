@@ -1482,9 +1482,9 @@ the order in one queue only. It does not keep capacity for tasks with a lower pr
 <details>
 <summary>Reference: priority values and claim order</summary>
 
-| Option                    | Rule                                                       |
-| ------------------------- | ---------------------------------------------------------- |
-| `EnqueueOptions.priority` | An integer from 0 to 100 (`MAX_TASK_PRIORITY`). Default 0. |
+| Option                    | Rule                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `EnqueueOptions.priority` | An integer from -100 to 100 (`MIN_TASK_PRIORITY` to `MAX_TASK_PRIORITY`). Default 0. |
 
 Claim orders ready rows by:
 

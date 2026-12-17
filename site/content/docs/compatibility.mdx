@@ -301,9 +301,12 @@ stop the exporters during the upgrade.
 
 ### Upgrade from 1.4.2 to the next release
 
-Run `workhorse schema migrate` to apply migration 0141 (schema 140). The SDK floor stays at 134.
-SQL protocol 5 does not change. Existing workers can then [claim past exhausted budgets](/docs/concurrency-policies)
+Run `workhorse schema migrate` before deployment. Migrations 0141 through 0143 install schema 142.
+All SDKs require schema 142 and SQL protocol 5. Workers can [claim past exhausted budgets](/docs/concurrency-policies)
 without a priority change.
+
+Keep priorities at 0 or higher until you upgrade all workers, producers and dashboard hosts and
+reload open dashboards. Older hosts reject negative priorities in page cursors.
 
 ### Upgrade from 1.4.1 to 1.4.2
 
@@ -375,7 +378,7 @@ Callers that add group members or enqueue callbacks also need `SELECT (id)` on `
 Even a 1.3.x process can finish a group without its callback. Look for `callback_failed` with code `42501`.
 Before schema 139, a later grant does not retry the callback. Check for pending retries before you replace the work.
 
-Existing tasks do not gain fork tracking. Schemas 134 through 140 permit a new fork only when the installed preview supports the schema version.
+Existing tasks do not gain fork tracking. The fork preview must support the installed schema.
 
 ### Use the dashboard with a different release
 

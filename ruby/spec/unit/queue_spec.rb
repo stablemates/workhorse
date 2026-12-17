@@ -23,7 +23,7 @@ RSpec.describe Stablemates::Workhorse::Queue do
 
   it "raises ArgumentError for invalid options before any statement" do
     prefix = "enqueue request 1: invalid enqueue options: "
-    expect(refusal(priority: -1)).to eq("enqueue request 1: priority must be an Integer between 0 and 100")
+    expect(refusal(priority: -101)).to eq("enqueue request 1: priority must be an Integer between -100 and 100")
     expect(refusal(idempotency: W::Idempotency.new(key: "k"), throttle: W::Throttle.new(key: "k", window: 1)))
       .to eq("#{prefix}cannot combine idempotency, debounce, or throttle")
     expect(refusal(debounce: W::Debounce.new(key: "k", window: 1), run_at: Time.now))
@@ -300,7 +300,7 @@ RSpec.describe Stablemates::Workhorse::Queue do
       .to eq("#{prefix}scope must contain at most 256 UTF-8 bytes")
     expect(refusal(max_attempts: 101)).to eq("#{prefix}max attempts must be an Integer between 1 and 100")
     expect(refusal(max_attempts: 1.5)).to eq("#{prefix}max attempts must be an Integer between 1 and 100")
-    expect(refusal(priority: 101)).to eq("#{prefix}priority must be an Integer between 0 and 100")
+    expect(refusal(priority: 101)).to eq("#{prefix}priority must be an Integer between -100 and 100")
     expect(refusal(concurrency_key: "k" * 257)).to eq("#{prefix}concurrency key must contain at most 256 UTF-8 bytes")
     expect(refusal(budget: "b" * 257)).to eq("#{prefix}budget must contain at most 256 UTF-8 bytes")
     expect(refusal(tags: Array.new(21, "t"))).to start_with("#{prefix}tags must be an Array of at most 20 Strings")

@@ -294,11 +294,31 @@ function isCheckReplacement(code: string): boolean {
   return !/\b(?:DROP|RENAME)\b/i.test(match[3]!);
 }
 
+function isStagedPriorityWidening(code: string, nextStep: string): boolean {
+  const normalized = code.replaceAll(/\s+/g, " ");
+  const match =
+    /^ALTER TABLE workhorse\.(task|task_runtime|fast_task_runtime|schedule_definition) DROP CONSTRAINT \1_priority_check, ADD CONSTRAINT \1_priority_check CHECK \(priority BETWEEN -100 AND 100\) NOT VALID$/.exec(
+      normalized,
+    );
+  if (!match) return false;
+  const table = match[1];
+  return splitSqlStatements(nextStep).some(
+    (statement) =>
+      statementCode(statement) ===
+      `ALTER TABLE workhorse.${table} VALIDATE CONSTRAINT ${table}_priority_check`,
+  );
+}
+
 /** The statements of a non-contract migration body that remove or rename a released object. */
-function findSubtractiveStatements(body: string): string[] {
+function findSubtractiveStatements(body: string, nextStep = ""): string[] {
   return splitSqlStatements(body)
     .map(statementCode)
-    .filter((code) => subtractiveStatement.test(code) && !isCheckReplacement(code))
+    .filter(
+      (code) =>
+        subtractiveStatement.test(code) &&
+        !isCheckReplacement(code) &&
+        !isStagedPriorityWidening(code, nextStep),
+    )
     .map((code) => code.replaceAll(/\s+/g, " ").slice(0, 80));
 }
 
@@ -310,6 +330,21 @@ ALTER TABLE workhorse.policy
 
   it("accepts a CHECK replaced in place within one statement", () => {
     expect(findSubtractiveStatements(replacement)).toEqual([]);
+  });
+
+  it("requires the wider priority check and validation on the same table in the next step", () => {
+    const widen = `ALTER TABLE workhorse.task DROP CONSTRAINT task_priority_check,
+      ADD CONSTRAINT task_priority_check CHECK (priority BETWEEN -100 AND 100) NOT VALID;`;
+    const validate = "ALTER TABLE workhorse.task VALIDATE CONSTRAINT task_priority_check;";
+    expect(findSubtractiveStatements(widen, validate)).toEqual([]);
+    expect(findSubtractiveStatements(widen)).toHaveLength(1);
+    expect(
+      findSubtractiveStatements(
+        widen,
+        validate.replace("workhorse.task", "workhorse.task_runtime"),
+      ),
+    ).toHaveLength(1);
+    expect(findSubtractiveStatements(widen.replace("AND 100", "AND 99"), validate)).toHaveLength(1);
   });
 
   it.each([
@@ -776,7 +811,12 @@ describe("schema migrations", () => {
         continue;
       }
       if (declared.kind === "contract") continue;
-      for (const statement of findSubtractiveStatements(body))
+      const next = SCHEMA_MIGRATIONS.find((candidate) => candidate.fromVersion === step.toVersion);
+      const validation =
+        next && body.includes("DROP CONSTRAINT")
+          ? await readFile(path.join(repository, "sql", "migrations", next.file), "utf8")
+          : "";
+      for (const statement of findSubtractiveStatements(body, validation))
         offenders.push(`${file}: ${statement}`);
     }
     expect(offenders).toEqual([]);

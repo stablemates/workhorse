@@ -1237,11 +1237,14 @@ describe("enqueue contracts", () => {
   });
 
   it("persists bounded priority and claims higher priorities before FIFO peers", async () => {
+    const firstBackground = await queue.enqueue("first-background", null, { priority: -100 });
     const ids = await queue.enqueueMany([
       { type: "normal", payload: { order: 1 } },
       { type: "urgent-first", payload: { order: 2 }, options: { priority: 100 } },
       { type: "urgent-second", payload: { order: 3 }, options: { priority: 100 } },
       { type: "background", payload: { order: 4 }, options: { priority: 1 } },
+      { type: "second-background", payload: null, options: { priority: -100 } },
+      { type: "below-default", payload: null, options: { priority: -1 } },
     ]);
 
     await expect(admin.getTask(ids[1]!)).resolves.toMatchObject({ priority: 100 });
@@ -1268,15 +1271,20 @@ describe("enqueue contracts", () => {
       priority: 0,
     });
 
-    await expect(queue.enqueue("invalid-low-priority", null, { priority: -1 })).rejects.toThrow(
-      "priority must be an integer between 0 and 100",
+    await expect(queue.claimMany("background-worker", 3)).resolves.toMatchObject([
+      { id: ids[5], priority: -1 },
+      { id: firstBackground, priority: -100 },
+      { id: ids[4], priority: -100 },
+    ]);
+    await expect(queue.enqueue("invalid-low-priority", null, { priority: -101 })).rejects.toThrow(
+      "priority must be an integer between -100 and 100",
     );
     await expect(queue.enqueue("invalid-high-priority", null, { priority: 101 })).rejects.toThrow(
-      "priority must be an integer between 0 and 100",
+      "priority must be an integer between -100 and 100",
     );
     await expect(
       queue.enqueue("invalid-decimal-priority", null, { priority: 1.5 }),
-    ).rejects.toThrow("priority must be an integer between 0 and 100");
+    ).rejects.toThrow("priority must be an integer between -100 and 100");
   });
 
   it("stores the default for a zero maxAttempts and a zero idempotency TTL", async () => {
@@ -1348,7 +1356,7 @@ describe("enqueue contracts", () => {
     } as const;
     // The types reject some of these combinations, so the casts reach the runtime checks.
     const refused = [
-      [{ priority: -1 }, "priority must be an integer"],
+      [{ priority: -101 }, "priority must be an integer"],
       [{ runAt: new Date(Number.NaN) }, "Invalid time value"],
       [{ deadline: new Date(Number.NaN) }, "Invalid time value"],
       [

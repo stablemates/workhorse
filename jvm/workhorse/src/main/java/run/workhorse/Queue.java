@@ -1972,7 +1972,7 @@ public final class Queue {
     input.put("type", checkTaskType ? NameSizeLimitException.checkTaskType(type) : type);
     // An option check passes UNCHECKED_PAYLOAD, so it does not call the codec.
     input.put("payload", payload instanceof UncheckedPayload ? null : tree(payload, "payload"));
-    input.put("priority", range(priority, 0, 100, "priority"));
+    input.put("priority", range(priority, -100, 100, "priority"));
     input.put("concurrencyKey", optionalBytes(concurrencyKey, MAX_NAME_BYTES, "concurrency key"));
     input.put(
         "maxAttempts",

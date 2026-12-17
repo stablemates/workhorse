@@ -115,7 +115,7 @@ SyncInventoryJob.perform_later("sku-1")
 
 `perform_all_later` enqueues its jobs in atomic chunks.
 
-A priority must be nil or an Integer from 0 through 100. If the priority has a different value, the
+A priority must be nil or an Integer from -100 through 100. If the priority has a different value, the
 adapter raises `ActiveJob::EnqueueError`. Active Job records that error as the `enqueue_error` of
 the job.
 

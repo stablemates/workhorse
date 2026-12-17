@@ -3350,7 +3350,7 @@
             {
               "value": {
                 "promotionLagMs": 10000,
-                "schemaVersion": 140,
+                "schemaVersion": 142,
                 "terminalCleanupBacklogMs": 21600000
               }
             }
@@ -3604,7 +3604,7 @@
                 "key": "c"
               },
               "concurrencyKey": "c",
-              "priority": 0
+              "priority": -100
             },
             {
               "queue": "protocol-batch-admission",
@@ -3671,7 +3671,7 @@
               }
             },
             {
-              "priority": 0,
+              "priority": -100,
               "payload": {
                 "key": "c"
               }
@@ -4072,7 +4072,7 @@
               "queue": "protocol-filter-fast",
               "type": "protocol.filter-handled",
               "payload": {},
-              "priority": 0
+              "priority": -100
             },
             {
               "queue": "protocol-filter-fast",
@@ -4111,7 +4111,7 @@
             },
             {
               "task_type": "protocol.filter-handled",
-              "priority": 0
+              "priority": -100
             }
           ]
         }

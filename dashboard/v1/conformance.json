@@ -22334,7 +22334,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -24861,7 +24861,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -24950,7 +24950,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -25035,7 +25035,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -25120,7 +25120,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -25205,7 +25205,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           },
@@ -25303,7 +25303,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           }
@@ -25384,7 +25384,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           }
@@ -25460,7 +25460,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           }
@@ -25536,7 +25536,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 140
+                "schemaVersion": 142
               }
             }
           }
@@ -25792,7 +25792,7 @@
           "id": "tasks-integers-with-exponents",
           "procedure": "tasks",
           "request": null,
-          "requestText": "{\"json\":{\"page\":1e0,\"pageSize\":0.5e2,\"priority\":10E-1,\"queue\":\"conformance-number-reading\"}}",
+          "requestText": "{\"json\":{\"page\":1e0,\"pageSize\":0.5e2,\"priority\":-10E-1,\"queue\":\"conformance-number-reading\"}}",
           "expect": {
             "status": 200,
             "body": {
@@ -25809,7 +25809,7 @@
                 "worker": null,
                 "hasMore": false,
                 "pageSize": 50,
-                "priority": 1,
+                "priority": -1,
                 "taskType": null,
                 "capturedAt": {
                   "$type": "timestamp"

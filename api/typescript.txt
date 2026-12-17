@@ -198,6 +198,7 @@ const MINIMUM_POSTGRES_MAJOR
 const MINIMUM_PROTOCOL_VERSION
 const MINIMUM_SCHEMA_VERSION
 const MIN_PROGRESS_UPDATE_INTERVAL_MS
+const MIN_TASK_PRIORITY
 type MaintenancePhase
 interface MaintenancePhaseResult
 interface MaintenancePolicy
@@ -578,6 +579,7 @@ const dashboardTaskGroupEventLimit
 const dashboardTaskGroupPageSizes
 const dashboardTaskGroupStateFilters
 const dashboardTaskPriorityMax
+const dashboardTaskPriorityMin
 const dashboardTaskSorts
 const dashboardTaskValueKinds
 function hasDashboardIdempotencyEvidence
@@ -796,6 +798,7 @@ const dashboardTaskGroupEventLimit
 const dashboardTaskGroupPageSizes
 const dashboardTaskGroupStateFilters
 const dashboardTaskPriorityMax
+const dashboardTaskPriorityMin
 const dashboardTaskSorts
 const dashboardTaskValueKinds
 function hasDashboardIdempotencyEvidence
@@ -3821,7 +3824,7 @@ type DurableStateWait = {
 
 interface EnqueueBaseOptions {
   queue?: string;
-  /** Dispatch rank from 0 through 100. Higher values are claimed first. */
+  /** Dispatch rank from -100 through 100. Higher values are claimed first. */
   priority?: number;
   /** Queue-scoped application group used by durable concurrency admission. */
   concurrencyKey?: string;
@@ -4200,7 +4203,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 140;
+const MAXIMUM_SCHEMA_VERSION = 142;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4282,9 +4285,11 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 134;
+const MINIMUM_SCHEMA_VERSION = 142;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
+
+const MIN_TASK_PRIORITY = -100;
 
 type MaintenanceLoopCadences = DashboardMaintenanceLoopCadences;
 
@@ -5329,7 +5334,7 @@ interface ScheduledTask {
   type: string;
   payload: Json;
   queue?: string;
-  /** Dispatch rank from 0 through 100. Higher values are claimed first. */
+  /** Dispatch rank from -100 through 100. Higher values are claimed first. */
   priority?: number;
   concurrencyKey?: string;
   maxAttempts?: number;
@@ -6238,7 +6243,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 140;
+const WORKHORSE_SCHEMA_VERSION = 142;
 
 const WORKHORSE_VERSION = "1.4.2";
 
@@ -7429,6 +7434,8 @@ const dashboardTaskGroupPageSizes: readonly [25, 50, 100];
 const dashboardTaskGroupStateFilters: readonly ["all", "open", "sealed", "finished"];
 
 const dashboardTaskPriorityMax = 100;
+
+const dashboardTaskPriorityMin = -100;
 
 const dashboardTaskSorts: readonly ["updated", "priority"];
 

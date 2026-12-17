@@ -854,7 +854,7 @@
         },
         "priority": {
           "type": "integer",
-          "minimum": 0,
+          "minimum": -100,
           "maximum": 100,
           "required": false
         },
@@ -6982,7 +6982,7 @@
           "branches": [
             {
               "type": "integer",
-              "minimum": 0,
+              "minimum": -100,
               "maximum": 100
             },
             {
@@ -7453,7 +7453,7 @@
         },
         "cursor.priority": {
           "type": "integer",
-          "minimum": 0,
+          "minimum": -100,
           "maximum": 100,
           "required": false
         },
@@ -7501,7 +7501,7 @@
           "branches": [
             {
               "type": "integer",
-              "minimum": 0,
+              "minimum": -100,
               "maximum": 100
             },
             {

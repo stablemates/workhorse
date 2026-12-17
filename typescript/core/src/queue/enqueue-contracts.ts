@@ -39,6 +39,7 @@ import {
   MAX_TASK_CONTRACT_SENSITIVE_KEYS,
   MAX_TASK_DEPENDENCIES,
   MAX_TASK_PRIORITY,
+  MIN_TASK_PRIORITY,
   MAX_TASK_TYPE_BYTES,
   MAX_TASK_VALUE_MAX_BYTES,
 } from "../types.js";
@@ -500,8 +501,10 @@ function coalescingKey(mode: { key: string } | undefined): string | undefined {
 
 export function validateTaskPriority(value: number | undefined): number {
   if (value === undefined) return 0;
-  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_TASK_PRIORITY) {
-    throw new RangeError(`priority must be an integer between 0 and ${MAX_TASK_PRIORITY}`);
+  if (!Number.isSafeInteger(value) || value < MIN_TASK_PRIORITY || value > MAX_TASK_PRIORITY) {
+    throw new RangeError(
+      `priority must be an integer between ${MIN_TASK_PRIORITY} and ${MAX_TASK_PRIORITY}`,
+    );
   }
   return value;
 }

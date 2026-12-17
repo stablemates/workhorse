@@ -9,7 +9,7 @@
       },
       "options": {
         "queue": "protocol-contract",
-        "priority": 70,
+        "priority": -100,
         "concurrencyKey": "acct-1",
         "budget": "vendor-api",
         "maxAttempts": 3,
@@ -32,7 +32,7 @@
         "account": "acct-1",
         "active": true
       },
-      "priority": 70,
+      "priority": -100,
       "contractVersion": null,
       "payloadMaxBytes": 1048576,
       "resultMaxBytes": 1048576,

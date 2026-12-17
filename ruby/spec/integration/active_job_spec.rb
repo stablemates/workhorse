@@ -353,8 +353,10 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
     expect(task_row(default.provider_job_id).values_at("queue_name", "priority")).to eq([@queue_name, "7"])
     expect(task_row(typed.provider_job_id).values_at("queue_name", "priority")).to eq(["#{@queue_name}-other", "100"])
     expect(refused).to be(false)
-    expect(AjPriorityJob.new.tap { |job| job.priority = -1 }.enqueue).to be(false)
-    expect(task_count).to eq(1)
+    expect(AjPriorityJob.new.tap { |job| job.priority = -101 }.enqueue).to be(false)
+    background = AjPriorityJob.set(priority: -100).perform_later
+    expect(task_row(background.provider_job_id).fetch("priority")).to eq("-100")
+    expect(task_count).to eq(2)
   end
 
   it "records enqueue_error when perform_later refuses a priority" do
@@ -362,7 +364,7 @@ RSpec.describe "Active Job adapter against PostgreSQL" do
     expect(job.enqueue).to be(false)
     expect(job.successfully_enqueued?).to be(false)
     expect(job.enqueue_error).to be_a(ActiveJob::EnqueueError)
-    expect(job.enqueue_error.message).to include("priority must be nil or an Integer from 0 through 100")
+    expect(job.enqueue_error.message).to include("priority must be nil or an Integer from -100 through 100")
     expect(job.provider_job_id).to be_nil
     expect(task_count).to eq(0)
   end

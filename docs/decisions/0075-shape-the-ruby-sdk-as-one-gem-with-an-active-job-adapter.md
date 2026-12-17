@@ -6,7 +6,8 @@
   (the gem declares `logger`, which Ruby 4.0 no longer ships as a default gem)
   and [SM-1485](https://linear.app/stablemates/issue/SM-1485)
   (no test loads the gem beside Sitrox's `workhorse`); the 2026-12-10 amendment below (the Ruby
-  worker emits no `workhorse.heartbeat` span)
+  worker emits no `workhorse.heartbeat` span); [ADR 0146](0146-allow-negative-task-priorities.md)
+  (Active Job accepts negative priorities)
 - **Related:** [ADR 0018](0018-framework-neutral-dashboard-host.md),
   [ADR 0021](0021-no-framework-integration-packages.md),
   [ADR 0023](0023-language-sdks-and-http-boundaries.md),
@@ -696,7 +697,7 @@ Job coverage is rejected below, and so are an adapter-only SDK and an enqueue-on
 | `set(wait:)`, `set(wait_until:)`      | `enqueue_at` sets `run_at` from the `Float` epoch                                                          |
 | `perform_all_later`                   | `enqueue_all` runs `enqueue_many` in atomic chunks of at most 1,000 jobs, of either format                 |
 | `queue_as`                            | `queue`                                                                                                    |
-| `queue_with_priority`, `priority`     | `priority`, passed through unchanged from 0 through 100. Otherwise it raises `ActiveJob::EnqueueError`     |
+| `queue_with_priority`, `priority`     | `priority`, passed through unchanged from -100 through 100. Otherwise it raises `ActiveJob::EnqueueError`  |
 | `provider_job_id`                     | the Workhorse task ID, set at enqueue and at execution                                                     |
 | `job_id` and job class                | the tags `active_job_id:<job_id>` and `active_job:<class>`. The class tag is omitted beyond 100 characters |
 | `executions`, typed job               | the Workhorse attempt number minus one before `perform` runs                                               |

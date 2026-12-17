@@ -115,7 +115,7 @@ RSpec.describe "Queue client operations against PostgreSQL" do
       task: W::ScheduledTask.new(task_type: "ping", payload: {}, priority: 101))
     expect { queue.sync_schedules(namespace, [invalid], prune: false) }
       .to raise_error(ArgumentError,
-        "schedule definition 1: invalid schedule definition: priority must be an Integer between 0 and 100")
+        "schedule definition 1: invalid schedule definition: priority must be an Integer between -100 and 100")
   end
 
   it "applies the current contract to synced schedules" do

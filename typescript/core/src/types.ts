@@ -174,7 +174,7 @@ export interface EnqueueIdempotencyConflictDetails {
 /** Options shared by every enqueue ingress mode. */
 interface EnqueueBaseOptions {
   queue?: string;
-  /** Dispatch rank from 0 through 100. Higher values are claimed first. */
+  /** Dispatch rank from -100 through 100. Higher values are claimed first. */
   priority?: number;
   /** Queue-scoped application group used by durable concurrency admission. */
   concurrencyKey?: string;
@@ -384,6 +384,7 @@ export const MAX_EXTERNAL_WAITS_PER_TASK = 1_000;
 export const MAX_EXTERNAL_WAIT_TIMEOUT_MS = 604_800_000;
 /** Maximum actionable signal or human-decision rows returned in one page. */
 export const MAX_EXTERNAL_WAIT_LIST_SIZE = 1_000;
+export const MIN_TASK_PRIORITY = -100;
 /** Highest accepted task priority. Priority zero is the default. */
 export const MAX_TASK_PRIORITY = 100;
 /** Default namespace for enqueue idempotency keys whose caller omits an explicit scope. */

@@ -49,15 +49,16 @@ have the same value.
 Priority sets the order of ready tasks only. In step 1, the earlier reminders continue to run. A
 task with a future `runAt` waits until that time, and then its priority applies.
 
-The priority values in the example belong to your application, not to Workhorse. Workhorse accepts
-any integer in the allowed range.
+Use a negative priority for work that can wait. For example, set the invoice scan priority to -1.
+Leave ordinary reminders at the default of 0. Workers claim ready reminders before the scan, even if the scan arrived first.
+If reminders keep arriving, the scan can wait indefinitely.
 
 <details>
 <summary>Reference: priority values and claim order</summary>
 
-| Option                    | Rule                                                       |
-| ------------------------- | ---------------------------------------------------------- |
-| `EnqueueOptions.priority` | An integer from 0 to 100 (`MAX_TASK_PRIORITY`). Default 0. |
+| Option                    | Rule                                                                                 |
+| ------------------------- | ------------------------------------------------------------------------------------ |
+| `EnqueueOptions.priority` | An integer from -100 to 100 (`MIN_TASK_PRIORITY` to `MAX_TASK_PRIORITY`). Default 0. |
 
 Higher values dispatch first. Claim orders ready rows by:
 
@@ -89,7 +90,7 @@ await queue.syncSchedules("billing", [
     task: {
       type: "invoice.scan",
       payload: null,
-      priority: priorities.background,
+      priority: -1,
     },
   },
 ]);
@@ -98,12 +99,13 @@ await queue.syncSchedules("billing", [
 <details>
 <summary>Reference: where priority is accepted</summary>
 
-| Surface                   | Field                                               | Rule                |
-| ------------------------- | --------------------------------------------------- | ------------------- |
-| `Queue.enqueue` and batch | `EnqueueOptions.priority`                           | 0 to 100, default 0 |
-| Recurring schedules       | `ScheduledTask.priority`                            | 0 to 100, default 0 |
-| Go                        | `EnqueueOptions.Priority`, `ScheduledTask.Priority` | 0 to 100, default 0 |
-| .NET                      | `EnqueueOptions.Priority`, `ScheduledTask.Priority` | 0 to 100, default 0 |
+| Surface                   | Field                                               | Rule                   |
+| ------------------------- | --------------------------------------------------- | ---------------------- |
+| `Queue.enqueue` and batch | `EnqueueOptions.priority`                           | -100 to 100, default 0 |
+| Recurring schedules       | `ScheduledTask.priority`                            | -100 to 100, default 0 |
+| Go                        | `EnqueueOptions.Priority`, `ScheduledTask.Priority` | -100 to 100, default 0 |
+| Python, Rust, Ruby, JVM   | `priority`                                          | -100 to 100, default 0 |
+| .NET                      | `EnqueueOptions.Priority`, `ScheduledTask.Priority` | -100 to 100, default 0 |
 
 - `enqueue_batch_v1` rejects the whole batch when the priority of any member is outside the range.
 - `fire_schedule_v1` copies the stored priority of the definition into each occurrence task.
@@ -232,17 +234,17 @@ The System page groups the ready tasks of each queue by priority. It shows the a
 task in each group. For example, the oldest urgent task in `billing` is a few seconds old. The
 oldest ordinary task is ten minutes old. This shows that urgent work starves the ordinary work.
 
-The task list can sort tasks with the highest priority first. Each task row shows a priority above
-the default. Task details show the stored priority.
+The task list can sort tasks with the highest priority first. Each task row shows a flag
+for a nonzero priority. Task details show the stored priority.
 
 <details>
 <summary>Reference: dashboard priority surfaces</summary>
 
-- The task list accepts a `priority` filter from 0 to 100 and a `sort` of `updated` or `priority`.
+- The dashboard API accepts a `priority` filter from -100 to 100 and a `sort` of `updated` or `priority`.
   The default sort is `updated`.
 - The `priority` sort orders by priority descending, then `updated_at` descending, then task
   identity descending.
-- A task row shows the priority as `P<n>` when it is above the default.
+- A task row shows the priority in a flag when it is not zero.
 - `dashboard_system_v1` groups ready rows by `queue_name` and `priority`. Each
   `DashboardSystemQueueRow.priorityBacklog` entry returns `priority`, `ready`, and `oldestReadyMs`,
   ordered by priority descending.

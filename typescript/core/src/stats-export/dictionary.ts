@@ -558,7 +558,7 @@ export const STATS_EXPORT_DICTIONARY: StatsExportDictionary = {
         priority: setting(
           "none",
           "task",
-          "The task priority, 0 to 100.",
+          "The task priority, -100 to 100.",
           "In an other row: several values. Never null in a top row.",
         ),
         budget: setting(

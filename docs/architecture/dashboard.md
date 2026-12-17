@@ -853,7 +853,7 @@ Before the backend calls the function, the wire validator applies these limits:
 | `page`                       | at most `dashboardPageMax`, 100   |
 | selected tags                | at most 20 values                 |
 | each search or string filter | at most 200 characters            |
-| `priority`                   | null, or 0 through 100            |
+| `priority`                   | null, or -100 through 100         |
 | `sort`                       | `updated` (default) or `priority` |
 
 #### Task indicators

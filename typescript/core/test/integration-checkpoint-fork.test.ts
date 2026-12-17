@@ -30,7 +30,7 @@ const buckets = async () => (await pool.query("SELECT * FROM workhorse.budget_bu
 async function sourceTask(cost?: number) {
   const id = await queue.enqueue("receipt", input, {
     maxAttempts: 1,
-    priority: 83,
+    priority: -100,
     tags: ["payment"],
     ...(cost === undefined ? {} : { budget, budgetCost: cost }),
   });
@@ -306,7 +306,7 @@ describe("checkpoint fork", () => {
       budget,
       budgetCost: 3,
       maxAttempts: 1,
-      priority: 83,
+      priority: -100,
     });
     let operations = 0;
     const operation = () => ++operations;
@@ -539,7 +539,7 @@ describe("checkpoint fork", () => {
     expect(await admin.getTask(target)).toMatchObject({
       state: "ready",
       currentAttempt: 1,
-      priority: 83,
+      priority: -100,
       tags: ["payment"],
       payload: input,
     });
@@ -575,6 +575,7 @@ describe("checkpoint fork", () => {
     expect((await admin.getRedriveLineage(id)).records).toEqual([]);
     const redrive = await admin.redrive(id, audit);
     expect(redrive.status).toBe("redriven");
+    await expect(admin.getTask(redrive.targetTaskId!)).resolves.toMatchObject({ priority: -100 });
     expect(await admin.getCheckpoint(redrive.targetTaskId!, checkpoint)).toBeNull();
   });
 
