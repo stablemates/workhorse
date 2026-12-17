@@ -330,6 +330,9 @@ New queue defaults do not apply. The first claim starts attempt 1 with a fresh e
 An elapsed deadline prevents a claim even if it elapsed during the insert. The successor starts
 without checkpoints, progress, waits, children or attempt history.
 
+`continue_as_new_v1` refuses a compensation source or cleanup task, an unfinished checkpoint
+retry or an undecided update. The successor inherits no published state, receipts or retry counts.
+
 The successor keeps the exact task type and handler version. If the task has no version, a
 versioned worker does not add one. A task with a version needs a matching worker at every
 generation. See [handler versions](../parity.md#handler-versions).
@@ -952,6 +955,72 @@ promotion makes the same logical attempt claimable with a new fence. Maintenance
 availability bound wake latency. There is no exact wall-clock guarantee. Queue health reports the
 number of sleeping and overdue waits plus the next durable wake target.
 
+### Checkpoint retries
+
+A checkpoint retry repeats one operation without spending another task attempt. Use a full-tier
+task with a handler version, outside a batch. Use read committed isolation. Do not mix checkpoint
+permits and checkpoint retries on the same task, even for different names.
+
+1. Call `checkpoint_retry_v1` with `start`, the active worker and fence, a checkpoint name and
+   the input fingerprint. Use 1 to 200 characters for the name. Set 1 to 100 starts, including
+   the first, and a fixed delay of 1 to 31,536,000,000 ms.
+2. For `existing`, return the stored value. Only `execute` authorizes the operation. Workhorse
+   counts that start before the operation. A crash can consume a start without a saved result.
+3. On success, save the checkpoint with the same fingerprint and fence. On an ordinary operation
+   error only, call `checkpoint_retry_v1` with `fail`. Do not do this for cancellation, suspension,
+   a stale claim or a failed checkpoint write. If a write has an unknown result, do not repeat the
+   operation locally.
+4. For `scheduled`, suspend. `schedule_wait_v2` has already set a new timer. Do not sleep or set
+   a second timer. The next claim replays the handler in the same attempt. For `exhausted`,
+   propagate the operation error. If `start` returns `exhausted`, do not run the operation.
+   An unhandled start refusal for exhaustion, changed input or a changed policy ends the task
+   without another attempt. A task retry cannot change the stored policy or restore a start.
+
+The counter survives task retries. A second start on the same fence can return `in_flight`.
+A failure without a matching start returns `not_started`. Changes to the input or policy return
+`input_conflict` or `policy_conflict`. Each task has at most 100 retry names. Each retry timer
+counts against the same 1,000 `task_wait` rows as ordinary timers. Either limit can give
+`limit_exceeded`. No refusal authorizes a start.
+
+### Compensation
+
+A compensation requests cleanup if a full-tier task with a handler version fails or ends canceled.
+For example, a handler can register a request to release stock before it reserves the stock.
+
+1. Before the external call or the first retry start, call `register_task_compensation_v1` at
+   read committed with the active worker and fence. Supply the checkpoint name, input fingerprint
+   and cleanup request. Use only `queue`, `type`, `payload` and an optional `handlerVersion`.
+   The queue must use the full tier. Each name and version takes 1 to 256 UTF-8 bytes. The JSONB
+   payload takes at most 1,048,576 bytes as PostgreSQL text.
+   Registration copies the source task's `payload_redact_keys` into the cleanup request.
+   Keep sensitive values under the same top-level keys. Operator reads omit these keys even
+   after Workhorse prunes the source. The cleanup handler receives the full payload.
+   If the source has payload redaction keys, Workhorse records cleanup handler errors as
+   `RedactedTaskError`.
+2. Proceed only for `registered` or `existing`. The name takes 1 to 200 characters. The first
+   registration fixes the position, fingerprint and request. A changed registration or a first
+   registration after a checkpoint save or retry start gives `conflict`. A task can register
+   100 compensations. The next gives `full`. A cleanup task cannot register another compensation.
+3. On each claim, wait for registration to finish before you call the checkpoint. Supply the
+   same input, even if it is JSON null. If the input differs or is missing, the handler context
+   refuses the checkpoint before it runs the operation.
+4. Use the same business key on every start of the operation. Use a different, stable key for the
+   reversal. The operation can fail before the provider sees it, or finish after cleanup starts.
+   Make cleanup safe in both cases. Workhorse cannot guarantee either external effect.
+
+On a `failed` or `canceled` outcome, `activate_task_compensations_v1` records pending cleanup
+in the outcome transaction. Success, a retry and a cancellation request alone do not trigger it.
+A [purge](data-model.md#queue-purge) that deletes a task writes no outcome. Cancel or terminate
+the source instead. Deletion of the source cannot discard cleanup that is already pending.
+
+At read committed, `tick_v1` calls `dispatch_task_compensations_v1` independently of the source
+worker. Keep ticks running. Each tick tries up to 8 entries. The function accepts a limit of 1 to
+32 and uses a 50 ms lock timeout. It enqueues in reverse registration order for each source.
+It does not wait for a cleanup task to finish. Execution order can differ. If enqueue fails,
+Workhorse records the SQLSTATE and defers that source. The delay starts at 5 seconds and doubles
+after each failure up to 3,600 seconds. Other sources can proceed.
+Check the destination queue and the tick role's grants before the next dispatch.
+
 ### Permit suspension
 
 A [checkpoint permit](data-model.md#checkpoint-permits) can suspend a full-tier task outside a
@@ -1099,6 +1168,46 @@ An overdue row adds the critical `overdue-external-waits` reason until the deadl
 materializes it. `WorkhorseMetricsObserver` exports `workhorse.wait.pending`,
 `workhorse.wait.overdue`, and `workhorse.wait.delivery.rejected` by queue and the bounded `signal`
 or `human` kind only.
+
+### Published state and task updates
+
+A handler publishes a JSON value for callers to read and decides requests to change it. Use a
+full-tier task with a handler version. Use read committed isolation for writes. Authorize callers
+in the application. The actor identifies a caller but does not give permission.
+
+1. On each claim, call `publish_task_state_v1` with the same initial state. The first publication
+   starts at revision 0. A repeat preserves the latest value and revision. A changed initial value
+   gives `conflict`. `get_task_state_v1` returns a row only for the current published fence on an
+   active, unexpired claim without a cancellation request. A wait, a lost lease or a terminal
+   outcome gives no row. This is not a read of progress or handler memory.
+2. Call `request_task_update_v1` with the task ID, exact handler version, stable request UUID,
+   authenticated actor and input. Use 1 to 200 characters without surrounding spaces for the actor.
+   A new request needs a live publication or a matching pending receive for that publication.
+   Otherwise it can return `unavailable`. A route mismatch gives `stale`. A matching repeat returns
+   the retained status. A changed actor or input for the same UUID gives `conflict`.
+3. Call `receive_task_update_v1` with a stable receive ID of 1 to 200 characters without surrounding
+   spaces. The private mailbox shares the [signal inbox](data-model.md#signal-inbox) limits.
+   Plain signals cannot send or consume updates. No existing application mailbox name changes.
+   If no update is ready, `waiting` suspends the task until delivery or the earlier of the task
+   deadline and 7 days. A deadline ends the task, not just the receive.
+4. For `delivered`, use the request ID and actor from the delivery, never from the input. Decide
+   requests in order. A new receive before the previous decision gives `out_of_order`. On replay,
+   skip a decision that already reports `applied` or `rejected`.
+5. Call `acknowledge_task_update_v1` with the same receive ID, request ID, current revision,
+   decision, state and result. A missing delivery on this fence gives `not_delivered`. `applied`
+   replaces the state and increments the revision. JSON `null` is a value. For `rejected`, pass
+   SQL NULL for the state. Rejection keeps the state and revision. Both decisions require a JSON
+   result and commit with the receipt. A changed decision on replay or a wrong revision gives `conflict`.
+
+Read `get_task_update_v1` by task ID and request UUID, even after the claim ends. An undecided
+request is `pending` until cancellation or a terminal outcome. It then reads `closed` with reason
+`canceled`, `failed` or `finished`. A decision keeps its status and result. Deleting the task
+removes the receipts. A missing receipt does not authorize a new request.
+
+Each task can keep 64 receipts, including decided requests. A new request at this limit gives
+`full`. Reservations and deliveries also count toward the 1,000 inbox rows per task. A new row
+above that limit gives `limit_exceeded`. State, input and result each use at most 65,536 bytes
+as PostgreSQL JSONB text.
 
 ### Human decision suspension
 
@@ -3415,6 +3524,24 @@ JavaScript by force. External effects stay at least once. A handler should obser
 stop starting new effects, and use provider idempotency, outbox/inbox, or compensation.
 `requestedBy` is only audit attribution. The calling application or operator layer owns
 authorization.
+
+#### Termination
+
+Use `terminate_task_v1` when an operator must close a full-tier task without waiting for the
+handler. No handler version is necessary. Authorize the operator first. At read committed, supply
+the task ID, actor (1 to 200 characters), reason (1 to 2,000 characters) and stable request ID
+(1 to 512 UTF-8 bytes).
+
+The function locks the runtime row. For inactive work it calls `cancel_v1`. For active work it
+removes the runtime, writes a `canceled` outcome, closes the attempt and records a `canceled`
+event with `source = termination`. Late writes from the former owner fail. The process can still
+run and make external calls. Termination does not undo them.
+
+The outcome keeps the first cancellation time, actor and reason if a request was pending.
+`task_termination` records the operator's separate request. The first success returns `terminated`.
+The same request returns `replayed`. A changed actor or reason with the same ID gives
+`request_conflict`. A different ID or another terminal outcome gives `already_terminal`.
+A fast-tier task gives `unsupported`. A missing task gives `not_found`.
 
 #### Races with terminal transitions
 

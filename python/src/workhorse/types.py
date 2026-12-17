@@ -32,6 +32,23 @@ type SignalDeliveryStatus = Literal[
     "delivered", "duplicate", "not_waiting", "already_delivered", "stale", "not_found"
 ]
 type InboxSignalStatus = Literal["accepted", "duplicate", "stale", "not_found", "limit_exceeded"]
+type TerminationStatus = Literal[
+    "terminated", "replayed", "request_conflict", "already_terminal", "unsupported", "not_found"
+]
+type TaskUpdateRequestStatus = Literal[
+    "pending",
+    "applied",
+    "rejected",
+    "closed",
+    "conflict",
+    "unavailable",
+    "invalid",
+    "full",
+    "stale",
+    "limit_exceeded",
+    "not_found",
+]
+type TaskUpdateDecision = Literal["applied", "rejected"]
 type HumanWaitCompletionStatus = Literal[
     "completed", "duplicate", "not_waiting", "already_completed", "stale", "not_found"
 ]
@@ -334,6 +351,51 @@ class AsyncCancellationToken:
 
 
 @dataclass(frozen=True)
+class CompensationRequest:
+    """A cleanup task to enqueue if the original task fails or is canceled."""
+
+    queue: str
+    type: str
+    payload: Json
+    handler_version: str | None = None
+
+
+@dataclass(frozen=True)
+class CompensationRegistration:
+    """The immutable place of a cleanup task in the registration order."""
+
+    status: Literal["registered", "existing"]
+    position: int
+
+
+@dataclass(frozen=True)
+class PublishedTaskState:
+    """The state that a handler published and its current revision."""
+
+    state: Json
+    revision: int
+
+
+@dataclass(frozen=True)
+class TaskUpdateReceipt:
+    """The current status of one request, including its result or closure reason."""
+
+    status: Literal["pending", "applied", "rejected", "closed"]
+    result: Json
+    reason: Literal["canceled", "failed", "finished"] | None
+
+
+@dataclass(frozen=True)
+class TaskUpdateDelivery:
+    """Use the request ID and actor from this record, not from the input."""
+
+    status: Literal["delivered", "applied", "rejected"]
+    request_id: str
+    requested_by: str
+    input: Json
+
+
+@dataclass(frozen=True)
 class CheckpointPermit:
     """Charge this named budget before the checkpoint operation starts (ADR 0137)."""
 
@@ -342,9 +404,22 @@ class CheckpointPermit:
 
 
 @dataclass(frozen=True)
+class _CheckpointRetry:
+    max_starts: int
+    delay_ms: int
+
+    def __post_init__(self) -> None:
+        if type(self.max_starts) is not int or not 1 <= self.max_starts <= 100:
+            raise ValueError("max_starts must be an integer between 1 and 100")
+        if type(self.delay_ms) is not int or not 1 <= self.delay_ms <= 31_536_000_000:
+            raise ValueError("delay_ms must be an integer between 1 and 31536000000")
+
+
+@dataclass(frozen=True)
 class _CheckpointFlight:
     fingerprint: str | None
     metered: bool
+    retry: _CheckpointRetry | None = None
     result: Future[Json] = field(default_factory=Future)
 
 
@@ -358,7 +433,9 @@ class _PreparedCheckpoint:
 class _WorkerCheckpoint[Operation, Result]:
     """Keep the three-argument callback of a context that an application constructs."""
 
-    call: Callable[[str, Operation, Json | _NoInput, CheckpointPermit | None], Result]
+    call: Callable[
+        [str, Operation, Json | _NoInput, CheckpointPermit | None, _CheckpointRetry | None], Result
+    ]
     prepare: (
         Callable[
             [
@@ -368,6 +445,7 @@ class _WorkerCheckpoint[Operation, Result]:
                 CheckpointPermit | None,
                 CancellationToken,
                 _CheckpointFlight | None,
+                _CheckpointRetry | None,
             ],
             _PreparedCheckpoint,
         ]
@@ -376,7 +454,7 @@ class _WorkerCheckpoint[Operation, Result]:
     check_fence: Callable[[str], None] | None = None
 
     def __call__(self, name: str, operation: Operation, input: Json | _NoInput) -> Result:
-        return self.call(name, operation, input, None)
+        return self.call(name, operation, input, None, None)
 
 
 @dataclass(frozen=True)
@@ -707,6 +785,10 @@ def _continuation_unsupported(*_arguments: object) -> Never:
     raise TypeError("This handler context does not support continuation")
 
 
+def _task_action_unsupported(*_arguments: object) -> Never:
+    raise TypeError("This handler context does not support this task action")
+
+
 @dataclass(frozen=True)
 class HandlerContext:
     task: ClaimedTask
@@ -747,6 +829,69 @@ class HandlerContext:
         default=_receive_signal_unsupported, repr=False
     )
     _continue_as_new: Callable[[Json], Never] = field(default=_continuation_unsupported, repr=False)
+    _register_compensation: Callable[[str, Json, CompensationRequest], CompensationRegistration] = (
+        field(default=_task_action_unsupported, repr=False)
+    )
+    _publish_task_state: Callable[[Json], None] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _get_task_state: Callable[[], PublishedTaskState | None] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _receive_update: Callable[[str], TaskUpdateDelivery] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _acknowledge_update: Callable[
+        [str, str, int, TaskUpdateDecision, Json | _NoInput, Json], TaskUpdateDecision
+    ] = field(default=_task_action_unsupported, repr=False)
+
+    def register_compensation(
+        self, name: str, input: Json, cleanup: CompensationRequest
+    ) -> CompensationRegistration:
+        """Register before external work. Keep a stable business key and a distinct reversal key.
+
+        The tick enqueues cleanup tasks in reverse order. It does not order their execution.
+        """
+        return self._register_compensation(name, input, cleanup)
+
+    def publish_task_state(self, initial: Json) -> None:
+        """Publish on every claim. The same initial state preserves later revisions."""
+        self._publish_task_state(initial)
+
+    def get_task_state(self) -> PublishedTaskState | None:
+        """Read the current published state and revision, if available."""
+        return self._get_task_state()
+
+    def receive_update(self, receive_id: str) -> TaskUpdateDelivery:
+        """Suspend until delivery. On replay, do not apply an already decided update again."""
+        return self._receive_update(receive_id)
+
+    def acknowledge_update(
+        self,
+        receive_id: str,
+        request_id: str,
+        *,
+        revision: int,
+        decision: TaskUpdateDecision,
+        result: Json,
+        state: Json | _NoInput = _NoInput.NO_INPUT,
+    ) -> TaskUpdateDecision:
+        """Record the result with the new state. Omit state for rejection. None is JSON null."""
+        return self._acknowledge_update(receive_id, request_id, revision, decision, state, result)
+
+    def retry_checkpoint(
+        self,
+        name: str,
+        input: Json,
+        max_starts: int,
+        delay_ms: int,
+        operation: Callable[[], _TJson],
+    ) -> _TJson:
+        """Run an idempotent operation with durable waits. Task retries do not reset the limit."""
+        if not isinstance(self._checkpoint, _WorkerCheckpoint):
+            raise TypeError("This handler context does not support checkpoint retries")
+        retry = _CheckpointRetry(max_starts, delay_ms)
+        return cast(_TJson, self._checkpoint.call(name, operation, input, None, retry))
 
     def continue_as_new(self, payload: Json) -> Never:
         self._continue_as_new(payload)
@@ -793,7 +938,7 @@ class HandlerContext:
         if permit is not None:
             if not isinstance(self._checkpoint, _WorkerCheckpoint):
                 raise TypeError("This handler context does not support checkpoint permits")
-            return cast(_TJson, self._checkpoint.call(name, operation, input, permit))
+            return cast(_TJson, self._checkpoint.call(name, operation, input, permit, None))
         return cast(_TJson, self._checkpoint(name, operation, input))
 
     def sleep(self, name: str, duration_ms: int) -> None:
@@ -911,6 +1056,71 @@ class AsyncHandlerContext:
     _continue_as_new: Callable[[Json], Awaitable[Never]] = field(
         default=_continuation_unsupported, repr=False
     )
+    _register_compensation: Callable[
+        [str, Json, CompensationRequest], Awaitable[CompensationRegistration]
+    ] = field(default=_task_action_unsupported, repr=False)
+    _publish_task_state: Callable[[Json], Awaitable[None]] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _get_task_state: Callable[[], Awaitable[PublishedTaskState | None]] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _receive_update: Callable[[str], Awaitable[TaskUpdateDelivery]] = field(
+        default=_task_action_unsupported, repr=False
+    )
+    _acknowledge_update: Callable[
+        [str, str, int, TaskUpdateDecision, Json | _NoInput, Json], Awaitable[TaskUpdateDecision]
+    ] = field(default=_task_action_unsupported, repr=False)
+
+    async def register_compensation(
+        self, name: str, input: Json, cleanup: CompensationRequest
+    ) -> CompensationRegistration:
+        """Register before external work. Keep a stable business key and a distinct reversal key.
+
+        The tick enqueues cleanup tasks in reverse order. It does not order their execution.
+        """
+        return await self._register_compensation(name, input, cleanup)
+
+    async def publish_task_state(self, initial: Json) -> None:
+        """Publish on every claim. The same initial state preserves later revisions."""
+        await self._publish_task_state(initial)
+
+    async def get_task_state(self) -> PublishedTaskState | None:
+        """Read the current published state and revision, if available."""
+        return await self._get_task_state()
+
+    async def receive_update(self, receive_id: str) -> TaskUpdateDelivery:
+        """Suspend until delivery. On replay, do not apply an already decided update again."""
+        return await self._receive_update(receive_id)
+
+    async def acknowledge_update(
+        self,
+        receive_id: str,
+        request_id: str,
+        *,
+        revision: int,
+        decision: TaskUpdateDecision,
+        result: Json,
+        state: Json | _NoInput = _NoInput.NO_INPUT,
+    ) -> TaskUpdateDecision:
+        """Record the result with the new state. Omit state for rejection. None is JSON null."""
+        return await self._acknowledge_update(
+            receive_id, request_id, revision, decision, state, result
+        )
+
+    async def retry_checkpoint(
+        self,
+        name: str,
+        input: Json,
+        max_starts: int,
+        delay_ms: int,
+        operation: Callable[[], Awaitable[_TJson]],
+    ) -> _TJson:
+        """Run an idempotent operation with durable waits. Task retries do not reset the limit."""
+        if not isinstance(self._checkpoint, _WorkerCheckpoint):
+            raise TypeError("This handler context does not support checkpoint retries")
+        retry = _CheckpointRetry(max_starts, delay_ms)
+        return cast(_TJson, await self._checkpoint.call(name, operation, input, None, retry))
 
     async def continue_as_new(self, payload: Json) -> Never:
         await self._continue_as_new(payload)
@@ -957,7 +1167,7 @@ class AsyncHandlerContext:
         if permit is not None:
             if not isinstance(self._checkpoint, _WorkerCheckpoint):
                 raise TypeError("This handler context does not support checkpoint permits")
-            return cast(_TJson, await self._checkpoint.call(name, operation, input, permit))
+            return cast(_TJson, await self._checkpoint.call(name, operation, input, permit, None))
         return cast(_TJson, await self._checkpoint(name, operation, input))
 
     async def sleep(self, name: str, duration_ms: int) -> None:
@@ -1199,6 +1409,8 @@ __all__ = [
     "ChildSucceeded",
     "ChildTaskRequest",
     "ClaimedTask",
+    "CompensationRegistration",
+    "CompensationRequest",
     "ConcurrencyPolicy",
     "ConcurrencyPolicyDefinition",
     "Debounce",
@@ -1216,6 +1428,7 @@ __all__ = [
     "InboxSignalStatus",
     "Json",
     "NonReplaceableReason",
+    "PublishedTaskState",
     "QueueHealth",
     "RateLimit",
     "RateLimitPolicy",
@@ -1253,7 +1466,12 @@ __all__ = [
     "TaskProgress",
     "TaskState",
     "TaskTypeContracts",
+    "TaskUpdateDecision",
+    "TaskUpdateDelivery",
+    "TaskUpdateReceipt",
+    "TaskUpdateRequestStatus",
     "TaskWait",
     "TerminalPolicy",
+    "TerminationStatus",
     "Throttle",
 ]

@@ -82,6 +82,18 @@ task returns the stored result instead of running the code again.
 _Avoid_: Durable step, checkpointed step, named step, completed step, workflow step, step result,
 sub-task, memoized call
 
+**Checkpoint retry**:
+A new start of one checkpoint operation after a durable wait. Workhorse counts starts across
+attempts of the same task. The wait does not start a new attempt.
+
+**Compensation**:
+A cleanup task that a handler registers before an operation. If the source task fails or ends
+canceled, Workhorse schedules the cleanup for dispatch. The cleanup must tolerate a missing effect.
+
+**Termination**:
+An operator action that ends a full-tier task as canceled without waiting for the handler to stop.
+It prevents later writes from that claim. It does not stop the process.
+
 **Named budget**:
 A policy that can limit concurrency, rate, or both across queues. Tasks that name the same budget
 share its limits.
@@ -155,6 +167,14 @@ that mailbox. A mailbox and a legacy signal wait cannot share a name on the same
 **Receive ID**:
 The name of one receive within a task. It identifies the same mailbox and signal on each replay,
 even when the attempt or worker changes. It is not the sender's idempotency key.
+
+**Published state**:
+A JSON value and revision that a handler makes available during its current claim. It is separate
+from task progress and the task outcome.
+
+**Task update**:
+A request for a handler to change its published state. A receipt records the decision and result
+for the request ID. A plain signal does not request a decision.
 
 **Public beta**:
 A usable 0.x Workhorse release for evaluation and early production adoption. A minor release may

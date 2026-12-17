@@ -4,7 +4,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
+from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast, get_args
 
 from ._compatibility import (
     assert_async_compatible as _assert_async_compatible,
@@ -20,7 +20,11 @@ from ._drivers import (
     SyncExecutor as _SyncExecutor,
 )
 from ._protocol import _timestamp
-from ._statements import SQL_STATEMENTS as _SQL_STATEMENTS, DriverStatement as _DriverStatement
+from ._statements import (
+    SQL_STATEMENTS as _SQL_STATEMENTS,
+    STATEMENTS as _STATEMENTS,
+    DriverStatement as _DriverStatement,
+)
 from ._task_groups import (
     CANCEL as _CANCEL_TASK_GROUP,
     GET as _GET_TASK_GROUP,
@@ -57,6 +61,7 @@ from .types import (
     TaskProgress,
     TaskState,
     TaskWait,
+    TerminationStatus,
 )
 
 if TYPE_CHECKING:
@@ -466,6 +471,13 @@ class Admin(_AdminOperations):
             self._sync_rows(_LIST_DEAD_LETTERS, _dead_letter_parameters(value))
         )
 
+    def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus:
+        """Cancel a full-tier task and fence late writes. This does not stop the process."""
+        _validate_audit(audit)
+        _assert_sync_compatible(self._executor)
+        parameters = (task_id, audit.actor, audit.reason, audit.request_id)
+        return _termination_status(self._sync_rows(_STATEMENTS.terminate_task, parameters))
+
     def redrive(self, source_task_id: str, audit: AdminAudit) -> RedriveResult:
         _assert_sync_compatible(self._executor)
         _validate_audit(audit)
@@ -777,6 +789,13 @@ class AsyncAdmin(_AdminOperations):
             await self._async_rows(_LIST_DEAD_LETTERS, _dead_letter_parameters(value))
         )
 
+    async def terminate_task(self, task_id: str, audit: AdminAudit) -> TerminationStatus:
+        """Cancel a full-tier task and fence late writes. This does not stop the process."""
+        _validate_audit(audit)
+        await _assert_async_compatible(self._executor)
+        parameters = (task_id, audit.actor, audit.reason, audit.request_id)
+        return _termination_status(await self._async_rows(_STATEMENTS.terminate_task, parameters))
+
     async def redrive(self, source_task_id: str, audit: AdminAudit) -> RedriveResult:
         await _assert_async_compatible(self._executor)
         _validate_audit(audit)
@@ -1067,6 +1086,13 @@ def _optional_policy(row: _Row) -> RetryPolicy | None:
 
 def _queue_history(row: _Row) -> QueueHistory:
     return QueueHistory(bool(row["record_attempts"]), bool(row["record_claims"]))
+
+
+def _termination_status(rows: list[_Row]) -> TerminationStatus:
+    status = _one(rows, "workhorse.terminate_task_v1")["status"]
+    if status not in get_args(TerminationStatus.__value__):
+        raise RuntimeError(f"Unexpected termination status: {status}")
+    return cast(TerminationStatus, status)
 
 
 def _validate_audit(audit: AdminAudit) -> None:

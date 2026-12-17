@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.Timeout
 import org.junit.jupiter.api.extension.ExtendWith
 import run.workhorse.Admin
+import run.workhorse.AdminAudit
 import run.workhorse.BatchHandlerOutcome
 import run.workhorse.BatchOptions
 import run.workhorse.BatchSucceeded
@@ -36,6 +37,12 @@ import run.workhorse.LeaseLostException
 import run.workhorse.Queue
 import run.workhorse.ShutdownIncompleteException
 import run.workhorse.TaskCheckpoint
+import run.workhorse.TaskCompensation
+import run.workhorse.TaskUpdateDecision
+import run.workhorse.TaskUpdateDelivery
+import run.workhorse.TaskUpdateReceipt
+import run.workhorse.TaskUpdateStatus
+import run.workhorse.TerminationStatus
 import run.workhorse.Worker
 import run.workhorse.WorkhorseTelemetry
 import run.workhorse.spring.JacksonJsonCodec
@@ -74,6 +81,59 @@ class SuspendWorkerDatabaseTest {
   private fun enqueue(taskType: String, payload: Any?): UUID = runBlocking {
     val options = EnqueueOptions.builder().queue(queueName).build()
     queue.enqueueSuspend(taskType, payload, options).taskId
+  }
+
+  @Test
+  fun suspendUpdatesAndTerminationRespectTheCallersTransaction() = runBlocking {
+    val options = EnqueueOptions.builder().queue(queueName).handlerVersion("v1").build()
+    val id = queue.enqueueSuspend("order", null, options).taskId
+    val request = UUID.randomUUID()
+    val worker =
+      worker("kotlin-update") {
+        handleVersioned<Any?>("order", "v1") { context, _ ->
+          context.registerCompensation("reserve", 42, TaskCompensation(queueName, "release", 42))
+          context.publishTaskState("reserved")
+          val update = context.receiveUpdate("approve")
+          check(update.status() == TaskUpdateDelivery.Status.DELIVERED)
+          check(update.requestId() == request && update.requestedBy() == "ops")
+          val current = checkNotNull(queue.getTaskStateSuspend(id))
+          context.acknowledgeUpdate(
+            "approve",
+            request,
+            current.revision(),
+            TaskUpdateDecision.APPLIED,
+            "approved",
+            update.input(),
+          )
+          "done"
+        }
+      }
+    assertTrue(worker.runOnce())
+    assertEquals("scheduled", state(id).state)
+    ScratchDatabase.connect().use { connection ->
+      connection.autoCommit = false
+      assertEquals(
+        TerminationStatus.TERMINATED,
+        admin.terminateTaskSuspend(id, AdminAudit("ops", "stop", "stop-1"), connection),
+      )
+      connection.rollback()
+      assertEquals(
+        TaskUpdateStatus.PENDING,
+        queue.requestTaskUpdateSuspend(id, "v1", request, "ops", "yes", connection),
+      )
+      assertEquals(
+        TaskUpdateReceipt.Status.PENDING,
+        queue.getTaskUpdateSuspend(id, request, connection)?.status(),
+      )
+      assertNull(queue.getTaskUpdateSuspend(id, request))
+      connection.commit()
+    }
+    assertTrue(worker.runOnce())
+    assertEquals("succeeded", state(id).state)
+    assertEquals(
+      TaskUpdateReceipt(TaskUpdateReceipt.Status.APPLIED, "yes", null),
+      queue.getTaskUpdateSuspend(id, request),
+    )
   }
 
   @Test

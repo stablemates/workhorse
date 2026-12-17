@@ -299,6 +299,28 @@ func TestFastTaskContextRejectsDurableFeatures(t *testing.T) {
 			_, err := handler.Checkpoint("step", func() (any, error) { return 1, nil })
 			return err
 		}},
+		{"checkpoints", func(handler *workhorse.HandlerContext) error {
+			_, err := handler.RetryCheckpoint("step", nil, 2, time.Second, func() (any, error) { return 1, nil })
+			return err
+		}},
+		{"task compensation", func(handler *workhorse.HandlerContext) error {
+			_, err := handler.RegisterCompensation("step", nil, workhorse.CompensationRequest{Queue: "full", Type: "reverse"})
+			return err
+		}},
+		{"task updates", func(handler *workhorse.HandlerContext) error {
+			return handler.PublishTaskState(nil)
+		}},
+		{"task updates", func(handler *workhorse.HandlerContext) error {
+			_, err := handler.GetTaskState()
+			return err
+		}},
+		{"task updates", func(handler *workhorse.HandlerContext) error {
+			_, err := handler.ReceiveUpdate("first")
+			return err
+		}},
+		{"task updates", func(handler *workhorse.HandlerContext) error {
+			return handler.AcknowledgeUpdate("first", handler.Task.ID, 0, workhorse.TaskUpdateApplied, nil, nil)
+		}},
 		{"progress", func(handler *workhorse.HandlerContext) error {
 			_, err := handler.SetProgress(map[string]any{"done": 1})
 			return err

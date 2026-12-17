@@ -3747,6 +3747,10 @@ public final class Worker implements AutoCloseable {
       if (current instanceof ConflictException conflict) {
         return conflict;
       }
+      if (current instanceof OperationRefusedException refusal
+          && List.of("input_conflict", "policy_conflict", "exhausted").contains(refusal.status())) {
+        return refusal;
+      }
       if (current instanceof LimitExceededException limit
           && CHILD_OPERATIONS.contains(limit.operation())) {
         return limit;
@@ -5102,6 +5106,11 @@ public final class Worker implements AutoCloseable {
 
   boolean batchHandler(String type) {
     return coordinators.containsKey(type);
+  }
+
+  boolean versionedHandler(String type) {
+    Registration registration = handlers.get(type);
+    return registration != null && registration.version != null;
   }
 
   private <T> T permitStatement(SqlBody<T> body) {

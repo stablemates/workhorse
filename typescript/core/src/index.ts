@@ -103,7 +103,22 @@ export type {
   PurgeIdempotencyConflictDetails,
   RunTaskNowResult,
   RunTaskNowStatus,
+  TerminateTaskStatus,
 } from "./admin.js";
+export { DurableOperationError } from "./queue/durable-operations.js";
+export type {
+  AcknowledgeTaskUpdateStatus,
+  CheckpointRetryResult,
+  CompensationRegistration,
+  CompensationRequest,
+  PublishedTaskState,
+  PublishTaskStateStatus,
+  ReceiveTaskUpdateResult,
+  RequestTaskUpdateStatus,
+  TaskUpdateDecision,
+  TaskUpdateDelivery,
+  TaskUpdateReceipt,
+} from "./queue/durable-operations.js";
 export type { QueueHistorySettings, QueueTier } from "./queue/queue-administration.js";
 export {
   CheckpointPermitConflictError,

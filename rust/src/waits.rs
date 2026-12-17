@@ -12,7 +12,7 @@ use crate::sql_catalogue_generated as sql;
 use crate::value_size::jsonb_text_bytes;
 use crate::{Error, HandlerContext, Operation};
 
-const MAX_SLEEP: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+pub(crate) const MAX_SLEEP: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 const MAX_WAIT_TIMEOUT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const MAX_HUMAN_CONTEXT_BYTES: usize = 65_536;
 
@@ -210,7 +210,7 @@ fn wait_timeout(timeout: Option<Duration>) -> Result<Option<i64>, Error> {
     timeout.map(|timeout| whole_millis(timeout, MAX_WAIT_TIMEOUT, "wait timeout")).transpose()
 }
 
-fn whole_millis(duration: Duration, max: Duration, label: &str) -> Result<i64, Error> {
+pub(crate) fn whole_millis(duration: Duration, max: Duration, label: &str) -> Result<i64, Error> {
     if duration.subsec_nanos() % 1_000_000 != 0 || duration.is_zero() || duration > max {
         return Err(Error::invalid(format!(
             "{label} must be whole milliseconds between 1ms and {max:?}"

@@ -18,6 +18,20 @@ public class NamedOperationException : WorkhorseException
     public string Name { get; }
 }
 
+/// <summary>PostgreSQL refused a durable operation with a specific status.</summary>
+public sealed class OperationRefusedException : NamedOperationException
+{
+    /// <summary>An exception for the operation, its name and the refusal status.</summary>
+    public OperationRefusedException(string operation, string name, string status)
+        : base(operation, name, $"was refused: {status}")
+    {
+        Status = status;
+    }
+
+    /// <summary>The status from PostgreSQL, such as <c>policy_conflict</c> or <c>exhausted</c>.</summary>
+    public string Status { get; }
+}
+
 /// <summary>A named primitive received a different request under its retained identity.</summary>
 public class ConflictException : NamedOperationException
 {

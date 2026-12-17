@@ -2,19 +2,13 @@
   "formatVersion": 1,
   "protocolVersion": 5,
   "schema": {
-    "installedVersion": 142,
-    "minimumVersion": 142,
-    "maximumVersion": 142,
+    "installedVersion": 143,
+    "minimumVersion": 143,
+    "maximumVersion": 143,
     "baselineVersion": 6
   },
-  "supportedClientProtocol": {
-    "minimumVersion": 5,
-    "maximumVersion": 5
-  },
-  "limits": {
-    "defaultTaskValueMaxBytes": 1048576,
-    "maxEnqueueBatchSize": 1000
-  },
+  "supportedClientProtocol": { "minimumVersion": 5, "maximumVersion": 5 },
+  "limits": { "defaultTaskValueMaxBytes": 1048576, "maxEnqueueBatchSize": 1000 },
   "fixtureCoverage": {
     "requests": [
       "keyed-enqueue-request",
@@ -360,6 +354,51 @@
       "name": "complete_human_wait_v1",
       "arity": 5,
       "contract": "SELECT status, result, completed_at, completed_by FROM workhorse.complete_human_wait_v1($1::uuid, $2::text, $3::jsonb, $4::text, $5::text)"
+    },
+    {
+      "name": "register_task_compensation_v1",
+      "arity": 6,
+      "contract": "SELECT status, \"position\" FROM workhorse.register_task_compensation_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::jsonb)"
+    },
+    {
+      "name": "checkpoint_retry_v1",
+      "arity": 8,
+      "contract": "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::integer, $7::bigint, $8::text)"
+    },
+    {
+      "name": "publish_task_state_v1",
+      "arity": 4,
+      "contract": "SELECT workhorse.publish_task_state_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS status"
+    },
+    {
+      "name": "get_task_state_v1",
+      "arity": 1,
+      "contract": "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)"
+    },
+    {
+      "name": "request_task_update_v1",
+      "arity": 5,
+      "contract": "SELECT workhorse.request_task_update_v1($1::uuid, $2::text, $3::uuid, $4::text, $5::jsonb) AS status"
+    },
+    {
+      "name": "get_task_update_v1",
+      "arity": 2,
+      "contract": "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)"
+    },
+    {
+      "name": "receive_task_update_v1",
+      "arity": 4,
+      "contract": "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text)"
+    },
+    {
+      "name": "acknowledge_task_update_v1",
+      "arity": 9,
+      "contract": "SELECT workhorse.acknowledge_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::uuid, $6::integer, $7::text, $8::jsonb, $9::jsonb) AS status"
+    },
+    {
+      "name": "terminate_task_v1",
+      "arity": 4,
+      "contract": "SELECT workhorse.terminate_task_v1($1::uuid, $2::text, $3::text, $4::text) AS status"
     }
   ],
   "views": [
@@ -1601,6 +1640,69 @@
       "arity": 4,
       "contract": "SELECT group_id, recorded_pending, pending, action FROM workhorse.repair_task_group_drift_v1($1::integer, $2::text, $3::text, $4::text)",
       "catalogues": ["admin"]
+    },
+    {
+      "name": "register_task_compensation_v1",
+      "pythonBinding": "register_task_compensation",
+      "arity": 6,
+      "contract": "SELECT status, \"position\" FROM workhorse.register_task_compensation_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::jsonb)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "checkpoint_retry_v1",
+      "pythonBinding": "checkpoint_retry",
+      "arity": 8,
+      "contract": "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::integer, $7::bigint, $8::text)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "publish_task_state_v1",
+      "pythonBinding": "publish_task_state",
+      "arity": 4,
+      "contract": "SELECT workhorse.publish_task_state_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS status",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "get_task_state_v1",
+      "pythonBinding": "get_task_state",
+      "arity": 1,
+      "contract": "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "request_task_update_v1",
+      "pythonBinding": "request_task_update",
+      "arity": 5,
+      "contract": "SELECT workhorse.request_task_update_v1($1::uuid, $2::text, $3::uuid, $4::text, $5::jsonb) AS status",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "get_task_update_v1",
+      "pythonBinding": "get_task_update",
+      "arity": 2,
+      "contract": "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "receive_task_update_v1",
+      "pythonBinding": "receive_task_update",
+      "arity": 4,
+      "contract": "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text)",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "acknowledge_task_update_v1",
+      "pythonBinding": "acknowledge_task_update",
+      "arity": 9,
+      "contract": "SELECT workhorse.acknowledge_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::uuid, $6::integer, $7::text, $8::jsonb, $9::jsonb) AS status",
+      "catalogues": ["protocol"]
+    },
+    {
+      "name": "terminate_task_v1",
+      "pythonBinding": "terminate_task",
+      "arity": 4,
+      "contract": "SELECT workhorse.terminate_task_v1($1::uuid, $2::text, $3::text, $4::text) AS status",
+      "catalogues": ["protocol"]
     }
   ]
 }

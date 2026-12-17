@@ -28,7 +28,9 @@ use crate::task_groups::{TaskGroupContext, TaskGroupLink};
 use crate::{CancelReason, CancellationToken, ClaimedTask, Error, HandlerError, Operation};
 
 mod permit;
+mod retry;
 pub use permit::CheckpointPermit;
+pub use retry::{CompensationRegistration, CompensationStatus, CompensationTask};
 
 /// The fenced task, its cancellation and its durable operations for one handler invocation.
 ///
@@ -51,6 +53,7 @@ struct Durable {
     continued: AtomicBool,
     calls: InFlight<Error>,
     checkpoints: InFlight<HandlerError>,
+    compensation_inputs: Mutex<HashMap<String, String>>,
     permits: permit::Gate,
     task_group: OnceCell<Option<TaskGroupLink>>,
     /// Prepares the requests a member task adds to its group, with this invocation's contracts.
@@ -89,6 +92,7 @@ impl HandlerContext {
             continued: AtomicBool::new(false),
             calls: InFlight::default(),
             checkpoints: InFlight::new(inputs_agree),
+            compensation_inputs: Mutex::default(),
             permits: permit::Gate::default(),
             task_group: OnceCell::new(),
             group_enqueue,
@@ -184,6 +188,13 @@ impl HandlerContext {
     {
         // An overlapping call with one name joins the call in flight if their inputs agree.
         let request = fingerprint.clone().unwrap_or_default();
+        if let Some(registered) =
+            self.inner.compensation_inputs.lock().unwrap_or_else(PoisonError::into_inner).get(name)
+        {
+            if registered != &request {
+                return Err(self.input_conflict(name, registered, &request));
+            }
+        }
         let value = loop {
             if permit.is_some() {
                 self.check_permit()?;
@@ -259,11 +270,11 @@ impl HandlerContext {
         name: &str,
         fingerprint: Option<&str>,
         value: Value,
-        permitted: bool,
+        guarded: bool,
     ) -> Result<Value, HandlerError> {
         let task = &self.inner.task;
         let params: [&(dyn tokio_postgres::types::ToSql + Sync); 3] = [&name, &value, &fingerprint];
-        let pool = if permitted { self.pool().require_autocommit() } else { self.pool() };
+        let pool = if guarded { self.pool().require_autocommit() } else { self.pool() };
         let row =
             self.call_on(pool, sql::SAVE_CHECKPOINT_V3, "save_checkpoint_v3", &params).await?;
         match status(&row)?.as_str() {
@@ -297,7 +308,7 @@ impl HandlerContext {
                 let stored = stored.unwrap_or_default();
                 Err(self.input_conflict(name, &stored, fingerprint.unwrap_or_default()))
             }
-            "stale" if permitted => Err(self.stale_permit()),
+            "stale" if guarded => Err(self.stale_permit()),
             other => Err(named(self.refusal(Operation::Checkpoint, name, other))),
         }
     }
@@ -461,6 +472,20 @@ impl HandlerContext {
             "conflict" => Error::Conflict { operation, name },
             "limit_exceeded" => Error::LimitExceeded { operation, name },
             "already_waiting" => Error::AlreadyWaiting { operation, name },
+            "input_conflict" | "policy_conflict" | "in_flight" | "not_started" | "exhausted"
+            | "unsupported" | "full" | "invalid" | "unavailable" | "out_of_order"
+            | "not_delivered"
+                if matches!(
+                    operation,
+                    Operation::RetryCheckpoint
+                        | Operation::RegisterCompensation
+                        | Operation::PublishTaskState
+                        | Operation::ReceiveUpdate
+                        | Operation::AcknowledgeUpdate
+                ) =>
+            {
+                Error::DurableRefusal { operation, name, status: status.into() }
+            }
             _ => Error::UnexpectedStatus { operation, status: status.to_owned() },
         }
     }
@@ -560,7 +585,11 @@ impl BatchHandlerContext {
 /// [`HandlerError`].
 fn named(error: Error) -> HandlerError {
     match error {
-        Error::LeaseLost { .. } => HandlerError::named("LeaseLostError", error.to_string()),
+        Error::LeaseLost { .. } => {
+            let mut failure = HandlerError::from(error);
+            failure.name = Some("LeaseLostError".into());
+            failure
+        }
         Error::FastTierUnsupported { .. } => {
             HandlerError::named("FastTierUnsupportedError", error.to_string())
         }
@@ -1441,6 +1470,16 @@ mod tests {
         refused(signal, "signal waits");
         let inbox = context.receive_signal::<Value>("go", "first", None).await.unwrap_err();
         refused(inbox, "signal waits");
+        refused(context.publish_task_state(&0).await.unwrap_err(), "task state");
+        refused(context.get_task_state().await.unwrap_err(), "task state");
+        refused(context.receive_update("first").await.unwrap_err(), "task updates");
+        let cleanup = CompensationTask::new("q", "undo", &0).unwrap();
+        let registration = context.register_compensation("step", &0, &cleanup).await;
+        refused(registration.unwrap_err(), "task compensation");
+        let retry = context
+            .retry_checkpoint("step", &0, 2, Duration::from_secs(1), || async { Ok(1) })
+            .await;
+        assert_eq!(retry.unwrap_err().name.as_deref(), Some("FastTierUnsupportedError"));
         let human = context.wait_for_human::<_, Value>("review", &json!({}), None).await;
         refused(human.unwrap_err(), "human waits");
         let child_run = context

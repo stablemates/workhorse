@@ -122,8 +122,9 @@ module Stablemates
       TASK_STATES = %i[blocked scheduled ready active succeeded failed canceled].freeze
       QUEUE_TIERS = %i[fast full].freeze
       REDRIVE_STATUSES = %i[redriven replayed eligible not_found not_failed].freeze
+      TERMINATION_STATUSES = %i[terminated replayed request_conflict already_terminal unsupported not_found].freeze
       private_constant :MAX_PAGE_SIZE, :MAX_REDRIVE_BATCH_SIZE, :MAX_PAYLOAD_BYTES, :MAX_REDACT_KEYS,
-        :TASK_STATES, :QUEUE_TIERS, :REDRIVE_STATUSES
+        :TASK_STATES, :QUEUE_TIERS, :REDRIVE_STATUSES, :TERMINATION_STATUSES
 
       def initialize(executor, logger: nil)
         @executor = Executor.for(executor)
@@ -201,6 +202,21 @@ module Stablemates
           DeadLetterCursor.new(last.fetch("cursor_finished_at"), last.fetch("task_id"))
         end
         DeadLetterPage.new(rows.map { |row| dead_letter(row) }, next_cursor)
+      end
+
+      # Cancels a full-tier task and fences late writes. This does not stop the worker process
+      # or undo external effects. Repeat the same audit to replay a termination.
+      def terminate_task(task_id, audit:)
+        task_id = Values.task_id(task_id)
+        audit(audit)
+        assert_compatible
+        rows = @executor.rows(SqlCatalogue::TERMINATE_TASK_V1, [task_id, audit.actor, audit.reason, audit.request_id])
+        raise ArgumentError, "workhorse.terminate_task_v1 returned #{rows.length} rows; expected one" unless rows.one?
+
+        status = rows.first.fetch("status")
+        raise UnexpectedStatusError.new(:terminate_task, status) unless TERMINATION_STATUSES.include?(status.to_sym)
+
+        status.to_sym
       end
 
       # Enqueues a fresh copy of one failed task. The audit's request ID makes a retry replay.

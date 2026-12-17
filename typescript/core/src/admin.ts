@@ -87,6 +87,14 @@ export interface AdminAudit {
   requestId: string;
 }
 
+export type TerminateTaskStatus =
+  | "terminated"
+  | "replayed"
+  | "request_conflict"
+  | "already_terminal"
+  | "unsupported"
+  | "not_found";
+
 export type CheckpointForkRefusal =
   | "not_found"
   | "not_full_failed"
@@ -449,6 +457,16 @@ export class Admin {
       reason: audit.reason,
       requestId: audit.requestId,
     });
+  }
+
+  /** Cancel a full-tier task and fence late writes. This does not stop the handler process. */
+  async terminateTask(taskId: string, audit: AdminAudit): Promise<TerminateTaskStatus> {
+    validateAdminAudit(audit);
+    const result = await this.database.query<{ status: TerminateTaskStatus }>(
+      SQL_STATEMENTS.terminate_task_v1,
+      [taskId, audit.actor, audit.reason, audit.requestId],
+    );
+    return expectOneRow(result, "workhorse.terminate_task_v1").status;
   }
 
   async runTaskNow(taskId: string, audit: AdminAudit): Promise<RunTaskNowResult> {

@@ -2,6 +2,28 @@ using System.Text.Json;
 
 namespace Workhorse;
 
+/// <summary>The result of a request to terminate a task.</summary>
+public enum TerminationStatus
+{
+    /// <summary>PostgreSQL canceled the task.</summary>
+    Terminated,
+
+    /// <summary>The same request already terminated the task.</summary>
+    Replayed,
+
+    /// <summary>The request ID identifies a different request.</summary>
+    RequestConflict,
+
+    /// <summary>The task had already reached a terminal state.</summary>
+    AlreadyTerminal,
+
+    /// <summary>The task does not support termination.</summary>
+    Unsupported,
+
+    /// <summary>No such task exists.</summary>
+    NotFound,
+}
+
 /// <summary>
 /// The filter, the page, and the payload projection of <see cref="Admin.ListTasksAsync"/>. Each
 /// property is a keyword of Ruby's <c>Admin#list_tasks</c>, with the same default.

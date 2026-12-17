@@ -2488,6 +2488,7 @@ module Stablemates
       def durable_replay_conflict(error)
         find_cause(error) do |cause|
           cause.is_a?(ConflictError) || cause.is_a?(CheckpointValueSizeLimitError) ||
+            (cause.is_a?(OperationRefusedError) && cause.status == :exhausted) ||
             cause.is_a?(ChildResultLimitExceededError) ||
             (cause.is_a?(LimitExceededError) && CHILD_OPERATIONS.include?(cause.operation))
         end

@@ -1968,6 +1968,8 @@ Migration 0139 installs the preview for schema 138 only.
 Migration 0140 installs the preview for schema 139 only.
 Migration 0141 installs the preview for schema 140 only.
 Migration 0142 leaves new forks disabled on schema 141. Migration 0143 enables them on schema 142 only.
+Migration 0144 accepts only schema 143. The first compensation registration and the first
+checkpoint retry start each record a fork barrier. Update deliveries count as inbox history.
 The fork copies the priority without changing its sign.
 This check prevents a new fork until a review confirms
 that the fork preserves the routing rules, admission rules and durable records of a new schema.
@@ -2039,6 +2041,30 @@ The read shows only 12 hexadecimal characters of the request hash. Workhorse sto
 Deleting one identity removes only its copy. A retry with the same request ID and fields gives
 `replayed` and the original target ID, even after target deletion. Changed fields give `request_conflict`.
 A different request ID gives `already_forked`. After source deletion a request gives `not_found`.
+
+### Checkpoint retries and compensation
+
+These tables keep operation history separate from saved results. Each registration and retry
+record belongs to one task. Deleting the task deletes those records, not pending dispatches.
+
+- `task_runtime.checkpoint_mode` starts at `unused` for new rows. A retry start sets `retry`.
+  A permit grant or suspension sets `permit`. Migration 0144 leaves existing rows at SQL NULL.
+  With a null mode, `checkpoint_retry_v1` returns `unsupported` if a fork barrier exists or
+  `task.fork_history_tracked` is not true. Workhorse cannot exclude an earlier permit.
+- `task_checkpoint_retry` uses `(task_id, checkpoint_name)` as its key. It stores `input_fingerprint`, `max_starts`,
+  `delay_ms`, `starts`, and the most recent `worker_id` and `fence_token`. A new result in
+  `save_checkpoint_v2` or `save_checkpoint_v3` must match the retry fingerprint and fence.
+- `task.compensation_role` identifies a `source` or `cleanup` task. `task_compensation` uses
+  the same key as the retry record. Each `position` is unique within the task. The row stores
+  `input_fingerprint`, `request`, `attempt`, `worker_id`, `fence_token`, `registered_at` and,
+  after dispatch, `cleanup_task_id`. A new checkpoint result must match the registered input.
+- `pending_task_compensation` keeps its own `request` under `(task_id, position)` without a
+  foreign key to the source. `pending_task_compensation_head_idx` permits only one non-null
+  `queued_at` per source. `pending_task_compensation_due_idx` orders those rows by `queued_at`,
+  then `task_id`. A deferred row keeps `failures` and `last_error_code`.
+
+See [checkpoint retries](lifecycle.md#checkpoint-retries) and [compensation](lifecycle.md#compensation)
+for the limits and dispatch order.
 
 ### `task_checkpoint`
 
@@ -2412,6 +2438,22 @@ The columns of `task_wait`, with their PostgreSQL types and keys:
 | `worker_id`         | `text`        |             |
 | `created_at`        | `timestamptz` |             |
 
+### Published state and receipts
+
+Workhorse keeps state and receipts until it deletes the task. A read of
+[published state](lifecycle.md#published-state-and-task-updates) also requires a live claim.
+
+- `task_state_publication` has one row per `task_id`. It stores `published_fence`,
+  `initial_state`, `state` and `revision`. The initial value does not change.
+- `task_update_receipt` uses `(task_id, request_id)` as its key. Its unique `(task_id, position)`
+  references the inbox row with the actor and input. `delivered_fence` identifies the claim that
+  can decide the request. A decision sets `decision`, `base_revision` and `result`. Only an
+  applied change sets `new_state`. `get_task_update_v1` derives closure from the runtime and
+  outcome. It does not overwrite a decision.
+- `task_termination` stores one [termination](lifecycle.md#termination) per `task_id`. It keeps
+  the SHA-256 digest of the UTF-8 request ID in `request_id_hash`, plus `requested_by`, `reason`
+  and `terminated_at`. This record does not replace the first cancellation request.
+
 ### Signal inbox
 
 A mailbox holds signals for one full-tier task. The sender and the handler opt in with
@@ -2435,6 +2477,10 @@ The `task_id` foreign key removes every row when Workhorse removes the task. A r
 Workhorse keeps at most 1,000 rows per task across all mailboxes, including assigned signals.
 Each payload uses at most 65,536 bytes in PostgreSQL JSON text. JSON `null` is a valid payload.
 SQL `NULL` in `sent_at` marks the one reserved slot of a pending receive.
+
+`is_task_update` defaults to false. `send_inbox_signal_internal_v1` and `receive_signal_internal_v1`
+separate updates from ordinary signals even when the mailbox text matches. The two use different
+key scopes. Receive IDs remain unique across the task. Use a different ID for each receive.
 
 Both functions require read committed isolation. They lock the `task_runtime` row for the task
 with `FOR UPDATE`. They then lock the `task` row with `FOR KEY SHARE` before they read the mailbox.
@@ -3678,6 +3724,10 @@ that watermark.
 
 The internal `purge_queue_internal_v1` explicitly deletes associated history before deleting queued
 identities. The public four-argument `purge_queue_v1` adds the `Admin` contract.
+
+Deletion does not settle a task or activate its registered [compensations](lifecycle.md#compensation).
+Only an actual canceled outcome in the cases below activates them. Purge does not remove pending
+dispatches. After dispatch, the cleanup task follows the purge rules of its own queue.
 
 `purge_queue_internal_v1` first takes the transaction advisory lock
 `hashtextextended('workhorse:purge-queue', 0)`, before any row lock. Thus two purges run one after

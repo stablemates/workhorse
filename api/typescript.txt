@@ -18,6 +18,7 @@ interface RunningDashboard
 
 ### @stablemates/workhorse .
 
+type AcknowledgeTaskUpdateStatus
 interface AdapterConnectionPool
 type AdapterConnectionPoolSource
 class Admin
@@ -51,6 +52,7 @@ interface CheckpointPermit
 class CheckpointPermitConfigurationError
 class CheckpointPermitConflictError
 type CheckpointPermitResult
+interface CheckpointRetryResult
 class CheckpointValueSizeLimitError
 class ChildConflictError
 class ChildLeaseLostError
@@ -68,6 +70,8 @@ type ColdExportDataset
 interface ColdExportDatasetStatus
 interface ColdExportPolicyDefinition
 interface ColdExportStatus
+interface CompensationRegistration
+interface CompensationRequest
 type CompleteHumanWaitRequest
 type CompleteHumanWaitResult
 type CompleteHumanWaitStatus
@@ -107,6 +111,7 @@ type DependencyRepairAction
 type DependencyTerminalPolicy
 type DurableKind
 interface DurableName
+class DurableOperationError
 interface DurableState
 interface DurableStateCheckpoint
 interface DurableStateChild
@@ -221,6 +226,8 @@ class ProgressRateLimitError
 interface ProviderAdapterDefinition
 interface ProviderAdapterOptions
 interface ProviderQueryableOptions
+type PublishTaskStateStatus
+interface PublishedTaskState
 interface PurgeIdempotencyConflictDetails
 class PurgeIdempotencyConflictError
 class QueryError
@@ -241,6 +248,7 @@ interface RateLimit
 interface RateLimitPolicy
 interface RateLimitPolicyDefinition
 interface RateLimitStatus
+type ReceiveTaskUpdateResult
 interface RedriveIdempotencyConflictDetails
 class RedriveIdempotencyConflictError
 type RedriveIdempotencyConflictField
@@ -251,6 +259,7 @@ interface RedriveResult
 type RedriveStatus
 type ReleaseOwnedStatus
 interface ReplayHandlerOptions
+type RequestTaskUpdateStatus
 interface RetentionCategoryValues
 interface RetentionPolicy
 interface RetentionPolicyDefinition
@@ -342,6 +351,9 @@ interface TaskTimelineEvent
 interface TaskTimelinePage
 interface TaskTimelineQuery
 interface TaskTypeContracts
+type TaskUpdateDecision
+interface TaskUpdateDelivery
+interface TaskUpdateReceipt
 class TaskValueSizeLimitError
 interface TaskWait
 type TelemetryAttributeValue
@@ -353,6 +365,7 @@ interface TelemetryObservation
 interface TelemetryObservationDefinition
 interface TelemetryRecorder
 type TelemetrySpanKind
+type TerminateTaskStatus
 interface Throttle
 interface TraceContext
 const WORKHORSE_SCHEMA_BASELINE_VERSION
@@ -976,6 +989,8 @@ function typeOrmQueryable
 
 ## Declarations
 
+type AcknowledgeTaskUpdateStatus = TaskUpdateDecision["decision"] | "stale" | "invalid" | "not_delivered" | "conflict";
+
 interface AdapterConnectionPool extends Queryable {
   connect(): Promise<unknown>;
   options?: {
@@ -1009,6 +1024,8 @@ class Admin {
   listHumanWaits<TContext extends Json = Json>(options?: ExternalWaitQuery): Promise<HumanWaitPage<TContext>>;
   listWorkers(): Promise<WorkerRegistryEntry[]>;
   setWorkerPaused(workerId: string, paused: boolean, audit: AdminAudit): Promise<WorkerPauseResult | null>;
+  /** Cancel a full-tier task and fence late writes. This does not stop the handler process. */
+  terminateTask(taskId: string, audit: AdminAudit): Promise<TerminateTaskStatus>;
   runTaskNow(taskId: string, audit: AdminAudit): Promise<RunTaskNowResult>;
   pauseQueue(queueName: string, audit: AdminAudit): Promise<void>;
   resumeQueue(queueName: string, audit: AdminAudit): Promise<void>;
@@ -1113,7 +1130,7 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "continueAsNew" | "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "continueAsNew" | "retryCheckpoint" | "receiveUpdate" | "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
 };
@@ -1314,6 +1331,13 @@ type CheckpointPermitResult = {
   status: "stale" | "own_budget" | "missing_budget" | "no_rate" | "over_burst" | "granted" | "denied" | "scheduled";
 };
 
+interface CheckpointRetryResult {
+  status: "execute" | "existing" | "scheduled" | "exhausted" | "input_conflict" | "policy_conflict" | "not_started" | "in_flight" | "limit_exceeded" | "unsupported" | "stale";
+  starts: number | null;
+  checkpointValue: Json;
+  waitName: string | null;
+}
+
 class CheckpointValueSizeLimitError extends WorkhorseError {
   readonly taskId: string;
   readonly checkpointName: string;
@@ -1461,6 +1485,18 @@ interface ColdExportStatus {
   enabled: boolean;
   datasets: Record<ColdExportDataset, ColdExportDatasetStatus>;
   updatedAt: Date | null;
+}
+
+interface CompensationRegistration {
+  status: "registered" | "existing" | "conflict" | "stale" | "unsupported" | "full";
+  position: number | null;
+}
+
+interface CompensationRequest {
+  queue: string;
+  type: string;
+  payload: Json;
+  handlerVersion?: string;
 }
 
 type CompleteDashboardOptions<Union, Options extends readonly Union[]> = Exclude<Union, Options[number]> extends never ? Options : never;
@@ -3761,7 +3797,7 @@ interface DurableBoundaryDescription {
 
 type DurableBoundaryState = "saved" | "blocked" | "not-reached" | "pending";
 
-type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
+type DurableKind = "checkpoint" | "checkpointRetry" | "compensation" | "update" | "wait" | "signal" | "receive" | "humanWait" | "child";
 
 interface DurableName {
   kind: DurableKind;
@@ -3769,8 +3805,33 @@ interface DurableName {
   joinName?: string;
 }
 
+class DurableOperationError extends WorkhorseError {
+  readonly taskId: string;
+  readonly operation: string;
+  readonly status: string;
+  constructor(taskId: string, operation: string, status: string);
+}
+
 interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
+  /** The policy of each retrying checkpoint. Put its saved result in `checkpoints`. */
+  checkpointRetries?: Record<string, {
+    inputFingerprint: string;
+    maxStarts: number;
+    delayMs: number;
+    pending?: boolean;
+  }>;
+  compensations?: Record<string, {
+    inputFingerprint: string;
+    cleanup: CompensationRequest;
+    position: number;
+  }>;
+  taskState?: PublishedTaskState & {
+    initial: Json;
+  };
+  updates?: Record<string, TaskUpdateDelivery | {
+    pending: true;
+  }>;
   waits?: Record<string, DurableStateWait>;
   signals?: Record<string, DurableStateSignal>;
   receives?: Record<string, DurableStateSignal & {
@@ -4013,6 +4074,26 @@ interface HandlerContext<TPayload extends Json = Json> {
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   continueAsNew(payload: TPayload): Promise<never>;
   /**
+  * Register before external work. Supply the same input and business key on every retry.
+  * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
+  * order. This does not guarantee execution order or exactly one external effect.
+  */
+  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
+  /**
+  * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
+  * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
+  */
+  retryCheckpoint<TValue extends Json>(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<TValue> | TValue): Promise<TValue>;
+  retryCheckpoint(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<void> | void): Promise<null>;
+  /** Publish the same initial state on each claim. A replay keeps the latest state. */
+  publishState(initial: Json): Promise<void>;
+  /** Read the current state and revision. Do not cache the revision across updates. */
+  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
+  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
+  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
+  /** Commit a decision and any state change together at the given revision. */
+  acknowledgeUpdate(receiveId: string, requestId: string, revision: number, decision: TaskUpdateDecision): Promise<"applied" | "rejected">;
+  /**
   * Return the persisted value when this name already exists. Otherwise run the operation and
   * immutably persist its JSON result under the current fenced lease.
   *
@@ -4203,7 +4284,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 142;
+const MAXIMUM_SCHEMA_VERSION = 143;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -4285,7 +4366,7 @@ const MINIMUM_POSTGRES_MAJOR = 15;
 
 const MINIMUM_PROTOCOL_VERSION = 5;
 
-const MINIMUM_SCHEMA_VERSION = 142;
+const MINIMUM_SCHEMA_VERSION = 143;
 
 const MIN_PROGRESS_UPDATE_INTERVAL_MS = 100;
 
@@ -4479,6 +4560,13 @@ interface ProviderQueryableOptions<TRow extends QueryResultRow> {
   /** Wrap a failure in the provider's own error type, which should extend {@link QueryError}. */
   wrapError: (statement: string, cause: unknown) => Error;
   connectionPool?: AdapterConnectionPoolSource;
+}
+
+type PublishTaskStateStatus = "published" | "stale" | "invalid" | "conflict";
+
+interface PublishedTaskState<TState extends Json = Json> {
+  state: TState;
+  revision: number;
 }
 
 interface PurgeIdempotencyConflictDetails {
@@ -4696,6 +4784,22 @@ class Queue {
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   [workerProgressRead]<TValue extends Json = Json>(taskId: string): Promise<TaskProgress<TValue> | null>;
   [workerCheckpointPermit](task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budgetName: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
+  /** Bind a cleanup request to the checkpoint name and input before the external effect. */
+  registerCompensation(task: ClaimedTask, workerId: string, name: string, inputFingerprint: string, cleanup: CompensationRequest): Promise<CompensationRegistration>;
+  /** Reserve one operation start, or report its failure and request a durable wait. */
+  checkpointRetry(task: ClaimedTask, workerId: string, name: string, inputFingerprint: string, maxStarts: number, delayMs: number, action: "start" | "fail"): Promise<CheckpointRetryResult>;
+  /** Publish on each claim. The same initial state preserves the latest revision. */
+  publishTaskState(task: ClaimedTask, workerId: string, initial: Json): Promise<PublishTaskStateStatus>;
+  /** Read only the explicit state of a live claim, or null if none is available. */
+  getTaskState<TState extends Json = Json>(taskId: string): Promise<PublishedTaskState<TState> | null>;
+  /** Supply a stable request UUID and the authenticated actor. A task retains up to 64 receipts. */
+  requestTaskUpdate(taskId: string, handlerVersion: string, requestId: string, actor: string, input: Json): Promise<RequestTaskUpdateStatus>;
+  /** Read a retained receipt. A missing receipt does not authorize another request. */
+  getTaskUpdate<TResult extends Json = Json>(taskId: string, requestId: string): Promise<TaskUpdateReceipt<TResult> | null>;
+  /** Receive the next update or replay the assignment for this receive ID. */
+  receiveTaskUpdate<TInput extends Json = Json>(task: ClaimedTask, workerId: string, receiveId: string): Promise<ReceiveTaskUpdateResult<TInput>>;
+  /** Decide one delivery against the published revision under the current lease. */
+  acknowledgeTaskUpdate(task: ClaimedTask, workerId: string, receiveId: string, requestId: string, revision: number, decision: TaskUpdateDecision): Promise<AcknowledgeTaskUpdateStatus>;
   continueAsNew(task: ClaimedTask, workerId: string, payload: Json): Promise<string>;
   [workerCooldown](task: ClaimedTask, workerId: string, budgetName: string, delayMs: number): Promise<Date | null>;
   updateProgress<TValue extends Json>(task: ClaimedTask, workerId: string, value: TValue): Promise<TaskProgress<TValue>>;
@@ -5063,6 +5167,10 @@ interface RateLimitStatus extends RateLimitPolicy {
   policySetCapped: boolean;
 }
 
+type ReceiveTaskUpdateResult<TInput extends Json = Json> = TaskUpdateDelivery<TInput> | {
+  status: "waiting" | "already_waiting" | "stale" | "conflict" | "unavailable" | "out_of_order" | "full" | "limit_exceeded";
+};
+
 interface RedriveBatchDescription extends RedriveOutcomeDescription {
   tone: DashboardResultTone;
 }
@@ -5162,6 +5270,8 @@ interface ReplayHandlerOptions {
   /** Fields of the claimed task that the handler sees. The replay supplies the others. */
   task?: Partial<Omit<ClaimedTask, "payload">>;
 }
+
+type RequestTaskUpdateStatus = TaskUpdateReceipt["status"] | "conflict" | "unavailable" | "invalid" | "full" | "stale" | "limit_exceeded" | "not_found";
 
 interface RetentionCategoryValues<T> {
   taskIdentity: T;
@@ -6150,6 +6260,29 @@ interface TaskTypeContracts {
   versions: Readonly<Record<string, TaskContractVersion>>;
 }
 
+type TaskUpdateDecision = {
+  decision: "applied";
+  state: Json;
+  result: Json;
+} | {
+  decision: "rejected";
+  state?: never;
+  result: Json;
+};
+
+interface TaskUpdateDelivery<TInput extends Json = Json> {
+  status: "delivered" | "applied" | "rejected";
+  requestId: string;
+  actor: string;
+  input: TInput;
+}
+
+interface TaskUpdateReceipt<TResult extends Json = Json> {
+  status: "pending" | "applied" | "rejected" | "closed";
+  result: TResult | null;
+  reason: "canceled" | "failed" | "finished" | null;
+}
+
 class TaskValueSizeLimitError extends WorkhorseError {
   readonly taskType: string;
   readonly valueKind: "payload" | "result";
@@ -6207,6 +6340,8 @@ interface TelemetryRecorder {
 
 type TelemetrySpanKind = "internal" | "consumer";
 
+type TerminateTaskStatus = "terminated" | "replayed" | "request_conflict" | "already_terminal" | "unsupported" | "not_found";
+
 interface ThemeContextValue {
   /** The color scheme the dashboard shows now. */
   scheme: DashboardColorScheme;
@@ -6243,7 +6378,7 @@ class TypeOrmQueryError extends QueryError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 142;
+const WORKHORSE_SCHEMA_VERSION = 143;
 
 const WORKHORSE_VERSION = "1.4.2";
 
@@ -6563,6 +6698,12 @@ interface WorkerQueueApi {
   releaseOwned(task: ClaimedTask, workerId: string): Promise<ReleaseOwnedStatus>;
   acknowledgeCancel(task: ClaimedTask, workerId: string): Promise<boolean>;
   listCheckpoints(taskId: string): Promise<TaskCheckpoint[]>;
+  registerCompensation?: Queue["registerCompensation"];
+  checkpointRetry?: Queue["checkpointRetry"];
+  publishTaskState?: Queue["publishTaskState"];
+  getTaskState?: Queue["getTaskState"];
+  receiveTaskUpdate?: Queue["receiveTaskUpdate"];
+  acknowledgeTaskUpdate?: Queue["acknowledgeTaskUpdate"];
   checkpointPermit?(task: ClaimedTask, workerId: string, name: string, fingerprint: string | null, budget: string, cost: number, suspend: boolean): Promise<CheckpointPermitResult>;
   saveCheckpoint<TValue extends Json>(task: ClaimedTask, workerId: string, name: string, value: TValue, options?: SaveCheckpointOptions): Promise<TaskCheckpoint<TValue>>;
   getProgress(taskId: string): Promise<TaskProgress | null>;

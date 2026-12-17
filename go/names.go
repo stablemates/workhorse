@@ -10,7 +10,11 @@ import (
 const maxNameBytes = 256
 
 func validHandlerVersion(version string) bool {
-	return len(version) > 0 && len(version) <= maxNameBytes && utf8.ValidString(version) && !strings.ContainsRune(version, 0)
+	return validRequiredName(version)
+}
+
+func validRequiredName(name string) bool {
+	return len(name) > 0 && len(name) <= maxNameBytes && utf8.ValidString(name) && !strings.ContainsRune(name, 0)
 }
 
 // NameSizeLimitError reports a task type or a queue name of more than 256 UTF-8 bytes (ADR 0133).

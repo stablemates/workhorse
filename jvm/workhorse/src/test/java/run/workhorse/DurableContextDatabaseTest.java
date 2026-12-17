@@ -21,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -1056,6 +1057,313 @@ class DurableContextDatabaseTest {
     State done = drive(worker, taskId, "succeeded");
     assertEquals(object("signal", object("by", "ops")), done.result);
     assertEquals(1, done.attempt);
+  }
+
+  @Test
+  void retryCheckpointSuspendsAndReplaysWithTheRegisteredInput() throws SQLException {
+    UUID id = enqueue("pay", null, EnqueueOptions.builder().handlerVersion("v1").maxAttempts(1));
+    Duration delay = Duration.ofHours(1);
+    AtomicInteger starts = new AtomicInteger();
+    List<CompensationRegistration> registrations = new CopyOnWriteArrayList<>();
+    TaskCompensation cleanup = new TaskCompensation(queueName, "refund", "reverse-42", "v2");
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "pay",
+                "v1",
+                Object.class,
+                (context, payload) -> {
+                  registrations.add(context.registerCompensation("charge", "42", cleanup));
+                  assertThrows(
+                      OperationRefusedException.class,
+                      () -> context.checkpoint("charge", String.class, () -> "unexpected"));
+                  assertThrows(
+                      ConflictException.class,
+                      () -> context.registerCompensation("charge", "other", cleanup));
+                  assertThrows(
+                      ConflictException.class,
+                      () ->
+                          context.registerCompensation(
+                              "charge", "42", new TaskCompensation(queueName, "other", null)));
+                  Callable<String> operation =
+                      () -> {
+                        if (starts.incrementAndGet() == 1) {
+                          throw new IllegalStateException("retry");
+                        }
+                        return "charged";
+                      };
+                  String result =
+                      context.retryCheckpoint("charge", String.class, "42", 2, delay, operation);
+                  assertEquals(
+                      result,
+                      context.retryCheckpoint("charge", String.class, "42", 2, delay, operation));
+                  assertEquals(
+                      Checkpoints.inputFingerprint("42"),
+                      context.getCheckpoint("charge").orElseThrow().inputFingerprint());
+                  assertEquals(
+                      "input_conflict",
+                      assertThrows(
+                              OperationRefusedException.class,
+                              () ->
+                                  context.retryCheckpoint(
+                                      "charge", String.class, "other", 2, delay, operation))
+                          .status());
+                  assertEquals(
+                      "policy_conflict",
+                      assertThrows(
+                              OperationRefusedException.class,
+                              () ->
+                                  context.retryCheckpoint(
+                                      "charge", String.class, "42", 3, delay, operation))
+                          .status());
+                  return result;
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("scheduled", state(id).state);
+    assertEquals(1, starts.get());
+    wake(id);
+    State done = drive(worker, id, "succeeded");
+    assertEquals("charged", done.result);
+    assertEquals(1, done.attempt);
+    assertEquals(2, starts.get());
+    assertEquals(
+        List.of(
+            new CompensationRegistration(CompensationRegistration.Status.REGISTERED, 1),
+            new CompensationRegistration(CompensationRegistration.Status.EXISTING, 1)),
+        registrations);
+  }
+
+  @Test
+  void retryCheckpointCountsStartsAcrossAttemptsAndDoesNotRetryASave() throws SQLException {
+    UUID id =
+        enqueue(
+            "bounded",
+            null,
+            EnqueueOptions.builder()
+                .handlerVersion("v1")
+                .maxAttempts(2)
+                .retryPolicy(Map.of("type", "fixed", "delayMs", 0)));
+    AtomicInteger starts = new AtomicInteger();
+    Duration delay = Duration.ofHours(1);
+    IllegalStateException failure = new IllegalStateException("provider refused");
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "bounded",
+                "v1",
+                Object.class,
+                (context, payload) -> {
+                  Callable<String> operation =
+                      () -> {
+                        starts.incrementAndGet();
+                        throw failure;
+                      };
+                  if (context.task().attempt() == 1) {
+                    assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                            context.retryCheckpoint(
+                                "\uD800", String.class, null, 1, delay, operation));
+                    assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                            context.retryCheckpoint(
+                                "charge", String.class, null, 101, delay, operation));
+                    assertThrows(
+                        IllegalArgumentException.class,
+                        () ->
+                            context.retryCheckpoint(
+                                "charge", String.class, null, 1, Duration.ZERO, operation));
+                    assertSame(
+                        failure,
+                        assertThrows(
+                            IllegalStateException.class,
+                            () ->
+                                context.retryCheckpoint(
+                                    "charge", String.class, null, 1, delay, operation)));
+                    throw failure;
+                  }
+                  assertEquals(
+                      "exhausted",
+                      assertThrows(
+                              OperationRefusedException.class,
+                              () ->
+                                  context.retryCheckpoint(
+                                      "charge", String.class, null, 1, delay, operation))
+                          .status());
+                  assertThrows(
+                      CancellationException.class,
+                      () ->
+                          context.retryCheckpoint(
+                              "canceled",
+                              String.class,
+                              null,
+                              2,
+                              delay,
+                              () -> {
+                                throw new CancellationException();
+                              }));
+                  assertThrows(
+                      IllegalArgumentException.class,
+                      () ->
+                          context.retryCheckpoint(
+                              "bad-save", Object.class, null, 2, delay, Object::new));
+                  return "done";
+                })
+            .build();
+    assertEquals("done", drive(worker, id, "succeeded").result);
+    assertEquals(1, starts.get());
+  }
+
+  @Test
+  void taskUpdatesSuspendAndReplayDecisionsWithoutReplacingState() throws SQLException {
+    UUID id =
+        enqueue("updates", null, EnqueueOptions.builder().handlerVersion("v1").maxAttempts(1));
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    Map<String, String> input = Map.of("actor", "spoofed", "requestId", "spoofed");
+    assertTrue(queue.getTaskUpdate(id, first).isEmpty());
+    assertEquals(
+        TaskUpdateStatus.UNAVAILABLE, queue.requestTaskUpdate(id, "v1", first, "ops", input));
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "updates",
+                "v1",
+                Object.class,
+                (context, payload) -> {
+                  context.publishTaskState("initial");
+                  assertThrows(ConflictException.class, () -> context.publishTaskState("changed"));
+                  TaskUpdateDelivery update = context.receiveUpdate("first");
+                  assertEquals(first, update.requestId());
+                  assertEquals("ops", update.requestedBy());
+                  assertEquals(input, update.input());
+                  if (update.status() == TaskUpdateDelivery.Status.DELIVERED) {
+                    PublishedTaskState current = queue.getTaskState(id).orElseThrow();
+                    assertEquals(new PublishedTaskState("initial", 0), current);
+                    assertEquals(
+                        "out_of_order",
+                        assertThrows(
+                                OperationRefusedException.class,
+                                () -> context.receiveUpdate("second"))
+                            .status());
+                    assertThrows(
+                        ConflictException.class,
+                        () ->
+                            context.acknowledgeUpdate(
+                                "first", first, 7, TaskUpdateDecision.APPLIED, "bad", null));
+                    assertEquals(
+                        TaskUpdateDecision.APPLIED,
+                        context.acknowledgeUpdate(
+                            "first",
+                            first,
+                            current.revision(),
+                            TaskUpdateDecision.APPLIED,
+                            null,
+                            "accepted"));
+                  } else {
+                    assertEquals(TaskUpdateDelivery.Status.APPLIED, update.status());
+                  }
+                  PublishedTaskState current = queue.getTaskState(id).orElseThrow();
+                  assertEquals(new PublishedTaskState(null, 1), current);
+                  TaskUpdateDelivery next = context.receiveUpdate("second");
+                  assertEquals(
+                      new TaskUpdateDelivery(
+                          TaskUpdateDelivery.Status.DELIVERED, second, "ops", null),
+                      next);
+                  context.acknowledgeUpdate(
+                      "second",
+                      second,
+                      current.revision(),
+                      TaskUpdateDecision.REJECTED,
+                      null,
+                      null);
+                  assertEquals(
+                      TaskUpdateDelivery.Status.REJECTED, context.receiveUpdate("second").status());
+                  assertEquals(current, queue.getTaskState(id).orElseThrow());
+                  return "done";
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals("scheduled", state(id).state);
+    assertTrue(queue.getTaskState(id).isEmpty());
+    assertEquals(TaskUpdateStatus.STALE, queue.requestTaskUpdate(id, "v2", first, "ops", input));
+    assertEquals(TaskUpdateStatus.PENDING, queue.requestTaskUpdate(id, "v1", first, "ops", input));
+    assertEquals(
+        TaskUpdateStatus.CONFLICT, queue.requestTaskUpdate(id, "v1", first, "other", input));
+    assertEquals(
+        TaskUpdateReceipt.Status.PENDING, queue.getTaskUpdate(id, first).orElseThrow().status());
+    assertTrue(worker.runOnce());
+    assertEquals("scheduled", state(id).state);
+    assertEquals(TaskUpdateStatus.APPLIED, queue.requestTaskUpdate(id, "v1", first, "ops", input));
+    assertEquals(TaskUpdateStatus.PENDING, queue.requestTaskUpdate(id, "v1", second, "ops", null));
+    assertEquals(1, drive(worker, id, "succeeded").attempt);
+    assertTrue(queue.getTaskState(id).isEmpty());
+    assertEquals(
+        new TaskUpdateReceipt(TaskUpdateReceipt.Status.APPLIED, "accepted", null),
+        queue.getTaskUpdate(id, first).orElseThrow());
+    assertEquals(
+        new TaskUpdateReceipt(TaskUpdateReceipt.Status.REJECTED, null, null),
+        queue.getTaskUpdate(id, second).orElseThrow());
+  }
+
+  @Test
+  void terminationFencesWritesClosesReceiptsAndDispatchesCleanup() throws SQLException {
+    UUID id = enqueue("cancel", null, EnqueueOptions.builder().handlerVersion("v1"));
+    Admin admin = new Admin(ConnectionSource.of(dataSource));
+    AdminAudit audit = new AdminAudit("ops", "stop", "request-1");
+    UUID requestId = UUID.randomUUID();
+    AtomicInteger fenced = new AtomicInteger();
+    List<String> cleanups = new CopyOnWriteArrayList<>();
+    Worker worker =
+        worker()
+            .handleVersioned(
+                "cancel",
+                "v1",
+                Object.class,
+                (context, payload) -> {
+                  context.registerCompensation(
+                      "charge",
+                      "42",
+                      new TaskCompensation(queueName, "refund", "reverse-42", "v2"));
+                  context.publishTaskState(null);
+                  assertEquals(
+                      TaskUpdateStatus.PENDING,
+                      queue.requestTaskUpdate(id, "v1", requestId, "ops", null));
+                  assertEquals(TerminationStatus.TERMINATED, admin.terminateTask(id, audit));
+                  assertThrows(LeaseLostException.class, () -> context.publishTaskState(null));
+                  assertThrows(
+                      LeaseLostException.class,
+                      () ->
+                          context.retryCheckpoint(
+                              "late", String.class, null, 2, Duration.ofSeconds(1), () -> "late"));
+                  fenced.incrementAndGet();
+                  return "too late";
+                })
+            .handleVersioned(
+                "refund",
+                "v2",
+                String.class,
+                (context, payload) -> {
+                  cleanups.add(payload);
+                  return "reversed";
+                })
+            .build();
+    assertTrue(worker.runOnce());
+    assertEquals(1, fenced.get());
+    assertEquals("canceled", state(id).state);
+    assertEquals(TerminationStatus.REPLAYED, admin.terminateTask(id, audit));
+    assertEquals(
+        TerminationStatus.REQUEST_CONFLICT,
+        admin.terminateTask(id, new AdminAudit("ops", "changed", "request-1")));
+    assertEquals(
+        new TaskUpdateReceipt(
+            TaskUpdateReceipt.Status.CLOSED, null, TaskUpdateReceipt.Reason.CANCELED),
+        queue.getTaskUpdate(id, requestId).orElseThrow());
+    execute("SELECT * FROM workhorse.tick_v1(100, 100)", null);
+    assertTrue(worker.runOnce());
+    assertEquals(List.of("reverse-42"), cleanups);
   }
 
   @Test

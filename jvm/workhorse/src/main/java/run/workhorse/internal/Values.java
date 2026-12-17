@@ -1,5 +1,6 @@
 package run.workhorse.internal;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,6 +19,13 @@ public final class Values {
       DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
   private Values() {}
+
+  /** Refuses text that cannot cross the PostgreSQL connection without a change. */
+  public static void checkText(String value, String label) {
+    if (value.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(value)) {
+      throw new IllegalArgumentException(label + " must be valid Unicode without NUL");
+    }
+  }
 
   /**
    * An unmodifiable copy of {@code map}, in its iteration order. A nested map or list is copied the

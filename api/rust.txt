@@ -507,6 +507,32 @@ impl core::marker::Sync for workhorse::ChildOutcome
 impl core::marker::Unpin for workhorse::ChildOutcome
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::ChildOutcome
 impl core::panic::unwind_safe::UnwindSafe for workhorse::ChildOutcome
+#[non_exhaustive] pub enum workhorse::CompensationStatus
+pub workhorse::CompensationStatus::Existing
+pub workhorse::CompensationStatus::Registered
+impl workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::clone(&self) -> workhorse::CompensationStatus
+impl core::cmp::Eq for workhorse::CompensationStatus
+impl core::cmp::PartialEq for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::eq(&self, other: &workhorse::CompensationStatus) -> bool
+impl core::fmt::Debug for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::CompensationStatus
+impl core::marker::StructuralPartialEq for workhorse::CompensationStatus
+impl serde_core::ser::Serialize for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::CompensationStatus
+pub fn workhorse::CompensationStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::CompensationStatus
+impl core::marker::Send for workhorse::CompensationStatus
+impl core::marker::Sync for workhorse::CompensationStatus
+impl core::marker::Unpin for workhorse::CompensationStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::CompensationStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::CompensationStatus
 pub enum workhorse::DebounceSchedule
 pub workhorse::DebounceSchedule::Preserve
 pub workhorse::DebounceSchedule::Reset
@@ -719,6 +745,10 @@ pub workhorse::Error::DependencyCycle
 pub workhorse::Error::DependencyCycle::details: alloc::boxed::Box<workhorse::DependencyCycleDetails>
 pub workhorse::Error::DependencyLimitExceeded
 pub workhorse::Error::DependencyLimitExceeded::details: alloc::boxed::Box<workhorse::DependencyLimitDetails>
+pub workhorse::Error::DurableRefusal
+pub workhorse::Error::DurableRefusal::name: alloc::string::String
+pub workhorse::Error::DurableRefusal::operation: workhorse::Operation
+pub workhorse::Error::DurableRefusal::status: alloc::string::String
 pub workhorse::Error::EnqueueIdempotencyConflict
 pub workhorse::Error::EnqueueIdempotencyConflict::details: alloc::boxed::Box<workhorse::IdempotencyConflictDetails>
 pub workhorse::Error::FastTierUnsupported
@@ -848,6 +878,7 @@ impl core::marker::Unpin for workhorse::InboxSignalStatus
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::InboxSignalStatus
 impl core::panic::unwind_safe::UnwindSafe for workhorse::InboxSignalStatus
 #[non_exhaustive] pub enum workhorse::Operation
+pub workhorse::Operation::AcknowledgeUpdate
 pub workhorse::Operation::AddToTaskGroup
 pub workhorse::Operation::Cancel
 pub workhorse::Operation::Checkpoint
@@ -858,14 +889,21 @@ pub workhorse::Operation::ContinueAsNew
 pub workhorse::Operation::Cooldown
 pub workhorse::Operation::Enqueue
 pub workhorse::Operation::Fail
+pub workhorse::Operation::GetTaskState
+pub workhorse::Operation::GetTaskUpdate
 pub workhorse::Operation::Health
 pub workhorse::Operation::Heartbeat
 pub workhorse::Operation::Maintenance
 pub workhorse::Operation::Progress
+pub workhorse::Operation::PublishTaskState
 pub workhorse::Operation::ReceiveSignal
+pub workhorse::Operation::ReceiveUpdate
 pub workhorse::Operation::Redrive
+pub workhorse::Operation::RegisterCompensation
 pub workhorse::Operation::RegisterWorker
 pub workhorse::Operation::Release
+pub workhorse::Operation::RequestTaskUpdate
+pub workhorse::Operation::RetryCheckpoint
 pub workhorse::Operation::RunChild
 pub workhorse::Operation::RunChildren
 pub workhorse::Operation::SendInboxSignal
@@ -873,6 +911,7 @@ pub workhorse::Operation::SendSignal
 pub workhorse::Operation::Sleep
 pub workhorse::Operation::SyncContracts
 pub workhorse::Operation::SyncSchedules
+pub workhorse::Operation::TerminateTask
 pub workhorse::Operation::WaitForHuman
 pub workhorse::Operation::WaitForSignal
 impl core::clone::Clone for workhorse::Operation
@@ -1294,6 +1333,169 @@ impl core::marker::Sync for workhorse::TaskTimelineKind
 impl core::marker::Unpin for workhorse::TaskTimelineKind
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskTimelineKind
 impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskTimelineKind
+#[non_exhaustive] pub enum workhorse::TaskUpdateClosedReason
+pub workhorse::TaskUpdateClosedReason::Canceled
+pub workhorse::TaskUpdateClosedReason::Failed
+pub workhorse::TaskUpdateClosedReason::Finished
+impl workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::clone(&self) -> workhorse::TaskUpdateClosedReason
+impl core::cmp::Eq for workhorse::TaskUpdateClosedReason
+impl core::cmp::PartialEq for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::eq(&self, other: &workhorse::TaskUpdateClosedReason) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::TaskUpdateClosedReason
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateClosedReason
+impl serde_core::ser::Serialize for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TaskUpdateClosedReason
+pub fn workhorse::TaskUpdateClosedReason::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TaskUpdateClosedReason
+impl core::marker::Send for workhorse::TaskUpdateClosedReason
+impl core::marker::Sync for workhorse::TaskUpdateClosedReason
+impl core::marker::Unpin for workhorse::TaskUpdateClosedReason
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateClosedReason
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateClosedReason
+#[non_exhaustive] pub enum workhorse::TaskUpdateDecision
+pub workhorse::TaskUpdateDecision::Apply(serde_json::value::Value)
+pub workhorse::TaskUpdateDecision::Reject
+impl core::clone::Clone for workhorse::TaskUpdateDecision
+pub fn workhorse::TaskUpdateDecision::clone(&self) -> workhorse::TaskUpdateDecision
+impl core::cmp::PartialEq for workhorse::TaskUpdateDecision
+pub fn workhorse::TaskUpdateDecision::eq(&self, other: &workhorse::TaskUpdateDecision) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateDecision
+pub fn workhorse::TaskUpdateDecision::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateDecision
+impl core::marker::Freeze for workhorse::TaskUpdateDecision
+impl core::marker::Send for workhorse::TaskUpdateDecision
+impl core::marker::Sync for workhorse::TaskUpdateDecision
+impl core::marker::Unpin for workhorse::TaskUpdateDecision
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateDecision
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateDecision
+#[non_exhaustive] pub enum workhorse::TaskUpdateDeliveryStatus
+pub workhorse::TaskUpdateDeliveryStatus::Applied
+pub workhorse::TaskUpdateDeliveryStatus::Delivered
+pub workhorse::TaskUpdateDeliveryStatus::Rejected
+impl workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::clone(&self) -> workhorse::TaskUpdateDeliveryStatus
+impl core::cmp::Eq for workhorse::TaskUpdateDeliveryStatus
+impl core::cmp::PartialEq for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::eq(&self, other: &workhorse::TaskUpdateDeliveryStatus) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::TaskUpdateDeliveryStatus
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateDeliveryStatus
+impl serde_core::ser::Serialize for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TaskUpdateDeliveryStatus
+pub fn workhorse::TaskUpdateDeliveryStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TaskUpdateDeliveryStatus
+impl core::marker::Send for workhorse::TaskUpdateDeliveryStatus
+impl core::marker::Sync for workhorse::TaskUpdateDeliveryStatus
+impl core::marker::Unpin for workhorse::TaskUpdateDeliveryStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateDeliveryStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateDeliveryStatus
+#[non_exhaustive] pub enum workhorse::TaskUpdateRequestStatus
+pub workhorse::TaskUpdateRequestStatus::Applied
+pub workhorse::TaskUpdateRequestStatus::Closed
+pub workhorse::TaskUpdateRequestStatus::Conflict
+pub workhorse::TaskUpdateRequestStatus::Full
+pub workhorse::TaskUpdateRequestStatus::Invalid
+pub workhorse::TaskUpdateRequestStatus::LimitExceeded
+pub workhorse::TaskUpdateRequestStatus::NotFound
+pub workhorse::TaskUpdateRequestStatus::Pending
+pub workhorse::TaskUpdateRequestStatus::Rejected
+pub workhorse::TaskUpdateRequestStatus::Stale
+pub workhorse::TaskUpdateRequestStatus::Unavailable
+impl workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::clone(&self) -> workhorse::TaskUpdateRequestStatus
+impl core::cmp::Eq for workhorse::TaskUpdateRequestStatus
+impl core::cmp::PartialEq for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::eq(&self, other: &workhorse::TaskUpdateRequestStatus) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::TaskUpdateRequestStatus
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateRequestStatus
+impl serde_core::ser::Serialize for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TaskUpdateRequestStatus
+pub fn workhorse::TaskUpdateRequestStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TaskUpdateRequestStatus
+impl core::marker::Send for workhorse::TaskUpdateRequestStatus
+impl core::marker::Sync for workhorse::TaskUpdateRequestStatus
+impl core::marker::Unpin for workhorse::TaskUpdateRequestStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateRequestStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateRequestStatus
+#[non_exhaustive] pub enum workhorse::TaskUpdateStatus
+pub workhorse::TaskUpdateStatus::Applied
+pub workhorse::TaskUpdateStatus::Closed
+pub workhorse::TaskUpdateStatus::Pending
+pub workhorse::TaskUpdateStatus::Rejected
+impl workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::clone(&self) -> workhorse::TaskUpdateStatus
+impl core::cmp::Eq for workhorse::TaskUpdateStatus
+impl core::cmp::PartialEq for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::eq(&self, other: &workhorse::TaskUpdateStatus) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::TaskUpdateStatus
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateStatus
+impl serde_core::ser::Serialize for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TaskUpdateStatus
+pub fn workhorse::TaskUpdateStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TaskUpdateStatus
+impl core::marker::Send for workhorse::TaskUpdateStatus
+impl core::marker::Sync for workhorse::TaskUpdateStatus
+impl core::marker::Unpin for workhorse::TaskUpdateStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateStatus
+#[non_exhaustive] pub enum workhorse::TerminateTaskStatus
+pub workhorse::TerminateTaskStatus::AlreadyTerminal
+pub workhorse::TerminateTaskStatus::NotFound
+pub workhorse::TerminateTaskStatus::Replayed
+pub workhorse::TerminateTaskStatus::RequestConflict
+pub workhorse::TerminateTaskStatus::Terminated
+pub workhorse::TerminateTaskStatus::Unsupported
+impl workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::as_str(self) -> &'static str
+impl core::clone::Clone for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::clone(&self) -> workhorse::TerminateTaskStatus
+impl core::cmp::Eq for workhorse::TerminateTaskStatus
+impl core::cmp::PartialEq for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::eq(&self, other: &workhorse::TerminateTaskStatus) -> bool
+impl core::fmt::Debug for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::hash::Hash for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::hash<__H: core::hash::Hasher>(&self, state: &mut __H)
+impl core::marker::Copy for workhorse::TerminateTaskStatus
+impl core::marker::StructuralPartialEq for workhorse::TerminateTaskStatus
+impl serde_core::ser::Serialize for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TerminateTaskStatus
+pub fn workhorse::TerminateTaskStatus::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TerminateTaskStatus
+impl core::marker::Send for workhorse::TerminateTaskStatus
+impl core::marker::Sync for workhorse::TerminateTaskStatus
+impl core::marker::Unpin for workhorse::TerminateTaskStatus
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TerminateTaskStatus
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TerminateTaskStatus
 #[non_exhaustive] pub enum workhorse::WaitMode
 pub workhorse::WaitMode::Absolute
 pub workhorse::WaitMode::Relative
@@ -1350,6 +1552,7 @@ pub async fn workhorse::Admin<E>::set_queue_history(&self, queue: &str, record_a
 pub async fn workhorse::Admin<E>::set_queue_retry_policy(&self, queue: &str, policy: core::option::Option<&workhorse::RetryPolicy>, audit: &workhorse::AdminAudit) -> core::result::Result<core::option::Option<workhorse::RetryPolicy>, workhorse::Error>
 pub async fn workhorse::Admin<E>::set_queue_tier(&self, queue: &str, tier: workhorse::QueueTier, audit: &workhorse::AdminAudit) -> core::result::Result<workhorse::QueueTier, workhorse::Error>
 pub async fn workhorse::Admin<E>::set_worker_paused(&self, worker_id: &str, paused: bool, audit: &workhorse::AdminAudit) -> core::result::Result<core::option::Option<workhorse::WorkerPauseResult>, workhorse::Error>
+pub async fn workhorse::Admin<E>::terminate_task(&self, task_id: uuid::Uuid, audit: &workhorse::AdminAudit) -> core::result::Result<workhorse::TerminateTaskStatus, workhorse::Error>
 impl<E: workhorse::Executor> workhorse::Admin<E>
 pub async fn workhorse::Admin<E>::cancel_task_group(&self, group_id: uuid::Uuid, audit: &workhorse::AdminAudit) -> core::result::Result<core::option::Option<workhorse::TaskGroup>, workhorse::Error>
 pub async fn workhorse::Admin<E>::get_task_group(&self, group_id: uuid::Uuid) -> core::result::Result<core::option::Option<workhorse::TaskGroup>, workhorse::Error>
@@ -1573,6 +1776,45 @@ impl core::marker::Sync for workhorse::ClaimedTask
 impl core::marker::Unpin for workhorse::ClaimedTask
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::ClaimedTask
 impl core::panic::unwind_safe::UnwindSafe for workhorse::ClaimedTask
+#[non_exhaustive] pub struct workhorse::CompensationRegistration
+pub workhorse::CompensationRegistration::position: i32
+pub workhorse::CompensationRegistration::status: workhorse::CompensationStatus
+impl core::clone::Clone for workhorse::CompensationRegistration
+pub fn workhorse::CompensationRegistration::clone(&self) -> workhorse::CompensationRegistration
+impl core::cmp::Eq for workhorse::CompensationRegistration
+impl core::cmp::PartialEq for workhorse::CompensationRegistration
+pub fn workhorse::CompensationRegistration::eq(&self, other: &workhorse::CompensationRegistration) -> bool
+impl core::fmt::Debug for workhorse::CompensationRegistration
+pub fn workhorse::CompensationRegistration::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::CompensationRegistration
+impl core::marker::Freeze for workhorse::CompensationRegistration
+impl core::marker::Send for workhorse::CompensationRegistration
+impl core::marker::Sync for workhorse::CompensationRegistration
+impl core::marker::Unpin for workhorse::CompensationRegistration
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::CompensationRegistration
+impl core::panic::unwind_safe::UnwindSafe for workhorse::CompensationRegistration
+#[non_exhaustive] pub struct workhorse::CompensationTask
+pub workhorse::CompensationTask::handler_version: core::option::Option<alloc::string::String>
+pub workhorse::CompensationTask::payload: serde_json::value::Value
+pub workhorse::CompensationTask::queue: alloc::string::String
+pub workhorse::CompensationTask::task_type: alloc::string::String
+impl workhorse::CompensationTask
+pub fn workhorse::CompensationTask::new(queue: impl core::convert::Into<alloc::string::String>, task_type: impl core::convert::Into<alloc::string::String>, payload: &impl serde_core::ser::Serialize) -> core::result::Result<Self, workhorse::Error>
+impl core::clone::Clone for workhorse::CompensationTask
+pub fn workhorse::CompensationTask::clone(&self) -> workhorse::CompensationTask
+impl core::cmp::PartialEq for workhorse::CompensationTask
+pub fn workhorse::CompensationTask::eq(&self, other: &workhorse::CompensationTask) -> bool
+impl core::fmt::Debug for workhorse::CompensationTask
+pub fn workhorse::CompensationTask::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::CompensationTask
+impl serde_core::ser::Serialize for workhorse::CompensationTask
+pub fn workhorse::CompensationTask::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl core::marker::Freeze for workhorse::CompensationTask
+impl core::marker::Send for workhorse::CompensationTask
+impl core::marker::Sync for workhorse::CompensationTask
+impl core::marker::Unpin for workhorse::CompensationTask
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::CompensationTask
+impl core::panic::unwind_safe::UnwindSafe for workhorse::CompensationTask
 #[non_exhaustive] pub struct workhorse::DeadLetter
 pub workhorse::DeadLetter::concurrency_key: core::option::Option<alloc::string::String>
 pub workhorse::DeadLetter::current_attempt: i32
@@ -2026,6 +2268,11 @@ impl core::panic::unwind_safe::RefUnwindSafe for workhorse::FailureEnvelope
 impl core::panic::unwind_safe::UnwindSafe for workhorse::FailureEnvelope
 pub struct workhorse::HandlerContext
 impl workhorse::HandlerContext
+pub async fn workhorse::HandlerContext::acknowledge_update<R: serde_core::ser::Serialize + ?core::marker::Sized>(&self, receive_id: &str, request_id: uuid::Uuid, revision: i32, decision: workhorse::TaskUpdateDecision, result: &R) -> core::result::Result<workhorse::TaskUpdateStatus, workhorse::Error>
+pub async fn workhorse::HandlerContext::get_task_state(&self) -> core::result::Result<core::option::Option<workhorse::PublishedTaskState>, workhorse::Error>
+pub async fn workhorse::HandlerContext::publish_task_state<S: serde_core::ser::Serialize + ?core::marker::Sized>(&self, initial: &S) -> core::result::Result<(), workhorse::Error>
+pub async fn workhorse::HandlerContext::receive_update(&self, receive_id: &str) -> core::result::Result<workhorse::TaskUpdateDelivery, workhorse::Error>
+impl workhorse::HandlerContext
 pub fn workhorse::HandlerContext::cancellation(&self) -> &workhorse::CancellationToken
 pub async fn workhorse::HandlerContext::checkpoint<T, F, Fut>(&self, name: &str, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 pub async fn workhorse::HandlerContext::checkpoint_with_input<T, I, F, Fut>(&self, name: &str, input: &I, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, I: serde_core::ser::Serialize + ?core::marker::Sized, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
@@ -2043,6 +2290,9 @@ pub async fn workhorse::HandlerContext::sleep(&self, name: &str, duration: core:
 pub async fn workhorse::HandlerContext::sleep_until(&self, name: &str, wake_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>) -> core::result::Result<(), workhorse::Error>
 pub async fn workhorse::HandlerContext::wait_for_human<C: serde_core::ser::Serialize, T: serde_core::de::DeserializeOwned>(&self, name: &str, context: &C, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::HumanOutcome<T>, workhorse::Error>
 pub async fn workhorse::HandlerContext::wait_for_signal<T: serde_core::de::DeserializeOwned>(&self, name: &str, timeout: core::option::Option<core::time::Duration>) -> core::result::Result<workhorse::SignalOutcome<T>, workhorse::Error>
+impl workhorse::HandlerContext
+pub async fn workhorse::HandlerContext::register_compensation<I: serde_core::ser::Serialize + ?core::marker::Sized>(&self, name: &str, input: &I, cleanup: &workhorse::CompensationTask) -> core::result::Result<workhorse::CompensationRegistration, workhorse::Error>
+pub async fn workhorse::HandlerContext::retry_checkpoint<T, I, F, Fut>(&self, name: &str, input: &I, max_starts: i32, delay: core::time::Duration, op: F) -> core::result::Result<T, workhorse::HandlerError> where T: serde_core::ser::Serialize + serde_core::de::DeserializeOwned, I: serde_core::ser::Serialize + ?core::marker::Sized, F: core::ops::function::FnOnce() -> Fut, Fut: core::future::future::Future<Output = core::result::Result<T, workhorse::HandlerError>>
 impl workhorse::HandlerContext
 pub async fn workhorse::HandlerContext::run_child<P: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned>(&self, name: &str, task_type: &str, payload: &P, options: workhorse::EnqueueOptions) -> core::result::Result<R, workhorse::Error>
 pub async fn workhorse::HandlerContext::run_child_in<P: serde_core::ser::Serialize, R: serde_core::de::DeserializeOwned>(&self, join_name: &str, name: &str, task_type: &str, payload: &P, options: workhorse::EnqueueOptions) -> core::result::Result<R, workhorse::Error>
@@ -2223,6 +2473,22 @@ impl core::marker::Sync for workhorse::ListenTls
 impl core::marker::Unpin for workhorse::ListenTls
 impl !core::panic::unwind_safe::RefUnwindSafe for workhorse::ListenTls
 impl !core::panic::unwind_safe::UnwindSafe for workhorse::ListenTls
+#[non_exhaustive] pub struct workhorse::PublishedTaskState
+pub workhorse::PublishedTaskState::revision: i32
+pub workhorse::PublishedTaskState::state: serde_json::value::Value
+impl core::clone::Clone for workhorse::PublishedTaskState
+pub fn workhorse::PublishedTaskState::clone(&self) -> workhorse::PublishedTaskState
+impl core::cmp::PartialEq for workhorse::PublishedTaskState
+pub fn workhorse::PublishedTaskState::eq(&self, other: &workhorse::PublishedTaskState) -> bool
+impl core::fmt::Debug for workhorse::PublishedTaskState
+pub fn workhorse::PublishedTaskState::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::PublishedTaskState
+impl core::marker::Freeze for workhorse::PublishedTaskState
+impl core::marker::Send for workhorse::PublishedTaskState
+impl core::marker::Sync for workhorse::PublishedTaskState
+impl core::marker::Unpin for workhorse::PublishedTaskState
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::PublishedTaskState
+impl core::panic::unwind_safe::UnwindSafe for workhorse::PublishedTaskState
 #[non_exhaustive] pub struct workhorse::PurgeConflictDetails
 pub workhorse::PurgeConflictDetails::conflicting_fields: alloc::vec::Vec<alloc::string::String>
 pub workhorse::PurgeConflictDetails::queue: alloc::string::String
@@ -2281,6 +2547,10 @@ pub async fn workhorse::Queue<E>::sync_concurrency_policies(&self, namespace: &s
 pub async fn workhorse::Queue<E>::sync_contracts(&self, contracts: &alloc::collections::btree::map::BTreeMap<alloc::string::String, workhorse::contracts::TaskTypeContracts>) -> core::result::Result<(), workhorse::Error>
 pub async fn workhorse::Queue<E>::sync_rate_limit_policies(&self, namespace: &str, definitions: &[workhorse::policies::RateLimitPolicyDefinition], prune: bool) -> core::result::Result<alloc::vec::Vec<workhorse::policies::RateLimitPolicy>, workhorse::Error>
 pub async fn workhorse::Queue<E>::sync_schedules(&self, namespace: &str, definitions: alloc::vec::Vec<workhorse::ScheduleDefinition>, prune: bool) -> core::result::Result<(), workhorse::Error>
+impl<E: workhorse::Executor> workhorse::Queue<E>
+pub async fn workhorse::Queue<E>::get_task_state(&self, task_id: uuid::Uuid) -> core::result::Result<core::option::Option<workhorse::PublishedTaskState>, workhorse::Error>
+pub async fn workhorse::Queue<E>::get_task_update(&self, task_id: uuid::Uuid, request_id: uuid::Uuid) -> core::result::Result<core::option::Option<workhorse::TaskUpdateReceipt>, workhorse::Error>
+pub async fn workhorse::Queue<E>::request_task_update<I: serde_core::ser::Serialize + ?core::marker::Sized>(&self, task_id: uuid::Uuid, expected_handler_version: &str, request_id: uuid::Uuid, actor: &str, input: &I) -> core::result::Result<workhorse::TaskUpdateRequestStatus, workhorse::Error>
 impl<E> !core::marker::Freeze for workhorse::Queue<E>
 impl<E> core::marker::Send for workhorse::Queue<E>
 impl<E> core::marker::Sync for workhorse::Queue<E>
@@ -3103,6 +3373,45 @@ impl core::marker::Sync for workhorse::TaskTimelineQuery
 impl core::marker::Unpin for workhorse::TaskTimelineQuery
 impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskTimelineQuery
 impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskTimelineQuery
+#[non_exhaustive] pub struct workhorse::TaskUpdateDelivery
+pub workhorse::TaskUpdateDelivery::input: serde_json::value::Value
+pub workhorse::TaskUpdateDelivery::request_id: uuid::Uuid
+pub workhorse::TaskUpdateDelivery::requested_by: alloc::string::String
+pub workhorse::TaskUpdateDelivery::status: workhorse::TaskUpdateDeliveryStatus
+impl core::clone::Clone for workhorse::TaskUpdateDelivery
+pub fn workhorse::TaskUpdateDelivery::clone(&self) -> workhorse::TaskUpdateDelivery
+impl core::cmp::PartialEq for workhorse::TaskUpdateDelivery
+pub fn workhorse::TaskUpdateDelivery::eq(&self, other: &workhorse::TaskUpdateDelivery) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateDelivery
+pub fn workhorse::TaskUpdateDelivery::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateDelivery
+impl serde_core::ser::Serialize for workhorse::TaskUpdateDelivery
+pub fn workhorse::TaskUpdateDelivery::serialize<__S>(&self, __serializer: __S) -> core::result::Result<<__S as serde_core::ser::Serializer>::Ok, <__S as serde_core::ser::Serializer>::Error> where __S: serde_core::ser::Serializer
+impl<'de> serde_core::de::Deserialize<'de> for workhorse::TaskUpdateDelivery
+pub fn workhorse::TaskUpdateDelivery::deserialize<__D>(__deserializer: __D) -> core::result::Result<Self, <__D as serde_core::de::Deserializer>::Error> where __D: serde_core::de::Deserializer<'de>
+impl core::marker::Freeze for workhorse::TaskUpdateDelivery
+impl core::marker::Send for workhorse::TaskUpdateDelivery
+impl core::marker::Sync for workhorse::TaskUpdateDelivery
+impl core::marker::Unpin for workhorse::TaskUpdateDelivery
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateDelivery
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateDelivery
+#[non_exhaustive] pub struct workhorse::TaskUpdateReceipt
+pub workhorse::TaskUpdateReceipt::reason: core::option::Option<workhorse::TaskUpdateClosedReason>
+pub workhorse::TaskUpdateReceipt::result: core::option::Option<serde_json::value::Value>
+pub workhorse::TaskUpdateReceipt::status: workhorse::TaskUpdateStatus
+impl core::clone::Clone for workhorse::TaskUpdateReceipt
+pub fn workhorse::TaskUpdateReceipt::clone(&self) -> workhorse::TaskUpdateReceipt
+impl core::cmp::PartialEq for workhorse::TaskUpdateReceipt
+pub fn workhorse::TaskUpdateReceipt::eq(&self, other: &workhorse::TaskUpdateReceipt) -> bool
+impl core::fmt::Debug for workhorse::TaskUpdateReceipt
+pub fn workhorse::TaskUpdateReceipt::fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for workhorse::TaskUpdateReceipt
+impl core::marker::Freeze for workhorse::TaskUpdateReceipt
+impl core::marker::Send for workhorse::TaskUpdateReceipt
+impl core::marker::Sync for workhorse::TaskUpdateReceipt
+impl core::marker::Unpin for workhorse::TaskUpdateReceipt
+impl core::panic::unwind_safe::RefUnwindSafe for workhorse::TaskUpdateReceipt
+impl core::panic::unwind_safe::UnwindSafe for workhorse::TaskUpdateReceipt
 #[non_exhaustive] pub struct workhorse::TaskWait
 pub workhorse::TaskWait::attempt: i32
 pub workhorse::TaskWait::created_at: chrono::datetime::DateTime<chrono::offset::utc::Utc>

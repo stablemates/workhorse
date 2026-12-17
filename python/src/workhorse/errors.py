@@ -23,6 +23,16 @@ class LifecycleError(WorkhorseError):
     """Base class for a worker lifecycle transition rejected by PostgreSQL."""
 
 
+class TaskActionError(LifecycleError):
+    """PostgreSQL refused a handler action under a live lease."""
+
+    def __init__(self, task_id: str, action: str, status: str) -> None:
+        self.task_id = task_id
+        self.action = action
+        self.status = status
+        super().__init__(f"Task {task_id} cannot {action}: {status}")
+
+
 class StaleLeaseError(LifecycleError):
     def __init__(self, task_id: str) -> None:
         self.task_id = task_id
@@ -555,6 +565,7 @@ __all__ = [
     "SignalWaitLeaseLostError",
     "SignalWaitLimitExceededError",
     "StaleLeaseError",
+    "TaskActionError",
     "TaskContractUnavailableError",
     "TaskContractValidationError",
     "TaskGroupClosedError",

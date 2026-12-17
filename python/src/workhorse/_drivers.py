@@ -208,6 +208,8 @@ class AsyncpgExecutor:
         if not records:
             return []
         json_columns = _JSON_COLUMNS.intersection(records[0].keys())
+        if statement is STATEMENTS.get_task_state:
+            json_columns |= {"state"}
         if statement.asyncpg in _TEXT_RESULT_STATEMENTS:
             json_columns -= {"result"}
         rows = [dict(record.items()) for record in records]
@@ -370,6 +372,7 @@ _JSON_COLUMNS = frozenset(
         "context",
         "details",
         "error",
+        "input",
         "payload",
         "progress_value",
         "result",

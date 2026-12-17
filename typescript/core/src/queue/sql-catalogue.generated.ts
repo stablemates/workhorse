@@ -3,9 +3,9 @@ export const PROTOCOL_VERSION = 5;
 export const MINIMUM_PROTOCOL_VERSION = 5;
 export const MAXIMUM_PROTOCOL_VERSION = 5;
 export const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
-export const WORKHORSE_SCHEMA_VERSION = 142;
-export const MINIMUM_SCHEMA_VERSION = 142;
-export const MAXIMUM_SCHEMA_VERSION = 142;
+export const WORKHORSE_SCHEMA_VERSION = 143;
+export const MINIMUM_SCHEMA_VERSION = 143;
+export const MAXIMUM_SCHEMA_VERSION = 143;
 export const DEFAULT_TASK_VALUE_MAX_BYTES = 1048576;
 export const MAX_ENQUEUE_BATCH_SIZE = 1000;
 
@@ -358,4 +358,21 @@ export const SQL_STATEMENTS = {
     "SELECT group_id, state, recorded_total, recorded_succeeded, recorded_failed, recorded_canceled, total, succeeded, failed, canceled, pending, action FROM workhorse.list_task_group_drift_v1($1::integer)",
   repair_task_group_drift_v1:
     "SELECT group_id, recorded_pending, pending, action FROM workhorse.repair_task_group_drift_v1($1::integer, $2::text, $3::text, $4::text)",
+  register_task_compensation_v1:
+    'SELECT status, "position" FROM workhorse.register_task_compensation_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::jsonb)',
+  checkpoint_retry_v1:
+    "SELECT status, starts, checkpoint_value, wait_name FROM workhorse.checkpoint_retry_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::text, $6::integer, $7::bigint, $8::text)",
+  publish_task_state_v1:
+    "SELECT workhorse.publish_task_state_v1($1::uuid, $2::text, $3::bigint, $4::jsonb) AS status",
+  get_task_state_v1: "SELECT state, revision FROM workhorse.get_task_state_v1($1::uuid)",
+  request_task_update_v1:
+    "SELECT workhorse.request_task_update_v1($1::uuid, $2::text, $3::uuid, $4::text, $5::jsonb) AS status",
+  get_task_update_v1:
+    "SELECT status, result, reason FROM workhorse.get_task_update_v1($1::uuid, $2::uuid)",
+  receive_task_update_v1:
+    "SELECT status, request_id, requested_by, input FROM workhorse.receive_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text)",
+  acknowledge_task_update_v1:
+    "SELECT workhorse.acknowledge_task_update_v1($1::uuid, $2::text, $3::bigint, $4::text, $5::uuid, $6::integer, $7::text, $8::jsonb, $9::jsonb) AS status",
+  terminate_task_v1:
+    "SELECT workhorse.terminate_task_v1($1::uuid, $2::text, $3::text, $4::text) AS status",
 } as const;

@@ -895,6 +895,109 @@ public final class Queue {
   // ---------------------------------------------------------------------------------------------
   // Controls
 
+  /** Returns only the state a live handler explicitly published, not the task payload. */
+  public Optional<PublishedTaskState> getTaskState(UUID taskId) {
+    return run(null, call -> getTaskState(call, taskId));
+  }
+
+  /** Reads published state inside the caller's transaction. */
+  public Optional<PublishedTaskState> getTaskState(Connection connection, UUID taskId) {
+    return run(connection, call -> getTaskState(call, taskId));
+  }
+
+  private Optional<PublishedTaskState> getTaskState(Call call, UUID taskId) {
+    assertCompatible(call);
+    return Sql.rows(call.connection, SqlCatalogue.GET_TASK_STATE_V1, taskId.toString()).stream()
+        .findFirst()
+        .map(
+            row ->
+                new PublishedTaskState(
+                    decode(row.requiredText("state")), row.requiredInteger("revision")));
+  }
+
+  /**
+   * Requests an update for the specified handler version. Keep the request ID, actor and input
+   * stable across retries. A task accepts at most 64 requests. The input limit is 65,536 bytes.
+   */
+  public TaskUpdateStatus requestTaskUpdate(
+      UUID taskId, String handlerVersion, UUID requestId, String actor, @Nullable Object input) {
+    return run(
+        null, call -> requestTaskUpdate(call, taskId, handlerVersion, requestId, actor, input));
+  }
+
+  /** Requests an update inside the caller's transaction. */
+  public TaskUpdateStatus requestTaskUpdate(
+      Connection connection,
+      UUID taskId,
+      String handlerVersion,
+      UUID requestId,
+      String actor,
+      @Nullable Object input) {
+    return run(
+        connection,
+        call -> requestTaskUpdate(call, taskId, handlerVersion, requestId, actor, input));
+  }
+
+  private TaskUpdateStatus requestTaskUpdate(
+      Call call,
+      UUID taskId,
+      String handlerVersion,
+      UUID requestId,
+      String actor,
+      @Nullable Object input) {
+    EnqueueOptions.requireHandlerVersion(handlerVersion);
+    Values.checkText(actor, "actor");
+    Object value = tree(input, "task update input");
+    Worker.checkStorable("task update input", value);
+    String document = Json.write(value);
+    assertCompatible(call);
+    Row row =
+        Rows.exactlyOne(
+            Sql.rows(
+                call.connection,
+                SqlCatalogue.REQUEST_TASK_UPDATE_V1,
+                taskId.toString(),
+                handlerVersion,
+                requestId.toString(),
+                actor,
+                document),
+            "requestTaskUpdate");
+    return Rows.constant(TaskUpdateStatus.class, "requestTaskUpdate", row.requiredText("status"));
+  }
+
+  /** Reads a receipt. A missing receipt does not mean it is safe to resubmit the update. */
+  public Optional<TaskUpdateReceipt> getTaskUpdate(UUID taskId, UUID requestId) {
+    return run(null, call -> getTaskUpdate(call, taskId, requestId));
+  }
+
+  /** Reads a receipt inside the caller's transaction. */
+  public Optional<TaskUpdateReceipt> getTaskUpdate(
+      Connection connection, UUID taskId, UUID requestId) {
+    return run(connection, call -> getTaskUpdate(call, taskId, requestId));
+  }
+
+  private Optional<TaskUpdateReceipt> getTaskUpdate(Call call, UUID taskId, UUID requestId) {
+    assertCompatible(call);
+    return Sql.rows(
+            call.connection,
+            SqlCatalogue.GET_TASK_UPDATE_V1,
+            taskId.toString(),
+            requestId.toString())
+        .stream()
+        .findFirst()
+        .map(
+            row -> {
+              String reason = row.text("reason");
+              return new TaskUpdateReceipt(
+                  Rows.constant(
+                      TaskUpdateReceipt.Status.class, "getTaskUpdate", row.requiredText("status")),
+                  decode(row.text("result")),
+                  reason == null
+                      ? null
+                      : Rows.constant(TaskUpdateReceipt.Reason.class, "getTaskUpdate", reason));
+            });
+  }
+
   /**
    * Requests cancellation. An active task stops at its next PostgreSQL-owned checkpoint.
    *

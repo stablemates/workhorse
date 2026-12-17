@@ -61,6 +61,7 @@ from .types import (
     TaskProgress,
     TaskWait,
     _CheckpointFlight,
+    _CheckpointRetry,
     _NoInput,
     _WorkerCheckpoint,
 )
@@ -334,6 +335,7 @@ class _AsyncCheckpointAdapter:
         operation: Callable[[], Awaitable[Json]],
         input: Json | _NoInput = _NoInput.NO_INPUT,
         permit: CheckpointPermit | None = None,
+        retry: _CheckpointRetry | None = None,
     ) -> Json:
         context = self._checkpoint_context
         checkpoint = (
@@ -343,9 +345,11 @@ class _AsyncCheckpointAdapter:
             else None
         )
         prepare = checkpoint.prepare if checkpoint is not None else None
-        if permit is not None:
+        if permit is not None or retry is not None:
             if prepare is None:
-                raise TypeError("This handler context does not support checkpoint permits")
+                raise TypeError(
+                    "This handler context does not support checkpoint permits or retries"
+                )
             if not callable(operation):
                 raise TypeError("Checkpoint operation must be callable")
         caller = CancellationToken()
@@ -362,7 +366,7 @@ class _AsyncCheckpointAdapter:
             nonlocal running
             if cancelled:
                 raise asyncio.CancelledError
-            if permit is not None and isinstance(context, HandlerContext):
+            if (permit is not None or retry is not None) and isinstance(context, HandlerContext):
                 context.cancellation.raise_if_cancelled()
             running = asyncio.current_task()
             if checkpoint is not None and checkpoint.check_fence is not None:
@@ -408,7 +412,7 @@ class _AsyncCheckpointAdapter:
             """Reserve in loop order. Only bridge threads wait or fingerprint the input."""
             flight = previous.result() if previous is not None else None
             try:
-                prepared = prepare(name, invoke_operation, input, permit, caller, flight)
+                prepared = prepare(name, invoke_operation, input, permit, caller, flight, retry)
                 if flight is None:
                     prepared.flight.result.add_done_callback(lambda _result: finished.set())
                 flight = prepared.flight
@@ -469,6 +473,11 @@ class _AsyncContextAdapter(_AsyncCheckpointAdapter):
             partial(self._call, self._context.run_children_all_in),
             self.receive_signal,
             self.continue_as_new,
+            partial(self._call, self._context.register_compensation),
+            partial(self._call, self._context.publish_task_state),
+            partial(self._call, self._context.get_task_state),
+            partial(self._call, self._context.receive_update),
+            partial(self._call, self._context._acknowledge_update),
         )
 
     async def continue_as_new(self, payload: Json) -> Never:

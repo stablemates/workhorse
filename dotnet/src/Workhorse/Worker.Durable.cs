@@ -71,6 +71,7 @@ public sealed partial class Worker
         private readonly Lock _lock = new();
         private readonly Dictionary<string, Running> _calls = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Saved> _checkpoints = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> _compensationInputs = new(StringComparer.Ordinal);
         private Task<bool>? _checkpointsLoaded;
         private Task<TaskProgress?>? _progress;
         private TaskProgress? _savedProgress;
@@ -115,13 +116,29 @@ public sealed partial class Worker
             DurableName(name, "checkpoint");
             ArgumentNullException.ThrowIfNull(operation);
             var fingerprint = options is null ? null : Checkpoints.InputFingerprint(options.Input, _worker._codec);
+            lock (_lock)
+            {
+                if (_compensationInputs.TryGetValue(name, out var registered) && registered != fingerprint)
+                {
+                    throw new OperationRefusedException("checkpoint", name, "input_conflict");
+                }
+            }
+
             var admissions = permit is null ? null : Admissions(name);
             var text = (string)(await OnceAsync(
                 "checkpoint",
                 name,
                 fingerprint,
                 name,
-                running => CheckInput(name, (string?)running, fingerprint),
+                running =>
+                {
+                    if (running is RetryRequest)
+                    {
+                        throw new ConflictException("checkpoint", name);
+                    }
+
+                    CheckInput(name, (string?)running, fingerprint);
+                },
                 async () =>
                 {
                     if (permit is not null)
@@ -149,7 +166,13 @@ public sealed partial class Worker
 
         private async Task<string> RunAndSaveAsync<T>(string name, string? fingerprint, Func<CancellationToken, Task<T>> operation, CheckpointAdmissions? gate = null)
         {
-            var encoded = Storable(await operation(CancellationToken).ConfigureAwait(false), "checkpoint value");
+            var value = await operation(CancellationToken).ConfigureAwait(false);
+            return await SaveCheckpointAsync(name, fingerprint, value, gate).ConfigureAwait(false);
+        }
+
+        private async Task<string> SaveCheckpointAsync<T>(string name, string? fingerprint, T value, CheckpointAdmissions? gate = null)
+        {
+            var encoded = Storable(value, "checkpoint value");
             var row = await FencedAsync(SqlCatalogue.SaveCheckpointV3, Parameters.Text(name), Parameters.Json(encoded), Parameters.Text(fingerprint)).ConfigureAwait(false);
             if (row.Text("status") == "input_conflict")
             {
@@ -1012,6 +1035,17 @@ public sealed partial class Worker
                 throw new CancelledException(cancelled);
             }
         }
+
+        private WorkhorseException Refusal(string operation, string name, string? status) => status switch
+        {
+            "stale" => new LeaseLostException(Task.Id, operation),
+            "conflict" => new ConflictException(operation, name),
+            "limit_exceeded" => new LimitExceededException(operation, name),
+            "already_waiting" => new AlreadyWaitingException(operation, name),
+            "unsupported" or "full" or "invalid" or "input_conflict" or "policy_conflict" or "in_flight" or "not_started"
+                or "exhausted" or "out_of_order" or "unavailable" or "not_delivered" => new OperationRefusedException(operation, name, status),
+            _ => new UnexpectedStatusException(operation, status),
+        };
 
         private string Expect(string operation, Row row, string name, params string[] known)
         {

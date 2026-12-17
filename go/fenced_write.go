@@ -1,6 +1,35 @@
 package workhorse
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+func decisionRow(rows []Row, err error) (Row, string, error) {
+	if err != nil {
+		return nil, emptyString, err
+	}
+	if len(rows) != 1 {
+		return nil, emptyString, errors.New(invalidDecisionResultMessage)
+	}
+	status, ok := rows[0][rowStatusField].(string)
+	if !ok || status == emptyString {
+		return nil, emptyString, errors.New(invalidDecisionResultMessage)
+	}
+	return rows[0], status, nil
+}
+
+func (handler *HandlerContext) fencedDecision(statement string, arguments ...any) (Row, string, error) {
+	if err := context.Cause(handler.context); err != nil {
+		return nil, emptyString, err
+	}
+	owner := []any{handler.Task.ID, handler.workerID, handler.Task.FenceToken}
+	row, status, err := decisionRow(queryFencedWrite(handler.context, handler.executor, statement, append(owner, arguments...)...))
+	if status == durableStaleValue {
+		return row, status, &LeaseLostError{TaskID: handler.Task.ID}
+	}
+	return row, status, err
+}
 
 // fencedWriteDeadlockAttempts bounds how often a fenced write is sent after PostgreSQL chose it as a
 // deadlock victim.

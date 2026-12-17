@@ -100,6 +100,32 @@ class NonNullTypeDatabaseTest {
   }
 
   @Test
+  fun replaysANullRetryCheckpointOnlyForANullableType() {
+    val taskId = enqueue("retry", null, "v1")
+    val starts = AtomicInteger()
+    val worker = worker {
+      handleVersioned<Any?>("retry", "v1") { context, _ ->
+        val delay = Duration.ofSeconds(1)
+        val saved =
+          context.retryCheckpoint<String?>("token", null, 2, delay) {
+            starts.incrementAndGet()
+            null
+          }
+        check(saved == null)
+        try {
+          context.retryCheckpoint<String>("token", null, 2, delay) { error("unexpected start") }
+          error("a non-null type cannot accept null")
+        } catch (rejected: IllegalArgumentException) {
+          "done"
+        }
+      }
+    }
+    assertTrue(worker.runOnce())
+    assertEquals("succeeded", state(taskId))
+    assertEquals(1, starts.get())
+  }
+
+  @Test
   fun replaysANullInboxPayloadOnlyForANullableType() {
     val taskId = enqueue("inbox", null, "inbox-v1")
     val sent = runBlocking {

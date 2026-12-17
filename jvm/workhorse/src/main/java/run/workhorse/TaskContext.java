@@ -10,12 +10,15 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.locks.ReentrantLock;
@@ -57,6 +60,7 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   private final CheckpointGate gate;
   private final Map<String, Running> calls = new HashMap<>();
   private final Map<String, CheckpointGroup> checkpoints = new HashMap<>();
+  private final Map<String, String> compensationInputs = new HashMap<>();
 
   // The lock guards the fields below. A load holds it while it reads, as Ruby's Monitor does.
   private final ReentrantLock lock = new ReentrantLock();
@@ -75,7 +79,10 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
 
   private record NamedJoin(String joinName, String mode, @Nullable String child, String encoded) {}
 
-  private record CheckpointRequest(@Nullable String fingerprint, boolean permitted) {}
+  private record RetryPolicy(int maxStarts, long delayMs) {}
+
+  private record CheckpointRequest(
+      @Nullable String fingerprint, boolean permitted, @Nullable RetryPolicy retry) {}
 
   private static final class CheckpointGroup {
     final LinkedHashSet<Entry> waiting = new LinkedHashSet<>();
@@ -256,10 +263,14 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
     Objects.requireNonNull(operation, "operation");
     String fingerprint =
         options == null ? null : Checkpoints.inputFingerprint(options.input(), worker.codec());
-    if (permit != null) {
-      if (name.indexOf('\0') >= 0 || !StandardCharsets.UTF_8.newEncoder().canEncode(name)) {
-        throw new IllegalArgumentException("checkpoint name must be valid Unicode without NUL");
+    synchronized (checkpoints) {
+      String registered = compensationInputs.get(name);
+      if (registered != null && !registered.equals(fingerprint)) {
+        throw new OperationRefusedException("checkpoint", name, "input_conflict");
       }
+    }
+    if (permit != null) {
+      Values.checkText(name, "checkpoint name");
       if (worker.batchHandler(task.type())) {
         throw new UnsupportedOperationException("A batch handler cannot use checkpoint permits");
       }
@@ -269,9 +280,8 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
         (String)
             checkpointOnce(
                 name,
-                fingerprint,
+                new CheckpointRequest(fingerprint, permit != null, null),
                 operation,
-                permit != null,
                 () -> {
                   durable("checkpoints", permit != null);
                   Saved existing =
@@ -300,20 +310,19 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
   }
 
   private @Nullable Object checkpointOnce(
-      String name,
-      @Nullable String fingerprint,
-      Callable<?> operation,
-      boolean permitted,
-      Body body) {
+      String name, CheckpointRequest request, Callable<?> operation, Body body) {
     var reserved = operation instanceof CheckpointOperation<?> caller ? caller.reservation() : null;
     try (Entry entry = reserved instanceof Entry existing ? existing : reserveEntry(name)) {
       var result = entry.group.result;
       CheckpointRequest selected;
       try {
-        selected = entry.register(operation, new CheckpointRequest(fingerprint, permitted));
+        selected = entry.register(operation, request);
         if (selected != null) {
-          checkInput(name, selected.fingerprint, fingerprint);
-          if (permitted || selected.permitted) {
+          checkInput(name, selected.fingerprint, request.fingerprint);
+          if (!Objects.equals(selected.retry, request.retry)) {
+            throw new ConflictException("retryCheckpoint", name);
+          }
+          if (request.permitted || selected.permitted || request.retry != null) {
             gate.await(operation, result::isDone);
           }
         }
@@ -337,6 +346,220 @@ final class TaskContext implements HandlerContext, CheckpointOperation.Registry 
       throw new Suspension();
     }
     live("checkpoint");
+  }
+
+  private void versioned(String feature) {
+    durable(feature);
+    if (!worker.versionedHandler(task.type()) || worker.batchHandler(task.type())) {
+      throw new UnsupportedOperationException(feature + " requires a versioned non-batch handler");
+    }
+    live(feature);
+  }
+
+  private RuntimeException refusal(String operation, String name, String status) {
+    return switch (status) {
+      case "stale" -> new LeaseLostException(task.id(), operation);
+      case "conflict" -> new ConflictException(operation, name);
+      case "already_waiting" -> new AlreadyWaitingException(operation, name);
+      case "limit_exceeded" -> new LimitExceededException(operation, name);
+      case "unsupported",
+          "full",
+          "invalid",
+          "unavailable",
+          "out_of_order",
+          "not_delivered",
+          "input_conflict",
+          "policy_conflict",
+          "not_started",
+          "in_flight",
+          "exhausted" ->
+          new OperationRefusedException(operation, name, status);
+      default -> new UnexpectedStatusException(operation, status);
+    };
+  }
+
+  @Override
+  public CompensationRegistration registerCompensation(
+      String name, @Nullable Object input, TaskCompensation cleanup) {
+    durableName(name, "checkpoint");
+    Values.checkText(name, "checkpoint name");
+    String fingerprint = Checkpoints.inputFingerprint(input, worker.codec());
+    Map<String, @Nullable Object> request = new LinkedHashMap<>();
+    request.put("queue", cleanup.queue());
+    request.put("type", cleanup.type());
+    request.put("payload", tree(cleanup.payload(), "cleanup payload"));
+    if (cleanup.handlerVersion() != null) {
+      request.put("handlerVersion", cleanup.handlerVersion());
+    }
+    versioned("registerCompensation");
+    Row row =
+        worker.fencedRow(
+            SqlCatalogue.REGISTER_TASK_COMPENSATION_V1,
+            task,
+            name,
+            fingerprint,
+            Json.write(request));
+    String status = row.requiredText("status");
+    if (!status.equals("registered") && !status.equals("existing")) {
+      throw refusal("registerCompensation", name, status);
+    }
+    synchronized (checkpoints) {
+      compensationInputs.put(name, fingerprint);
+    }
+    return new CompensationRegistration(
+        Rows.constant(CompensationRegistration.Status.class, "registerCompensation", status),
+        row.requiredInteger("position"));
+  }
+
+  @Override
+  public <T extends @Nullable Object> T retryCheckpoint(
+      String name,
+      Type type,
+      @Nullable Object input,
+      int maxStarts,
+      Duration delay,
+      Callable<T> operation) {
+    durableName(name, "checkpoint");
+    Values.checkText(name, "checkpoint name");
+    Objects.requireNonNull(type, "type");
+    Objects.requireNonNull(operation, "operation");
+    if (maxStarts < 1 || maxStarts > 100) {
+      throw new IllegalArgumentException("maxStarts must be between 1 and 100");
+    }
+    RetryPolicy policy =
+        new RetryPolicy(
+            maxStarts, Values.milliseconds(delay, "checkpoint retry delay", 1, MAX_WAIT_MS));
+    String fingerprint = Checkpoints.inputFingerprint(input, worker.codec());
+    checkCaller(operation);
+    String text =
+        (String)
+            checkpointOnce(
+                name,
+                new CheckpointRequest(fingerprint, false, policy),
+                operation,
+                () -> runRetry(name, fingerprint, policy, operation));
+    return decode(text, type);
+  }
+
+  private Row retryDecision(String name, String fingerprint, RetryPolicy policy, String action) {
+    return worker.fencedRow(
+        SqlCatalogue.CHECKPOINT_RETRY_V1,
+        task,
+        name,
+        fingerprint,
+        Integer.toString(policy.maxStarts),
+        Long.toString(policy.delayMs),
+        action);
+  }
+
+  private String runRetry(
+      String name, String fingerprint, RetryPolicy policy, Callable<?> operation) throws Exception {
+    versioned("retryCheckpoint");
+    gate.check(operation);
+    Row start = retryDecision(name, fingerprint, policy, "start");
+    String status = start.requiredText("status");
+    if (status.equals("existing")) {
+      return start.requiredText("checkpoint_value");
+    }
+    if (!status.equals("execute")) {
+      throw refusal("retryCheckpoint", name, status);
+    }
+    gate.check(operation);
+    Object value;
+    try {
+      value = operation.call();
+    } catch (InterruptedException | CancellationException | WorkhorseException stopped) {
+      throw stopped;
+    } catch (Exception failed) {
+      if (Worker.replayConflict(failed) != null) {
+        throw failed;
+      }
+      gate.check(operation);
+      String decision = retryDecision(name, fingerprint, policy, "fail").requiredText("status");
+      switch (decision) {
+        case "scheduled" -> throw suspend(Worker.Outcome.SUSPENDED_FOR_WAIT);
+        case "exhausted" -> throw failed;
+        default -> throw refusal("retryCheckpoint", name, decision);
+      }
+    }
+    live("retryCheckpoint");
+    return save(name, fingerprint, value, false);
+  }
+
+  @Override
+  public void publishTaskState(@Nullable Object initial) {
+    String encoded = storable(initial, "initial task state");
+    versioned("publishTaskState");
+    String status =
+        worker.fencedRow(SqlCatalogue.PUBLISH_TASK_STATE_V1, task, encoded).requiredText("status");
+    if (!status.equals("published")) {
+      throw refusal("publishTaskState", task.id().toString(), status);
+    }
+  }
+
+  @Override
+  public TaskUpdateDelivery receiveUpdate(String receiveId) {
+    externalName(receiveId, "receive ID");
+    Values.checkText(receiveId, "receive ID");
+    versioned("receiveUpdate");
+    return (TaskUpdateDelivery)
+        Objects.requireNonNull(
+            once(
+                "receiveUpdate",
+                receiveId,
+                null,
+                receiveId,
+                () -> {
+                  live("receiveUpdate");
+                  Row row = worker.fencedRow(SqlCatalogue.RECEIVE_TASK_UPDATE_V1, task, receiveId);
+                  String status = row.requiredText("status");
+                  return switch (status) {
+                    case "waiting" -> throw suspend(Worker.Outcome.SUSPENDED_FOR_WAIT);
+                    case "delivered", "applied", "rejected" ->
+                        new TaskUpdateDelivery(
+                            Rows.constant(TaskUpdateDelivery.Status.class, "receiveUpdate", status),
+                            row.requiredUuid("request_id"),
+                            row.requiredText("requested_by"),
+                            decode(row.requiredText("input"), Object.class));
+                    default -> throw refusal("receiveUpdate", receiveId, status);
+                  };
+                }));
+  }
+
+  @Override
+  public TaskUpdateDecision acknowledgeUpdate(
+      String receiveId,
+      UUID requestId,
+      int revision,
+      TaskUpdateDecision decision,
+      @Nullable Object state,
+      @Nullable Object result) {
+    externalName(receiveId, "receive ID");
+    Values.checkText(receiveId, "receive ID");
+    if (decision == TaskUpdateDecision.REJECTED && state != null) {
+      throw new IllegalArgumentException("A rejected update cannot replace the task state");
+    }
+    String encodedState =
+        decision == TaskUpdateDecision.APPLIED ? storable(state, "task state") : null;
+    String encodedResult = storable(result, "update result");
+    String expected = decision.name().toLowerCase(Locale.ROOT);
+    versioned("acknowledgeUpdate");
+    String status =
+        worker
+            .fencedRow(
+                SqlCatalogue.ACKNOWLEDGE_TASK_UPDATE_V1,
+                task,
+                receiveId,
+                requestId.toString(),
+                Integer.toString(revision),
+                expected,
+                encodedState,
+                encodedResult)
+            .requiredText("status");
+    if (!status.equals(expected)) {
+      throw refusal("acknowledgeUpdate", receiveId, status);
+    }
+    return decision;
   }
 
   private void checkCaller(Callable<?> operation) {

@@ -115,6 +115,53 @@ public abstract class HandlerContext
     }
 
     /// <summary>
+    /// Registers cleanup before external work in a versioned handler. Replay with the same
+    /// checkpoint name, input and cleanup. The tick enqueues cleanup tasks in reverse registration
+    /// order, not necessarily execution order.
+    /// </summary>
+    /// <remarks>
+    /// Keep the same business key across retries. Use a distinct idempotency key for the reversal.
+    /// Cleanup must be safe even if the external operation never ran or ran more than once.
+    /// </remarks>
+    public Task<CompensationRegistration> RegisterCompensationAsync(string name, object? input, CompensationRequest cleanup) =>
+        RegisterCompensationCoreAsync(name, input, cleanup);
+
+    /// <summary>
+    /// Runs a checkpoint with 1 to 100 starts across task attempts. An operation failure suspends
+    /// the handler for the delay (1 millisecond to 365 days) or throws the last error when no starts
+    /// remain. A stored result replays without another start.
+    /// </summary>
+    /// <remarks>
+    /// Use only in a versioned handler, without checkpoints that use permits or batch dispatch.
+    /// Keep the input, start limit, delay and external idempotency key stable across claims.
+    /// Cancellation and a failed save do not schedule a checkpoint retry.
+    /// </remarks>
+    public Task<T> RetryCheckpointAsync<T>(string name, object? input, int maxStarts, TimeSpan delay, Func<CancellationToken, Task<T>> operation) =>
+        RetryCheckpointCoreAsync(name, input, maxStarts, delay, operation);
+
+    /// <summary>
+    /// Publishes the initial state on each claim of a versioned task. Repeating the same initial
+    /// state keeps the latest revision. The state limit is 65,536 bytes.
+    /// </summary>
+    public Task PublishTaskStateAsync<T>(T initial) => PublishTaskStateCoreAsync(initial);
+
+    /// <summary>
+    /// Receives an update after publication or suspends until one arrives. Replay receive IDs in
+    /// order. Do not apply an update again if its status is applied or rejected.
+    /// </summary>
+    public Task<TaskUpdateDelivery> ReceiveUpdateAsync(string receiveId) => ReceiveUpdateCoreAsync(receiveId);
+
+    /// <summary>
+    /// Records the result and, for an applied update, replaces the state in the same transaction.
+    /// Use the revision from <see cref="Queue.GetTaskStateAsync"/>. Pass <c>null</c> for the state
+    /// of a rejected update. For an applied update, <c>null</c> stores JSON null. The state and
+    /// result limits are each 65,536 bytes.
+    /// </summary>
+    public Task<TaskUpdateDecision> AcknowledgeUpdateAsync(
+        string receiveId, Guid requestId, int revision, TaskUpdateDecision decision, object? state, object? result) =>
+        AcknowledgeUpdateCoreAsync(receiveId, requestId, revision, decision, state, result);
+
+    /// <summary>
     /// Suspends the attempt for <paramref name="duration"/> under the durable timer
     /// <paramref name="name"/>. Returns at once when the timer elapsed in an earlier attempt.
     /// Relative sleeps under one name share the first write, whatever their durations.
@@ -258,6 +305,20 @@ public abstract class HandlerContext
 
     private protected virtual Task<T> CheckpointPermitCoreAsync<T>(string name, CheckpointOptions? options, CheckpointPermit permit, Func<CancellationToken, Task<T>> operation) =>
         throw new NotSupportedException("This context does not support checkpoint permits");
+
+    private protected virtual Task<CompensationRegistration> RegisterCompensationCoreAsync(string name, object? input, CompensationRequest cleanup) =>
+        throw new NotSupportedException("This context does not support compensation");
+
+    private protected virtual Task<T> RetryCheckpointCoreAsync<T>(string name, object? input, int maxStarts, TimeSpan delay, Func<CancellationToken, Task<T>> operation) =>
+        throw new NotSupportedException("This context does not support checkpoint retries");
+
+    private protected virtual Task PublishTaskStateCoreAsync<T>(T initial) => throw new NotSupportedException("This context does not support state publication");
+
+    private protected virtual Task<TaskUpdateDelivery> ReceiveUpdateCoreAsync(string receiveId) => throw new NotSupportedException("This context does not support updates");
+
+    private protected virtual Task<TaskUpdateDecision> AcknowledgeUpdateCoreAsync(
+        string receiveId, Guid requestId, int revision, TaskUpdateDecision decision, object? state, object? result) =>
+        throw new NotSupportedException("This context does not support updates");
 
     private protected abstract Task SleepCoreAsync(string name, TimeSpan? duration, DateTimeOffset? time);
 

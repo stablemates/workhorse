@@ -49,6 +49,7 @@ class Stablemates::Workhorse::Admin
   def set_queue_retry_policy(queue, policy, audit:)
   def set_queue_tier(queue, tier, audit:)
   def set_worker_paused(worker_id, paused, audit:)
+  def terminate_task(task_id, audit:)
 
 class Stablemates::Workhorse::AdminAudit
   superclass Data
@@ -157,6 +158,15 @@ class Stablemates::Workhorse::CompatibilityError
   superclass Stablemates::Workhorse::Error
   def initialize(code)
   def code
+
+class Stablemates::Workhorse::CompensationRegistration
+  superclass Data
+  members status, position
+
+class Stablemates::Workhorse::CompensationRequest
+  superclass Data
+  members queue, task_type, payload, handler_version
+  def initialize(queue:, task_type:, payload:, handler_version: nil)
 
 class Stablemates::Workhorse::ConcurrencyPolicy
   superclass Data
@@ -295,13 +305,19 @@ class Stablemates::Workhorse::FastTierUnsupportedError
   def queue
 
 class Stablemates::Workhorse::HandlerContext
+  def acknowledge_update(receive_id, request_id:, revision:, decision:, result:, state: NO_INPUT)
   def cancellation
   def checkpoint(name, input: NO_INPUT, permit: nil, &block)
   def continue_as_new(payload)
   def cooldown(budget_name, delay)
   def get_checkpoint(name)
   def get_progress
+  def get_task_state
+  def publish_task_state(initial)
   def receive_signal(name, receive_id, timeout: nil)
+  def receive_update(receive_id)
+  def register_compensation(name, input:, cleanup:)
+  def retry_checkpoint(name, input:, max_starts:, delay_ms:, &operation)
   def run_child(name, task_type, payload, cancel_with_parent: false, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def run_child_in(join_name, name, task_type, payload, cancel_with_parent: false, **enqueue_options)  # keywords: Stablemates::Workhorse::EnqueueRequest#initialize less task_type:, payload:
   def run_children(children)
@@ -360,6 +376,11 @@ class Stablemates::Workhorse::NamedOperationError
   def name
   def operation
 
+class Stablemates::Workhorse::OperationRefusedError
+  superclass Stablemates::Workhorse::NamedOperationError
+  def initialize(operation, name, status)
+  def status
+
 class Stablemates::Workhorse::ProgressRateLimitedError
   superclass Stablemates::Workhorse::Error
   def initialize(retry_after)
@@ -381,11 +402,14 @@ class Stablemates::Workhorse::Queue
   def enqueue_many(requests)
   def find_task_group(task_id)
   def get_task_group(group_id)
+  def get_task_state(task_id)
+  def get_task_update(task_id, request_id)
   def health
   def list_budgets(names: nil)
   def list_concurrency_policies(queues: nil)
   def list_rate_limit_policies(queues: nil)
   def list_task_group_members(group_id, after: 0, limit: 100)
+  def request_task_update(task_id, input, request_id:, requested_by:, expected_handler_version:)
   def seal_task_group(group_id)
   def send_inbox_signal(task_id, name, payload, idempotency_key:, requested_by:, expected_handler_version:)
   def send_signal(task_id, name, payload, idempotency_key:, requested_by:)
@@ -558,6 +582,10 @@ class Stablemates::Workhorse::TaskSnapshot
   superclass Data
   members id, queue, type, concurrency_key, priority, payload, contract_version, tags, state, prerequisite_task_id, prerequisite_task_ids, dependency_policy, blocked_reason, parent_task_id, child_task_ids, current_attempt, max_attempts, retry_policy, deadline_at, execution_timeout_ms, fence_token, run_at, result, error, cancel_requested_at, cancel_requested_by, cancel_reason, progress, created_at, updated_at
 
+class Stablemates::Workhorse::TaskState
+  superclass Data
+  members state, revision
+
 class Stablemates::Workhorse::TaskTimelineAttempt
   superclass Data
   members record_id, priority, attempt, occurred_at, fence_token, worker_id, outcome, started_at, claimed_at, finished_at, error
@@ -579,6 +607,14 @@ class Stablemates::Workhorse::TaskTimelinePage
 class Stablemates::Workhorse::TaskTypeContracts
   superclass Data
   members current_version, versions
+
+class Stablemates::Workhorse::TaskUpdate
+  superclass Data
+  members status, result, reason
+
+class Stablemates::Workhorse::TaskUpdateDelivery
+  superclass Data
+  members status, request_id, requested_by, input
 
 class Stablemates::Workhorse::TaskWait
   superclass Data

@@ -147,6 +147,7 @@ type checkpointCall struct {
 	done        chan struct{}
 	fingerprint *string
 	permitted   bool
+	retrying    bool
 	// joiners counts the duplicate calls that found this entry, for the internal tests only.
 	// HandlerContext.checkpoint guards it, and no production code reads it.
 	joiners int
@@ -194,25 +195,26 @@ type HandlerContext struct {
 	compatibility *CachedCompatibilityCheck
 	workerID      string
 	// logger receives the durable records of the activation. It is the logger of the worker.
-	logger        *slog.Logger
-	checkpoint    sync.Mutex
-	checkpoints   map[string]*checkpointCall
-	batch         bool
-	permits       permitGate
-	wait          sync.Mutex
-	waits         map[string]*waitCall
-	progress      sync.Mutex
-	progressRead  bool
-	progressValue *TaskProgress
-	progressError error
-	signal        sync.Mutex
-	signals       map[signalCallKey]*signalWaitCall
-	human         sync.Mutex
-	humanWaits    map[string]*humanWaitCall
-	child         sync.Mutex
-	children      map[childCallKey]*childCall
-	suspended     atomic.Bool
-	continued     atomic.Bool
+	logger             *slog.Logger
+	checkpoint         sync.Mutex
+	checkpoints        map[string]*checkpointCall
+	compensationInputs map[string]string
+	batch              bool
+	permits            permitGate
+	wait               sync.Mutex
+	waits              map[string]*waitCall
+	progress           sync.Mutex
+	progressRead       bool
+	progressValue      *TaskProgress
+	progressError      error
+	signal             sync.Mutex
+	signals            map[signalCallKey]*signalWaitCall
+	human              sync.Mutex
+	humanWaits         map[string]*humanWaitCall
+	child              sync.Mutex
+	children           map[childCallKey]*childCall
+	suspended          atomic.Bool
+	continued          atomic.Bool
 	// taskGroup guards the group read and the member-add queue of this activation.
 	taskGroup      sync.Mutex
 	taskGroupRead  bool
@@ -493,7 +495,20 @@ func (handler *HandlerContext) checkpointOnce(
 	if err != nil {
 		return nil, err
 	}
+	return handler.checkpointWithFingerprint(name, operation, fingerprint, permit, nil)
+}
+
+func (handler *HandlerContext) checkpointWithFingerprint(
+	name string, operation func() (any, error), fingerprint *string, permit *permitRequest, retry *checkpointRetryPolicy,
+) (any, error) {
 	handler.checkpoint.Lock()
+	if registered, ok := handler.compensationInputs[name]; ok && retry == nil && (fingerprint == nil || *fingerprint != registered) {
+		handler.checkpoint.Unlock()
+		if fingerprint == nil {
+			fingerprint = new(string)
+		}
+		return nil, handler.checkInput(name, &registered, fingerprint)
+	}
 	if permit != nil {
 		if err := handler.admissionCause(); err != nil {
 			handler.checkpoint.Unlock()
@@ -508,6 +523,10 @@ func (handler *HandlerContext) checkpointOnce(
 		handler.checkpoints = make(map[string]*checkpointCall)
 	}
 	if pending := handler.checkpoints[name]; pending != nil {
+		if pending.retrying || retry != nil {
+			handler.checkpoint.Unlock()
+			return nil, &CheckpointRetryError{CheckpointName: name, Status: retryInFlightValue}
+		}
 		pending.joiners++
 		var failed <-chan struct{}
 		if permit != nil || pending.permitted {
@@ -534,7 +553,7 @@ func (handler *HandlerContext) checkpointOnce(
 		}
 		return pending.value, pending.err
 	}
-	pending := &checkpointCall{done: make(chan struct{}), fingerprint: fingerprint, permitted: permit != nil}
+	pending := &checkpointCall{done: make(chan struct{}), fingerprint: fingerprint, permitted: permit != nil, retrying: retry != nil}
 	handler.checkpoints[name] = pending
 	handler.checkpoint.Unlock()
 
@@ -551,10 +570,13 @@ func (handler *HandlerContext) checkpointOnce(
 		close(pending.done)
 		handler.checkpoint.Unlock()
 	}()
-	if permit == nil {
-		pending.value, pending.err = handler.runCheckpoint(name, fingerprint, operation)
-	} else {
+	switch {
+	case retry != nil:
+		pending.value, pending.err = handler.runRetryCheckpoint(name, *fingerprint, *retry, operation)
+	case permit != nil:
 		pending.value, pending.err = handler.runPermittedCheckpoint(name, fingerprint, operation, *permit)
+	default:
+		pending.value, pending.err = handler.runCheckpoint(name, fingerprint, operation)
 	}
 	completed = true
 	return pending.value, pending.err
@@ -812,9 +834,7 @@ func (handler *HandlerContext) runWait(name string, request waitRequest) error {
 	case durableElapsedValue:
 		return nil
 	case durableScheduledValue:
-		handler.suspended.Store(true)
-		handler.cancel(errDurableWaitSuspension)
-		return errDurableWaitSuspension
+		return handler.suspendWait()
 	case durableStaleValue:
 		return &WaitLeaseLostError{TaskID: handler.Task.ID, WaitName: name}
 	case durableConflictValue:
@@ -824,6 +844,12 @@ func (handler *HandlerContext) runWait(name string, request waitRequest) error {
 	default:
 		return fmt.Errorf(unknownDurableWaitStatusFormat, status)
 	}
+}
+
+func (handler *HandlerContext) suspendWait() error {
+	handler.suspended.Store(true)
+	handler.cancel(errDurableWaitSuspension)
+	return errDurableWaitSuspension
 }
 
 func validateDurableName(name, kind string) error {

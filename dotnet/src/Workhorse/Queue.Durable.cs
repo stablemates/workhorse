@@ -23,6 +23,22 @@ public sealed partial class Queue
     /// </summary>
     internal sealed record ChildVersion(string? Version, string? Queue);
 
+    internal static string SerializeCompensation(CompensationRequest cleanup, string payload)
+    {
+        var request = new JsonObject
+        {
+            ["queue"] = RequiredBytes(cleanup.Queue, MaxNameBytes, "cleanup queue"),
+            ["type"] = RequiredBytes(cleanup.TaskType, MaxNameBytes, "cleanup type"),
+            ["payload"] = Values.Node(payload),
+        };
+        if (cleanup.HandlerVersion is { } version)
+        {
+            request["handlerVersion"] = RequireHandlerVersion(version);
+        }
+
+        return Values.Write(request);
+    }
+
     /// <summary>
     /// Adds <paramref name="requests"/> to the group of <paramref name="task"/>, a running member
     /// task, under its fenced lease. A request with no queue goes to the queue of

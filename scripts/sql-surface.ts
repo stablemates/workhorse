@@ -299,7 +299,8 @@ function withoutOuterParentheses(expression: string): string {
 function readNameAndType(text: string): { name: string; type: string } | null {
   const tokens = text.trim().split(/\s+/);
   const name = tokens.shift();
-  if (name === undefined || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return null;
+  if (name === undefined || !/^(?:[A-Za-z_][A-Za-z0-9_]*|"[A-Za-z_][A-Za-z0-9_]*")$/.test(name))
+    return null;
   const typeTokens: string[] = [];
   for (const token of tokens) {
     if (typeTokens.length > 0 && COLUMN_CONSTRAINT_KEYWORDS.has(token.toLowerCase())) break;

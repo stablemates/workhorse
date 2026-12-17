@@ -831,6 +831,54 @@ describe("schema migrations", () => {
     expect(drift.map((finding) => formatSignatureDrift(finding))).toEqual([]);
   });
 
+  it("preserves an old inbox and refuses to retry after a pre-upgrade permit grant", async () => {
+    const database = await installBeforeFork(142);
+    const request = randomUUID();
+    await database.query("SELECT * FROM workhorse.enqueue_many_v2($1)", [
+      JSON.stringify([{ queue: "orders", type: "order", handlerVersion: "blue", payload: {} }]),
+    ]);
+    const claimed = await database.query(
+      `SELECT task_id, fence_token FROM workhorse.claim_many_v3('orders', 'owner', 1, 60000, NULL, '{"order":"blue"}')`,
+    );
+    const { task_id, fence_token } = claimed.rows[0];
+    const owner = [task_id, fence_token];
+    await database.query("SELECT * FROM workhorse.sync_budgets_v1('orders', $1, true)", [
+      JSON.stringify([{ name: "api", rate: { limit: 1, intervalMs: 60000, burst: 1 } }]),
+    ]);
+    const grant = await database.query(
+      "SELECT status FROM workhorse.checkpoint_permit_v1($1,'owner',$2,'charge',repeat('a',64),'api',1,false)",
+      owner,
+    );
+    expect(grant.rows).toEqual([{ status: "granted" }]);
+    const send = await database.query(
+      `SELECT status FROM workhorse.send_inbox_signal_v1($1,'workhorse.update','1',$2,'sender','blue')`,
+      [task_id, request],
+    );
+    expect(send.rows).toEqual([{ status: "accepted" }]);
+    expect((await migrateSchema(database)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
+    const start = await database.query(
+      `SELECT status FROM workhorse.checkpoint_retry_v1($1,'owner',$2,'charge',repeat('a',64),2,100,'start')`,
+      owner,
+    );
+    expect(start.rows).toEqual([{ status: "unsupported" }]);
+    await database.query("SELECT workhorse.publish_task_state_v1($1,'owner',$2,'{}')", owner);
+    const update = await database.query(
+      `SELECT workhorse.request_task_update_v1($1,'blue',$2,'sender','2') AS status`,
+      [task_id, request],
+    );
+    expect(update.rows).toEqual([{ status: "pending" }]);
+    const delivery = await database.query(
+      `SELECT input FROM workhorse.receive_task_update_v1($1,'owner',$2,'new')`,
+      owner,
+    );
+    expect(delivery.rows).toEqual([{ input: 2 }]);
+    const original = await database.query(
+      `SELECT payload FROM workhorse.receive_signal_v1($1,'owner',$2,'workhorse.update','old')`,
+      owner,
+    );
+    expect(original.rows).toEqual([{ payload: 1 }]);
+  });
+
   it("continues active versioned and unversioned tasks after a populated upgrade", async () => {
     const database = releaseDatabase.pool;
     await database.query("DROP SCHEMA IF EXISTS workhorse CASCADE");
@@ -1597,7 +1645,10 @@ describe("schema migrations", () => {
       ).rows,
     ).toEqual([{ total: 4, tracked: 0 }]);
     expect((await database.query("SELECT FROM workhorse.task_checkpoint_fork")).rows).toEqual([]);
-    expect(await snapshot()).toEqual(before);
+    expect(await snapshot()).toEqual({
+      ...before,
+      inbox: before.inbox.map((row) => Object.assign({}, row, { is_task_update: false })),
+    });
   });
 
   it.each(["named", "legacy"])(

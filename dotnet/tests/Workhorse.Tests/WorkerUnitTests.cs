@@ -21,6 +21,16 @@ public sealed class WorkerUnitTests
         Assert.Equal("GenericException", FailureEnvelope.Name(new GenericException<int>("x")));
     }
 
+    [Theory]
+    [InlineData("input_conflict")]
+    [InlineData("policy_conflict")]
+    [InlineData("exhausted")]
+    public void ACheckpointStartRefusalEndsTheTask(string status)
+    {
+        var refusal = new OperationRefusedException("retryCheckpoint", "charge", status);
+        Assert.Same(refusal, FailureEnvelope.ReplayConflict(new InvalidOperationException("wrapped", refusal)));
+    }
+
     [Fact]
     public void AWrappedReplayConflictIsFoundAndNamesTheEnvelope()
     {

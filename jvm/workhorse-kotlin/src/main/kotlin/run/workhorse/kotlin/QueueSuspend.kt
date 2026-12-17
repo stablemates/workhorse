@@ -22,6 +22,7 @@ import run.workhorse.EnqueueRequest
 import run.workhorse.EnqueueResult
 import run.workhorse.HumanWaitCompletionResult
 import run.workhorse.InboxSignalStatus
+import run.workhorse.PublishedTaskState
 import run.workhorse.Queue
 import run.workhorse.QueueHealth
 import run.workhorse.RateLimitPolicy
@@ -35,11 +36,50 @@ import run.workhorse.TaskGroupCallbacks
 import run.workhorse.TaskGroupLink
 import run.workhorse.TaskGroupMemberPage
 import run.workhorse.TaskTypeContracts
+import run.workhorse.TaskUpdateReceipt
+import run.workhorse.TaskUpdateStatus
 
 /** Checks that the database schema is compatible with this SDK. */
 public suspend fun Queue.assertCompatibleSuspend(connection: Connection? = null): Unit =
   client(connection) {
     if (connection == null) assertCompatible() else assertCompatible(connection)
+  }
+
+/** Reads the state a live handler published, or `null` if none is available. */
+public suspend fun Queue.getTaskStateSuspend(
+  taskId: UUID,
+  connection: Connection? = null,
+): PublishedTaskState? =
+  client(connection) {
+    (if (connection == null) getTaskState(taskId) else getTaskState(connection, taskId)).orElse(
+      null,
+    )
+  }
+
+/** Requests an update. Reuse [requestId], [actor] and [input] on retry. */
+public suspend fun Queue.requestTaskUpdateSuspend(
+  taskId: UUID,
+  handlerVersion: String,
+  requestId: UUID,
+  actor: String,
+  input: Any?,
+  connection: Connection? = null,
+): TaskUpdateStatus =
+  client(connection) {
+    if (connection == null) requestTaskUpdate(taskId, handlerVersion, requestId, actor, input)
+    else requestTaskUpdate(connection, taskId, handlerVersion, requestId, actor, input)
+  }
+
+/** Reads an update receipt. A missing receipt does not make it safe to resubmit the update. */
+public suspend fun Queue.getTaskUpdateSuspend(
+  taskId: UUID,
+  requestId: UUID,
+  connection: Connection? = null,
+): TaskUpdateReceipt? =
+  client(connection) {
+    (if (connection == null) getTaskUpdate(taskId, requestId)
+      else getTaskUpdate(connection, taskId, requestId))
+      .orElse(null)
   }
 
 /** Enqueues one task of [taskType] with [payload], a JSON value. */

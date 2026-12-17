@@ -43,6 +43,68 @@ RSpec.describe W::HandlerContext do
     expect(executor.statements.last[1]).to eq([task.id, "w", 7, "a", '{"n":1}', nil])
   end
 
+  describe "retry_checkpoint" do
+    let(:policy) { {input: nil, max_starts: 2, delay_ms: 500} }
+
+    it "validates both limits before it spends a start" do
+      executor = RecordingExecutor.new
+      ctx = context(executor)
+      [{max_starts: 0}, {max_starts: 101}, {max_starts: 1.5}, {delay_ms: 0}, {delay_ms: 31_536_000_001}].each do |bad|
+        expect { ctx.retry_checkpoint("send", **policy.merge(bad)) { raise "ran" } }.to raise_error(ArgumentError)
+      end
+      expect(executor.statements).to be_empty
+    end
+
+    it "never starts the operation after an uncertain decision or a lost lease" do
+      executor = FakeExecutor.new { raise W::DatabaseError.new("lost reply", nil) }
+      expect { context(executor).retry_checkpoint("send", **policy) { raise "ran" } }.to raise_error(W::DatabaseError)
+      expect(executor.statements.size).to eq(1)
+      stale = FakeExecutor.new { [{"status" => "stale"}] }
+      expect { context(stale).retry_checkpoint("send", **policy) { raise "ran" } }.to raise_error(W::LeaseLostError)
+    end
+
+    it "does not report a save error as an operation failure" do
+      executor = FakeExecutor.new do |sql|
+        raise W::DatabaseError.new("lost save reply", nil) if sql == W::SqlCatalogue::SAVE_CHECKPOINT_V3
+
+        [{"status" => "execute"}]
+      end
+      expect { context(executor).retry_checkpoint("send", **policy) { "value" } }.to raise_error(W::DatabaseError)
+      expect(executor.statements.map(&:first)).to eq([W::SqlCatalogue::CHECKPOINT_RETRY_V1, W::SqlCatalogue::SAVE_CHECKPOINT_V3])
+    end
+
+    it "does not schedule a retry for cancellation, a stale fence or a suspension" do
+      executor = FakeExecutor.new { [{"status" => "execute"}] }
+      ctx = context(executor)
+      [W::CancelledError.new(:shutdown), W::LeaseLostError.new(task.id, :checkpoint), described_class::Suspension.new].each do |error|
+        expect { ctx.retry_checkpoint("send", **policy) { raise error } }.to raise_error(error.class)
+      end
+      expect(executor.statements.map { |_, params| params.last }).to eq(%w[start start start])
+    end
+
+    it "checks cancellation again after an ordinary error" do
+      executor = FakeExecutor.new { [{"status" => "execute"}] }
+      expect do
+        context(executor).retry_checkpoint("send", **policy) do
+          token.cancel(:shutdown)
+          raise "provider refused"
+        end
+      end.to raise_error(W::CancelledError)
+      expect(executor.statements.size).to eq(1)
+    end
+  end
+
+  it "requires a state only for applied updates and sends JSON null separately from SQL NULL" do
+    executor = FakeExecutor.new { |_sql, params| [{"status" => params[6]}] }
+    ctx = context(executor)
+    options = {request_id: SecureRandom.uuid, result: nil, revision: 0}
+    expect { ctx.acknowledge_update("one", **options, decision: :applied) }.to raise_error(ArgumentError)
+    expect { ctx.acknowledge_update("one", **options, decision: :rejected, state: nil) }.to raise_error(ArgumentError)
+    expect(ctx.acknowledge_update("one", **options, decision: :applied, state: nil)).to eq(:applied)
+    expect(ctx.acknowledge_update("two", **options, decision: :rejected)).to eq(:rejected)
+    expect(executor.statements.map { |_, params| params.last(2) }).to eq([["null", "null"], [nil, "null"]])
+  end
+
   describe "with a checkpoint input" do
     let(:charge) { {"amountCents" => 1000, "currency" => "EUR"} }
     let(:stored) { W.checkpoint_input_fingerprint(charge) }

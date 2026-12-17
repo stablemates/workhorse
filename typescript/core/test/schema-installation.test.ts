@@ -917,6 +917,11 @@ describe("schema installation", () => {
       { version: 140, description: "claim past exhausted named budgets" },
       { version: 141, description: "widen task priority checks" },
       { version: 142, description: "accept negative task priorities" },
+      {
+        version: 143,
+        description:
+          "add durable task compensation, checkpoint retries, task updates and termination",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

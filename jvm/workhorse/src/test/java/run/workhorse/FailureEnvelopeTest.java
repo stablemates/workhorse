@@ -178,6 +178,14 @@ class FailureEnvelopeTest {
   }
 
   @Test
+  void endsTheTaskOnAWrappedCheckpointStartRefusal() {
+    for (String status : List.of("input_conflict", "policy_conflict", "exhausted")) {
+      var refusal = new OperationRefusedException("retryCheckpoint", "charge", status);
+      assertEquals(refusal, Worker.replayConflict(new RuntimeException("wrapped", refusal)));
+    }
+  }
+
+  @Test
   void stopsTheConflictWalkAtTheDepthLimit() {
     Throwable error = new ConflictException("checkpoint", "charge");
     for (int depth = 0; depth < 16; depth++) {

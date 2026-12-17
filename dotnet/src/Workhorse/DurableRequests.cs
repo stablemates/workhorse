@@ -4,6 +4,42 @@ using Workhorse.Internal.Json;
 
 namespace Workhorse;
 
+/// <summary>The cleanup task to enqueue if the source task fails or is canceled.</summary>
+public sealed record CompensationRequest
+{
+    /// <summary>The full-tier queue for the cleanup task.</summary>
+    public required string Queue { get; init; }
+
+    /// <summary>The task type for the cleanup handler.</summary>
+    public required string TaskType { get; init; }
+
+    /// <summary>The cleanup payload. A <c>null</c> value means JSON null.</summary>
+    public object? Payload { get; init; }
+
+    /// <summary>The handler version, or <c>null</c> for an unversioned cleanup handler.</summary>
+    public string? HandlerVersion { get; init; }
+}
+
+/// <summary>The outcome of a compensation registration.</summary>
+public enum CompensationStatus
+{
+    /// <summary>The task registered this cleanup.</summary>
+    Registered,
+
+    /// <summary>The same input and cleanup were already registered.</summary>
+    Existing,
+}
+
+/// <summary>A compensation registered before a checkpoint operation.</summary>
+public sealed record CompensationRegistration
+{
+    /// <summary>Whether the registration is new.</summary>
+    public required CompensationStatus Status { get; init; }
+
+    /// <summary>The registration position, starting at 1.</summary>
+    public required int Position { get; init; }
+}
+
 /// <summary>A charge against a named budget before a checkpoint operation starts.</summary>
 public sealed class CheckpointPermit
 {

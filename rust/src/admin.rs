@@ -26,6 +26,19 @@ const DEFAULT_PAYLOAD_BYTES: u32 = 16_384;
 const MAX_REDACT_KEYS: usize = 50;
 
 string_enum!(
+    /// The result of a request to terminate a full-tier task.
+    #[non_exhaustive]
+    TerminateTaskStatus {
+        Terminated => "terminated",
+        Replayed => "replayed",
+        RequestConflict => "request_conflict",
+        AlreadyTerminal => "already_terminal",
+        Unsupported => "unsupported",
+        NotFound => "not_found",
+    }
+);
+
+string_enum!(
     /// Whether a task list item carries its payload.
     #[non_exhaustive]
     PayloadStatus {
@@ -752,6 +765,24 @@ impl<E: Executor> Admin<E> {
         };
         let items = rows.iter().map(dead_letter).collect::<Result<_, _>>()?;
         Ok(DeadLetterPage { items, next_cursor })
+    }
+
+    /// Cancels a full-tier task immediately and fences writes from its active attempt.
+    /// This does not stop the process or undo external effects. Reuse the same audit on retry.
+    pub async fn terminate_task(
+        &self,
+        task_id: Uuid,
+        audit: &AdminAudit,
+    ) -> Result<TerminateTaskStatus, Error> {
+        validate_audit(audit)?;
+        let rows = self
+            .query(
+                sql::TERMINATE_TASK_V1,
+                &[&task_id, &audit.actor, &audit.reason, &audit.request_id],
+            )
+            .await?;
+        let row = exactly_one(&rows, "terminate_task_v1")?;
+        parse_status(Operation::TerminateTask, row.try_get("status")?)
     }
 
     pub async fn redrive(

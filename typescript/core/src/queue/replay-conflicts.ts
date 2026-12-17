@@ -9,6 +9,7 @@ import {
   ChildLimitExceededError,
   ChildResultLimitExceededError,
 } from "./child-tasks.js";
+import { DurableOperationError } from "./durable-operations.js";
 import { HumanWaitConflictError } from "./human-waits.js";
 import {
   CheckpointPermitConfigurationError,
@@ -41,6 +42,10 @@ export function replayFailure(error: unknown): Error | undefined {
     for (let depth = 0; depth < MAX_CAUSE_DEPTH && current instanceof Error; depth += 1) {
       if (current instanceof CheckpointPermitConfigurationError) configuration = current;
       if (
+        (current instanceof DurableOperationError &&
+          ["conflict", "input_conflict", "policy_conflict", "exhausted"].includes(
+            current.status,
+          )) ||
         current instanceof CheckpointConflictError ||
         current instanceof CheckpointInputConflictError ||
         current instanceof CheckpointPermitConflictError ||

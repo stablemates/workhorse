@@ -48,6 +48,7 @@ Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TaskGroupMemberPag
 Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TaskPage> ListTasksAsync(Workhorse.TaskQuery query, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TaskProgress?> GetProgressAsync(System.Guid taskId, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TaskWait?> GetWaitAsync(System.Guid taskId, string name, System.Threading.CancellationToken cancellationToken = default)
+Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TerminationStatus> TerminateTaskAsync(System.Guid taskId, Workhorse.AdminAudit audit, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.TimelinePage> GetTaskTimelineAsync(System.Guid taskId, Workhorse.TimelineQuery query, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Admin: public System.Threading.Tasks.Task<Workhorse.WorkerPauseResult?> SetWorkerPausedAsync(string workerId, bool paused, Workhorse.AdminAudit audit, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Admin: public System.Threading.Tasks.Task<long> PurgeQueueAsync(string queue, Workhorse.AdminAudit audit, System.Threading.CancellationToken cancellationToken = default)
@@ -248,6 +249,22 @@ public sealed class Workhorse.CompatibilityException : Workhorse.WorkhorseExcept
 Workhorse.CompatibilityException: public CompatibilityException(Workhorse.CompatibilityCode code)
 Workhorse.CompatibilityException: public Workhorse.CompatibilityCode Code { get; }
 
+public sealed record Workhorse.CompensationRegistration
+Workhorse.CompensationRegistration: public CompensationRegistration()
+Workhorse.CompensationRegistration: public required Workhorse.CompensationStatus Status { get; init; }
+Workhorse.CompensationRegistration: public required int Position { get; init; }
+
+public sealed record Workhorse.CompensationRequest
+Workhorse.CompensationRequest: public CompensationRequest()
+Workhorse.CompensationRequest: public object? Payload { get; init; }
+Workhorse.CompensationRequest: public required string Queue { get; init; }
+Workhorse.CompensationRequest: public required string TaskType { get; init; }
+Workhorse.CompensationRequest: public string? HandlerVersion { get; init; }
+
+public enum Workhorse.CompensationStatus
+Workhorse.CompensationStatus: Existing = 1
+Workhorse.CompensationStatus: Registered = 0
+
 public sealed record Workhorse.ConcurrencyPolicy
 Workhorse.ConcurrencyPolicy: public ConcurrencyPolicy()
 Workhorse.ConcurrencyPolicy: public int? MaxActivePerKey { get; init; }
@@ -422,6 +439,7 @@ Workhorse.FastTierUnsupportedException: public string Queue { get; }
 public abstract class Workhorse.HandlerContext
 Workhorse.HandlerContext: public System.Threading.CancellationToken CancellationToken { get; }
 Workhorse.HandlerContext: public System.Threading.Tasks.Task ContinueAsNewAsync<T>(T payload)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task PublishTaskStateAsync<T>(T initial)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepAsync(string name, System.TimeSpan duration)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task SleepUntilAsync(string name, System.DateTimeOffset time)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<System.Collections.Generic.IReadOnlyDictionary<string, System.Text.Json.JsonElement>> RunChildrenAllAsync(System.Collections.Generic.IReadOnlyList<Workhorse.ChildRequest> children)
@@ -433,13 +451,17 @@ Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions options, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> CheckpointAsync<T>(string name, Workhorse.CheckpointOptions? options, Workhorse.CheckpointPermit permit, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> ReceiveSignalAsync<T>(string name, string receiveId, System.TimeSpan? timeout)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RetryCheckpointAsync<T>(string name, object? input, int maxStarts, System.TimeSpan delay, System.Func<System.Threading.CancellationToken, System.Threading.Tasks.Task<T>> operation)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildAsync<TPayload, T>(string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> RunChildInAsync<TPayload, T>(string joinName, string name, string taskType, TPayload payload, Workhorse.EnqueueOptions options)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> WaitForHumanAsync<TContext, T>(string name, TContext context, System.TimeSpan? timeout)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<T> WaitForSignalAsync<T>(string name, System.TimeSpan? timeout)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.CompensationRegistration> RegisterCompensationAsync(string name, object? input, Workhorse.CompensationRequest cleanup)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskCheckpoint?> GetCheckpointAsync(string name)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskProgress> SetProgressAsync<T>(T progress)
 Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskProgress?> GetProgressAsync()
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskUpdateDecision> AcknowledgeUpdateAsync(string receiveId, System.Guid requestId, int revision, Workhorse.TaskUpdateDecision decision, object? state, object? result)
+Workhorse.HandlerContext: public System.Threading.Tasks.Task<Workhorse.TaskUpdateDelivery> ReceiveUpdateAsync(string receiveId)
 Workhorse.HandlerContext: public Workhorse.CancelReason? CancelReason { get; }
 Workhorse.HandlerContext: public Workhorse.ClaimedTask Task { get; }
 Workhorse.HandlerContext: public abstract Workhorse.TaskGroupContext TaskGroup { get; }
@@ -532,9 +554,18 @@ Workhorse.NamedOperationException: protected NamedOperationException(string oper
 Workhorse.NamedOperationException: public string Name { get; }
 Workhorse.NamedOperationException: public string Operation { get; }
 
+public sealed class Workhorse.OperationRefusedException : Workhorse.NamedOperationException
+Workhorse.OperationRefusedException: public OperationRefusedException(string operation, string name, string status)
+Workhorse.OperationRefusedException: public string Status { get; }
+
 public sealed class Workhorse.ProgressRateLimitedException : Workhorse.WorkhorseException
 Workhorse.ProgressRateLimitedException: public ProgressRateLimitedException(System.TimeSpan retryAfter)
 Workhorse.ProgressRateLimitedException: public System.TimeSpan RetryAfter { get; }
+
+public sealed record Workhorse.PublishedTaskState
+Workhorse.PublishedTaskState: public PublishedTaskState()
+Workhorse.PublishedTaskState: public required System.Text.Json.JsonElement State { get; init; }
+Workhorse.PublishedTaskState: public required int Revision { get; init; }
 
 public sealed class Workhorse.PurgeIdempotencyConflictException : Workhorse.DiagnosedException
 Workhorse.PurgeIdempotencyConflictException: public PurgeIdempotencyConflictException(System.Collections.Generic.IReadOnlyDictionary<string, System.Text.Json.JsonElement>? details)
@@ -565,6 +596,7 @@ Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.EnqueueResult> Enq
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.EnqueueResult> EnqueueAsync<TPayload>(string taskType, TPayload payload, Workhorse.EnqueueOptions options, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.HumanWaitCompletionResult> CompleteHumanWaitAsync<TResult>(System.Guid taskId, string name, TResult result, string idempotencyKey, string requestedBy, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.InboxSignalStatus> SendInboxSignalAsync<TPayload>(System.Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, string expectedHandlerVersion, System.Threading.CancellationToken cancellationToken = default)
+Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.PublishedTaskState?> GetTaskStateAsync(System.Guid taskId, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.QueueHealth> HealthAsync(System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.SignalDeliveryResult> SendSignalAsync<TPayload>(System.Guid taskId, string name, TPayload payload, string idempotencyKey, string requestedBy, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroup> CreateTaskGroupAsync(Workhorse.TaskGroupCallbacks callbacks, System.Threading.CancellationToken cancellationToken = default)
@@ -574,6 +606,8 @@ Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroupBlockResu
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroupLink?> FindTaskGroupAsync(System.Guid taskId, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroupMemberPage> ListTaskGroupMembersAsync(System.Guid groupId, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskGroupMemberPage> ListTaskGroupMembersAsync(System.Guid groupId, long after, int limit, System.Threading.CancellationToken cancellationToken = default)
+Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskUpdateReceipt?> GetTaskUpdateAsync(System.Guid taskId, System.Guid requestId, System.Threading.CancellationToken cancellationToken = default)
+Workhorse.Queue: public System.Threading.Tasks.Task<Workhorse.TaskUpdateStatus> RequestTaskUpdateAsync<T>(System.Guid taskId, string expectedHandlerVersion, System.Guid requestId, string requestedBy, T input, System.Threading.CancellationToken cancellationToken = default)
 Workhorse.Queue: public Workhorse.Queue Using(Npgsql.NpgsqlConnection connection)
 Workhorse.Queue: public string DefaultQueue { get; }
 
@@ -1079,6 +1113,46 @@ Workhorse.TaskTypeContracts: public TaskTypeContracts()
 Workhorse.TaskTypeContracts: public required System.Collections.Generic.IReadOnlyDictionary<string, Workhorse.TaskContractVersion> Versions { get; init; }
 Workhorse.TaskTypeContracts: public required string CurrentVersion { get; init; }
 
+public enum Workhorse.TaskUpdateCloseReason
+Workhorse.TaskUpdateCloseReason: Canceled = 0
+Workhorse.TaskUpdateCloseReason: Failed = 1
+Workhorse.TaskUpdateCloseReason: Finished = 2
+
+public enum Workhorse.TaskUpdateDecision
+Workhorse.TaskUpdateDecision: Applied = 0
+Workhorse.TaskUpdateDecision: Rejected = 1
+
+public sealed record Workhorse.TaskUpdateDelivery
+Workhorse.TaskUpdateDelivery: public TaskUpdateDelivery()
+Workhorse.TaskUpdateDelivery: public required System.Guid RequestId { get; init; }
+Workhorse.TaskUpdateDelivery: public required System.Text.Json.JsonElement Input { get; init; }
+Workhorse.TaskUpdateDelivery: public required Workhorse.TaskUpdateDeliveryStatus Status { get; init; }
+Workhorse.TaskUpdateDelivery: public required string RequestedBy { get; init; }
+
+public enum Workhorse.TaskUpdateDeliveryStatus
+Workhorse.TaskUpdateDeliveryStatus: Applied = 1
+Workhorse.TaskUpdateDeliveryStatus: Delivered = 0
+Workhorse.TaskUpdateDeliveryStatus: Rejected = 2
+
+public sealed record Workhorse.TaskUpdateReceipt
+Workhorse.TaskUpdateReceipt: public System.Text.Json.JsonElement? Result { get; init; }
+Workhorse.TaskUpdateReceipt: public TaskUpdateReceipt()
+Workhorse.TaskUpdateReceipt: public Workhorse.TaskUpdateCloseReason? Reason { get; init; }
+Workhorse.TaskUpdateReceipt: public required Workhorse.TaskUpdateStatus Status { get; init; }
+
+public enum Workhorse.TaskUpdateStatus
+Workhorse.TaskUpdateStatus: Applied = 1
+Workhorse.TaskUpdateStatus: Closed = 3
+Workhorse.TaskUpdateStatus: Conflict = 4
+Workhorse.TaskUpdateStatus: Full = 7
+Workhorse.TaskUpdateStatus: Invalid = 6
+Workhorse.TaskUpdateStatus: LimitExceeded = 9
+Workhorse.TaskUpdateStatus: NotFound = 10
+Workhorse.TaskUpdateStatus: Pending = 0
+Workhorse.TaskUpdateStatus: Rejected = 2
+Workhorse.TaskUpdateStatus: Stale = 8
+Workhorse.TaskUpdateStatus: Unavailable = 5
+
 public sealed record Workhorse.TaskWait
 Workhorse.TaskWait: public System.DateTimeOffset? RequestedWakeAt { get; init; }
 Workhorse.TaskWait: public System.TimeSpan? Duration { get; init; }
@@ -1095,6 +1169,14 @@ Workhorse.TaskWait: public required string WorkerId { get; init; }
 public enum Workhorse.TaskWaitMode
 Workhorse.TaskWaitMode: Absolute = 1
 Workhorse.TaskWaitMode: Relative = 0
+
+public enum Workhorse.TerminationStatus
+Workhorse.TerminationStatus: AlreadyTerminal = 3
+Workhorse.TerminationStatus: NotFound = 5
+Workhorse.TerminationStatus: Replayed = 1
+Workhorse.TerminationStatus: RequestConflict = 2
+Workhorse.TerminationStatus: Terminated = 0
+Workhorse.TerminationStatus: Unsupported = 4
 
 public sealed record Workhorse.Throttle
 Workhorse.Throttle: public Throttle()
