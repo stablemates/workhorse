@@ -38,7 +38,7 @@ More detail: [Task indicators](../architecture/dashboard.md#task-indicators) and
 The parent uses the results of two quotes to book a delivery.
 
 1. In **Execution tree**, compare the quote tasks and the booking on a completed delivery.
-2. Select **Expand** to read a child. Check the time of the read. Select **Reload** for a new reading.
+2. Select the arrow beside a child to read it. Check the time of the read. Select **Reload** for a new reading.
 3. At a limit, open the task link. The selected task becomes the root of a new tree.
 
 The label **not joined** does not mean that the child failed. The parent can stop before it reads a successful result.

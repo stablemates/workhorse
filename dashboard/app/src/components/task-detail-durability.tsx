@@ -197,43 +197,39 @@ export function ConcurrencyPolicyLine({ task }: { task: DashboardTaskDetail }) {
   const described = describeTaskConcurrency(task);
   if (described === null) return null;
   return (
-    <MetaRow label="Concurrency">
+    <Stack className="task-overview__concurrency" gap="xs">
       {described.concurrencyKey === null ? null : (
-        <Badge
-          size="xs"
-          variant="light"
-          color="grape"
-          tt="none"
-          title={described.keyTitle}
-          aria-label={described.keyTitle}
-        >
-          {described.concurrencyKey}
-        </Badge>
+        <Stack gap={2}>
+          <Text size="xs" c="dimmed">
+            Concurrency key
+          </Text>
+          <Text size="sm" ff="monospace" title={described.keyTitle} aria-label={described.keyTitle}>
+            {described.concurrencyKey}
+          </Text>
+        </Stack>
       )}
-      {/* The numbers below state no tense of their own, so this marker is what keeps a finished
-          task's ceilings from reading as the ones it ran under. It is a badge rather than italic
-          prose because it qualifies the numbers instead of continuing the sentence. */}
-      {described.basisLabel === null ? null : (
-        <Badge size="xs" variant="outline" color="gray" tt="none" title={described.title}>
-          {described.basisLabel}
-        </Badge>
-      )}
-      <Text c="dimmed" size="xs" title={described.title} aria-label={described.title}>
-        {described.summary}
-      </Text>
-      {described.utilizationKnown ? null : (
-        <Badge
-          size="xs"
-          variant="light"
-          color="gray"
-          tt="none"
-          title={described.title}
-          aria-label={described.title}
-        >
-          usage not measured
-        </Badge>
-      )}
-    </MetaRow>
+      <Stack gap={2}>
+        <Text size="xs" c="dimmed" className="task-overview__basis">
+          {described.concurrencyKey === null && described.basisLabel ? "Concurrency · " : null}
+          {described.basisLabel ?? "Concurrency"}
+        </Text>
+        <Text size="xs" fw={600} title={described.title} aria-label={described.title}>
+          {described.summary}
+        </Text>
+        {described.utilizationKnown ? null : (
+          <Badge
+            size="xs"
+            variant="light"
+            color="gray"
+            tt="none"
+            title={described.title}
+            aria-label={described.title}
+          >
+            usage not measured
+          </Badge>
+        )}
+      </Stack>
+    </Stack>
   );
 }
 /**
@@ -249,12 +245,15 @@ export function TimingPolicyLine({ task }: { task: DashboardTaskDetail }) {
     // "None set" stays visible — an operator asking "why is this still running?" needs the
     // answer in the row — while the wordier explanation moves behind the help icon.
     return (
-      <MetaRow label="Time limits">
+      <Group gap={4}>
         <Text c="dimmed" size="xs">
+          Time limits
+        </Text>
+        <Text size="xs" fw={600}>
           None set
         </Text>
         <HelpButton label="Time limits" help="No lifetime deadline and no execution timeout." />
-      </MetaRow>
+      </Group>
     );
   }
   const runtimeTimeoutAt = task.current.runtime?.attemptTimeoutAt ?? null;
@@ -264,11 +263,12 @@ export function TimingPolicyLine({ task }: { task: DashboardTaskDetail }) {
     runtimeTimeoutAt === null ? null : `current timeout target ${formatExact(runtimeTimeoutAt)}`,
   ].filter((part): part is string => part !== null);
   return (
-    <MetaRow label="Time limits">
-      <Text c="dimmed" size="xs" title={parts.join("; ")}>
-        {parts.join(" · ")}
-      </Text>
-    </MetaRow>
+    <Text size="xs" title={parts.join("; ")}>
+      <Text span c="dimmed" inherit>
+        Time limits
+      </Text>{" "}
+      {parts.join(" · ")}
+    </Text>
   );
 }
 export function CheckpointPermitLine({ task }: { task: DashboardTaskDetail }) {

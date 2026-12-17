@@ -10,13 +10,7 @@ import { Info } from "@phosphor-icons/react";
 export function HelpButton({ label, help }: { label: string; help: string }) {
   return (
     <Tooltip label={help} multiline w={280} withArrow>
-      <ActionIcon
-        className="task-drawer__help"
-        aria-label={`${label}: ${help}`}
-        color="gray"
-        size="sm"
-        variant="subtle"
-      >
+      <ActionIcon aria-label={`${label}: ${help}`} color="gray" size="sm" variant="subtle">
         <Info size={14} />
       </ActionIcon>
     </Tooltip>

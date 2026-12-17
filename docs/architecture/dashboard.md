@@ -2112,7 +2112,7 @@ The task drawer and the task page show the execution tree when the task has chil
 The selected task is the root. A parent link goes up one level. Each child link opens that task.
 
 1. Check the child name, type, outcome and join status. The label **not finished** does not identify a live state.
-2. Select **Expand** to read one child's status and its children. Each level shows one open branch.
+2. Select the arrow beside a child to read its status and its children. Each level shows one open branch.
    For a signal or a human decision, check the name and deadline. A timer or a permit suspension
    shows its wake time. A permit suspension identifies the checkpoint, not a timer.
 3. Check the load time. Select **Reload** for a new reading. If the read fails, select **Retry**.
@@ -2136,8 +2136,14 @@ The tree does not treat a budget limit as a dependency gate.
 - Reopening a loaded branch uses its last reading. A refresh of the same root does not read the
   branches again. Selecting another task starts a separate tree.
 - Level 0 is the root. Level 6 shows links instead of expansion controls. A repeated ID on the path
-  stops expansion. Each level shows 10 children per page from at most 100 direct children.
+  stops expansion. Each level lists at most 100 direct children.
   A parent link does not count as a child. The page controls cannot retrieve omitted records.
+- For 1 to 5 children, each row shows the name and type. For 6 to 20 children, each page shows
+  up to 10 compact rows. Expand a compact row to see the type.
+- For more than 20 children, each page shows up to 5 compact rows. Search matches the name, type
+  or ID without regard to case. The outcome filters count search matches in the available list.
+  **No outcome** means the child link has no recorded outcome. The join count covers the full list
+  before filtering. Search, filters and page changes do not read more tasks.
 - For a blocked task, the application checks unreleased `dependencyLineage` records where the task
   is the dependent. A prerequisite in its outgoing `childLineage` identifies a child join.
   The task overview excludes these child links from the list of explicit prerequisites.

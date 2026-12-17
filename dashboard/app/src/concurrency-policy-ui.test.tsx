@@ -577,6 +577,24 @@ describe("task drawer concurrency line", () => {
     expect(html).toContain("may differ from the limits in force while this task ran");
   });
 
+  it("identifies the current concurrency limit without a task key", async () => {
+    const { ConcurrencyPolicyLine } = await import("./dashboard.js");
+    const html = renderToStaticMarkup(
+      createElement(
+        MantineProvider,
+        null,
+        createElement(ConcurrencyPolicyLine, {
+          task: task({
+            runtimeState: null,
+            concurrencyPolicy: policy(),
+          }) as unknown as DashboardTaskDetail,
+        }),
+      ),
+    );
+    expect(html).toContain("Concurrency · queue policy now");
+    expect(html).not.toContain("Concurrency key");
+  });
+
   it("renders nothing when a finished task has neither a key nor a current policy", async () => {
     const { ConcurrencyPolicyLine } = await import("./dashboard.js");
     const html = renderToStaticMarkup(

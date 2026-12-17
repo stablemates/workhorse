@@ -2,7 +2,6 @@ import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-serve
 
 export const executionDepth = 6;
 export const executionReadLimit = 12;
-export const executionPageSize = 10;
 const childLimit = 100;
 
 export function blockedDependencies(

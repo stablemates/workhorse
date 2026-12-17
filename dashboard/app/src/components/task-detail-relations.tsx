@@ -272,8 +272,8 @@ export function RetryPolicyLine({ task }: { task: DashboardTaskDetail }) {
   const exhausted = attempt !== null && attempt >= task.identity.maxAttempts;
   const budget =
     attempt === null
-      ? `${formatCount(task.identity.maxAttempts)} attempt budget`
-      : `attempt ${attempt} of ${formatCount(task.identity.maxAttempts)}`;
+      ? `Attempt limit: ${formatCount(task.identity.maxAttempts)}`
+      : `Attempt ${attempt} of ${formatCount(task.identity.maxAttempts)}`;
   const title = `${policy.exact}. ${
     exhausted
       ? "The attempt budget is exhausted, so no further retry will be scheduled."
@@ -283,16 +283,24 @@ export function RetryPolicyLine({ task }: { task: DashboardTaskDetail }) {
   // configured policy's summary carries its actual delays, which stay visible as data.
   const isDefaultPolicy = task.identity.retryPolicy === null;
   return (
-    <MetaRow label="Retry policy">
-      <Badge size="xs" variant="light" color="orange" title={title} tt="none">
-        {policy.label}
-      </Badge>
-      <Text c="dimmed" size="xs" title={title}>
-        {isDefaultPolicy ? budget : `${policy.summary} · ${budget}`}
-        {exhausted ? " · budget exhausted, no further retry is scheduled" : ""}
+    <Stack gap={2}>
+      <Text c="dimmed" size="xs">
+        Retry policy
       </Text>
-      {isDefaultPolicy ? <HelpButton label="Default backoff" help={`${policy.summary}.`} /> : null}
-    </MetaRow>
+      <Group gap={4}>
+        <Text size="sm" fw={600} title={title}>
+          {policy.label}
+        </Text>
+        {isDefaultPolicy ? (
+          <HelpButton label="Default backoff" help={`${policy.summary}.`} />
+        ) : null}
+      </Group>
+      {!isDefaultPolicy ? <Text size="xs">{policy.summary}</Text> : null}
+      <Text c="dimmed" size="xs" title={title}>
+        {budget}
+        {exhausted ? " · No retries left" : ""}
+      </Text>
+    </Stack>
   );
 }
 /**
