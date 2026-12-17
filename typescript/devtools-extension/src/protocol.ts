@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  delaySources,
+  eventTypes,
+  historyLimit,
+  maxLegacyDelayMs,
+  maxPolicyDelayMs,
+} from "../../devtools/src/lifecycle.js";
 
 export const hostAccess = "https://127.0.0.1/*";
 
@@ -68,13 +75,34 @@ const closedAttempt = z.strictObject({
   claimedAt: date,
   finishedAt: date,
 });
+const lifecycleEvent = z
+  .strictObject({
+    type: z.enum(eventTypes),
+    attempt: z.int().positive().nullable(),
+    occurredAt: date,
+    retry: z
+      .strictObject({
+        delayMs: z.int().nonnegative().max(maxLegacyDelayMs),
+        source: z.enum(delaySources),
+      })
+      .refine(({ delayMs, source }) => source === "legacy-handler" || delayMs <= maxPolicyDelayMs)
+      .nullable(),
+  })
+  .refine(
+    ({ type, retry }) =>
+      !retry || ["retry_scheduled", "execution_timed_out", "lease_expired"].includes(type),
+  );
 const history = z.strictObject({
   taskId: z.uuid(),
   readAt: date,
-  attempts: z.array(closedAttempt).max(50),
   truncated: z.boolean(),
 });
-export type AttemptHistory = z.infer<typeof history>;
+const histories = {
+  attempts: history.extend({ attempts: z.array(closedAttempt).max(historyLimit) }),
+  events: history.extend({ events: z.array(lifecycleEvent).max(historyLimit) }),
+};
+export type HistoryKind = keyof typeof histories;
+export type TaskHistory = z.infer<(typeof histories)[HistoryKind]>;
 export const task = z.strictObject({
   id: z.uuid(),
   queue: name,
@@ -309,15 +337,15 @@ export async function inspect(
     };
   }
 
-  async function attempts(id: string, requestSignal: AbortSignal) {
+  async function readHistory(id: string, kind: HistoryKind, requestSignal: AbortSignal) {
     const active = current;
     const send = sessionRequest();
-    const response = await send(`tasks/${z.uuid().parse(id)}/attempts`, {}, requestSignal);
+    const response = await send(`tasks/${z.uuid().parse(id)}/${kind}`, {}, requestSignal);
     if (response.status === 404) {
       await response.body?.cancel();
       return null;
     }
-    const result = history.parse(await json(response));
+    const result = histories[kind].parse(await json(response));
     if (result.taskId !== id || active !== current || remaining() <= 0) throw new Error();
     return result;
   }
@@ -359,5 +387,15 @@ export async function inspect(
     };
   }
 
-  return { scope, tabOrigin, connect, snapshot, attempts, events, remaining, disconnect, evidence };
+  return {
+    scope,
+    tabOrigin,
+    connect,
+    snapshot,
+    readHistory,
+    events,
+    remaining,
+    disconnect,
+    evidence,
+  };
 }

@@ -9,5 +9,11 @@
     "outDir": "../../.build/typecheck/devtools-extension",
     "tsBuildInfoFile": "../../.build/typecheck/devtools-extension.tsbuildinfo"
   },
-  "include": ["entrypoints/**/*", "src/**/*", "test/**/*", "wxt.config.ts"]
+  "include": [
+    "entrypoints/**/*",
+    "src/**/*",
+    "test/**/*",
+    "wxt.config.ts",
+    "../devtools/src/lifecycle.ts"
+  ]
 }

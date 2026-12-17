@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { AttemptRead, Panel, PanelView } from "../../src/controller.js";
+import type { HistoryRead, Panel, PanelView } from "../../src/controller.js";
 import type { Snapshot } from "../../src/protocol.js";
 import { filtered, type Recording } from "../../src/recording.js";
 import { Outcomes, TaskButton } from "./task-details.js";
@@ -118,7 +118,7 @@ function Tasks({
   api: Panel;
   snapshot?: Snapshot;
   recording?: Recording;
-  history?: AttemptRead;
+  history?: HistoryRead;
 }) {
   const [filter, setFilter] = useState("");
   if (!snapshot) return null;

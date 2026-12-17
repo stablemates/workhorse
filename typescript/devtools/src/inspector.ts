@@ -1,6 +1,13 @@
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { inspectionDatabase } from "./database.js";
+import {
+  delaySources,
+  eventTypes,
+  historyLimit,
+  maxLegacyDelayMs,
+  maxPolicyDelayMs,
+} from "./lifecycle.js";
 import { pageCandidates } from "./page.js";
 import type { InspectionProfile } from "./profile.js";
 
@@ -25,6 +32,13 @@ interface ClosedAttempt {
   claimedAt: string;
   startedAt: string;
   finishedAt: string;
+}
+
+interface TaskEvent {
+  type: (typeof eventTypes)[number];
+  attempt: number | null;
+  occurredAt: string;
+  retry: { delayMs: number; source: (typeof delaySources)[number] } | null;
 }
 
 const timestamp = `'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`;
@@ -70,6 +84,22 @@ async function page(client: PoolClient, queues: string[], position?: Cursor, lim
 
 export function inspectionReader(profile: InspectionProfile) {
   const database = inspectionDatabase(profile);
+
+  async function history<Result>(id: string, records: (client: PoolClient) => Promise<Result>) {
+    if (!z.uuid().safeParse(id).success) throw new Error("Invalid task ID");
+    return database.read(async (client, queues) => {
+      const visible = await client.query<{ taskId: string; readAt: string }>(
+        `SELECT task_id AS "taskId", to_char(transaction_timestamp(), ${timestamp}) AS "readAt"
+           FROM workhorse.dashboard_task_query_v1
+          WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = $2`,
+        [queues, id],
+      );
+      const task = visible.rows[0];
+      if (!task) return null;
+      return { ...task, ...(await records(client)) };
+    });
+  }
+
   return {
     check: () => database.read(async () => undefined),
     visible(ids: string[]) {
@@ -107,27 +137,40 @@ export function inspectionReader(profile: InspectionProfile) {
         return result.rows[0] ?? null;
       });
     },
-    async attempts(id: string) {
-      if (!z.uuid().safeParse(id).success) throw new Error("Invalid task ID");
-      return database.read(async (client, queues) => {
-        const visible = await client.query<{ taskId: string; readAt: string }>(
-          `SELECT task_id AS "taskId", to_char(transaction_timestamp(), ${timestamp}) AS "readAt"
-             FROM workhorse.dashboard_task_query_v1
-            WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = $2`,
-          [queues, id],
-        );
-        const task = visible.rows[0];
-        if (!task) return null;
-        const limit = 50;
+    attempts(id: string) {
+      return history(id, async (client) => {
         const { rows } = await client.query<ClosedAttempt>(
           `SELECT attempt, outcome, to_char(claimed_at, ${timestamp}) AS "claimedAt",
                   to_char(started_at, ${timestamp}) AS "startedAt",
                   to_char(finished_at, ${timestamp}) AS "finishedAt"
              FROM workhorse.attempt_history WHERE task_id = $1
             ORDER BY occurred_at DESC, attempt_id DESC LIMIT $2`,
-          [id, limit + 1],
+          [id, historyLimit + 1],
         );
-        return { ...task, attempts: rows.slice(0, limit), truncated: rows.length > limit };
+        return { attempts: rows.slice(0, historyLimit), truncated: rows.length > historyLimit };
+      });
+    },
+    events(id: string) {
+      return history(id, async (client) => {
+        const { rows } = await client.query<TaskEvent>(
+          `SELECT CASE WHEN event_type COLLATE "C" = ANY($3::text[]) THEN event_type ELSE 'other' END AS type,
+                  CASE WHEN attempt > 0 THEN attempt END AS attempt,
+                  to_char(occurred_at, ${timestamp}) AS "occurredAt",
+                  CASE WHEN (event_type COLLATE "C" = 'retry_scheduled' OR
+                             (event_type COLLATE "C" IN ('execution_timed_out', 'lease_expired') AND
+                              (details->>'next_state') COLLATE "C" IN ('ready', 'scheduled')))
+                        AND jsonb_typeof(details->'retry_delay_ms') = 'number'
+                        AND (details->>'retry_delay_ms') COLLATE "C" ~ '^[0-9]+$'
+                        AND details->'retry_delay_ms' <= CASE WHEN (details->>'retry_delay_source') COLLATE "C" = 'legacy-handler'
+                                                             THEN $5::jsonb ELSE $6::jsonb END
+                        AND (details->>'retry_delay_source') COLLATE "C" = ANY($4::text[])
+                       THEN jsonb_build_object('delayMs', details->'retry_delay_ms',
+                                               'source', details->'retry_delay_source') END AS retry
+             FROM workhorse.task_event WHERE task_id = $1
+            ORDER BY occurred_at DESC, event_id DESC LIMIT $2`,
+          [id, historyLimit + 1, eventTypes, delaySources, maxLegacyDelayMs, maxPolicyDelayMs],
+        );
+        return { events: rows.slice(0, historyLimit), truncated: rows.length > historyLimit };
       });
     },
     close: database.close,
@@ -135,6 +178,6 @@ export function inspectionReader(profile: InspectionProfile) {
 }
 
 export function createTaskInspector(profile: InspectionProfile) {
-  const { check, page: readPage, task, attempts, close } = inspectionReader(profile);
-  return { check, page: readPage, task, attempts, close };
+  const { check, page: readPage, task, attempts, events, close } = inspectionReader(profile);
+  return { check, page: readPage, task, attempts, events, close };
 }

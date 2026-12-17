@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import type { AttemptRead, Panel } from "../../src/controller.js";
+import type { HistoryRead, Panel } from "../../src/controller.js";
 import type { Links } from "../../src/links.js";
 import type { Snapshot } from "../../src/protocol.js";
 
@@ -8,8 +8,8 @@ type Task = Snapshot["tasks"][number];
 type Details = {
   task: Task;
   links?: Links;
-  api: Pick<Panel, "readAttempts" | "clearAttempts">;
-  history?: AttemptRead;
+  api: Pick<Panel, "readHistory" | "clearHistory">;
+  history?: HistoryRead;
 };
 
 export function Outcomes({ links, id }: { links: Links; id: string }) {
@@ -24,59 +24,117 @@ export function Outcomes({ links, id }: { links: Links; id: string }) {
   );
 }
 
-function Attempts({ api, task, history }: Details) {
-  const pending = !!history && history.result === undefined;
+const delayLabels = {
+  override: "Explicit override",
+  "legacy-handler": "Default handler delay",
+  "lease-recovery-immediate": "Immediate lease recovery",
+  "execution-timeout-immediate": "Immediate timeout retry",
+  "policy:fixed": "Fixed policy",
+  "policy:exponential": "Exponential policy",
+  "policy:decorrelated-jitter": "Decorrelated jitter policy",
+};
+
+function History({ api, task, history }: Details) {
   const result = history?.result;
-  useEffect(() => () => api.clearAttempts(task.id), [api, task.id]);
+  const heading = useId();
+  useEffect(() => () => api.clearHistory(task.id), [api, task.id]);
   return (
-    <section>
-      <h3>Retained attempts</h3>
-      <button aria-disabled={pending} onClick={() => !pending && void api.readAttempts(task.id)}>
-        {pending ? "Reading attempts…" : history ? "Refresh attempts" : "Read attempts"}
-      </button>
+    <section aria-labelledby={heading}>
+      <h3 id={heading}>Retained {history?.kind ?? "history"}</h3>
+      <div className="history-actions">
+        {(["attempts", "events"] as const).map((kind) => {
+          const selected = history?.kind === kind;
+          const pending = selected && result === undefined;
+          return (
+            <button
+              key={kind}
+              aria-disabled={pending}
+              onClick={() => !pending && void api.readHistory(task.id, kind)}
+            >
+              {pending ? `Reading ${kind}…` : `${selected ? "Refresh" : "Read"} ${kind}`}
+            </button>
+          );
+        })}
+      </div>
       <p>
         This list updates only when you request it. Records can expire.
-        {task.queueTier === "fast" && " Fast queues do not record attempts by default."}
+        {task.queueTier === "fast" &&
+          (history?.kind === "events"
+            ? " Fast queues can record claim events if enabled. They do not record retry delays."
+            : " Fast queues do not record attempts by default.")}
       </p>
       <div role="status">
-        {result === null && <p>Attempt history is not available for this task on this server.</p>}
+        {result === null && <p>This history is not available for this task on this server.</p>}
         {result && (
           <>
             <p>
               Read at <time dateTime={result.readAt}>{result.readAt}</time>
             </p>
-            {!result.attempts.length ? (
+            {!("events" in result ? result.events : result.attempts).length ? (
               <p>No retained records. This does not mean the task never ran.</p>
             ) : (
               <p>
                 {result.truncated ? "Only the newest 50 records appear." : "Newest records first."}
+                {result.truncated &&
+                  "events" in result &&
+                  task.queueTier === "full" &&
+                  " All events count, including progress updates and claims."}
               </p>
             )}
           </>
         )}
       </div>
-      {result?.attempts.map((attempt, index) => (
-        <details key={`${result.readAt}:${index}`}>
-          <summary>
-            Attempt {attempt.attempt} ·{" "}
-            {attempt.outcome === "retry" ? "Retry scheduled" : attempt.outcome.replaceAll("_", " ")}
-          </summary>
-          <dl>
-            <dt>Started</dt>
-            <dd>
-              <time dateTime={attempt.startedAt}>{attempt.startedAt}</time>
-            </dd>
-            <dt>Claimed</dt>
-            <dd>
-              <time dateTime={attempt.claimedAt}>{attempt.claimedAt}</time>
-            </dd>
-            <dt>Finished</dt>
-            <dd>
-              <time dateTime={attempt.finishedAt}>{attempt.finishedAt}</time>
-            </dd>
-          </dl>
-        </details>
-      ))}
+      {result && "events" in result && result.events.length > 0 && (
+        <>
+          {result.events.some((event) => event.retry) && (
+            <p>The retry delay is not the actual wait time.</p>
+          )}
+          <ol className="task-events" aria-label="Retained events">
+            {result.events.map(({ type, occurredAt, attempt, retry }, index) => (
+              <li key={index}>
+                <strong>
+                  {type === "other"
+                    ? "Other event"
+                    : type[0]!.toUpperCase() + type.slice(1).replaceAll("_", " ")}
+                </strong>
+                {attempt !== null && ` · Attempt ${attempt}`}
+                <time dateTime={occurredAt}>{occurredAt}</time>
+                {retry && (
+                  <div>
+                    Retry delay: {retry.delayMs} ms · {delayLabels[retry.source]}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {result &&
+        "attempts" in result &&
+        result.attempts.map((attempt, index) => (
+          <details key={`${result.readAt}:${index}`}>
+            <summary>
+              Attempt {attempt.attempt} ·{" "}
+              {attempt.outcome === "retry"
+                ? "Retry scheduled"
+                : attempt.outcome.replaceAll("_", " ")}
+            </summary>
+            <dl>
+              <dt>Started</dt>
+              <dd>
+                <time dateTime={attempt.startedAt}>{attempt.startedAt}</time>
+              </dd>
+              <dt>Claimed</dt>
+              <dd>
+                <time dateTime={attempt.claimedAt}>{attempt.claimedAt}</time>
+              </dd>
+              <dt>Finished</dt>
+              <dd>
+                <time dateTime={attempt.finishedAt}>{attempt.finishedAt}</time>
+              </dd>
+            </dl>
+          </details>
+        ))}
     </section>
   );
 }
@@ -170,7 +228,7 @@ export function TaskDetails({
           </p>
         </section>
       )}
-      <Attempts task={task} api={api} history={history} />
+      <History task={task} api={api} history={history} />
     </dialog>
   );
 }

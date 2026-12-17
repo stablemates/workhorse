@@ -35,21 +35,30 @@ Check these values against your local container before enrollment. The reader ne
 
 Call `page()` for the newest 200 tasks. Pass `next` to `page(next)` only when it is not null.
 The cursor uses the creation time and task ID. It does not record changes between reads.
-Call `task(id)` for one task. Call `attempts(id)` for its retained closed attempts.
-Both calls return `null` for a missing task or a task outside the scope.
+Call `task(id)` for one task. Call `attempts(id)` for its retained closed attempts or `events(id)` for its retained events.
+All three calls return `null` for a missing task or a task outside the scope.
 Call `close()` when inspection ends.
 
 Each read checks the database identity, role, queue owners, schema, and protocol in one read-only transaction.
 Reset `workhorse.devtools_id` on the database to stop subsequent reads.
-The reader returns identifiers, task types, queue names, state, attempt numbers, outcomes, times, and current queue settings only.
+The reader returns only identifiers, task types, queue names, state, attempt numbers, outcomes, times, current queue settings, event types and retry delays with their sources.
 Do not put sensitive data in names. Queue settings do not describe earlier settings or prove that a task has history.
 
-`attempts(id)` returns the task ID, the read time in UTC (`readAt`), and up to 50 records, newest first.
+Each history read returns the task ID, the read time in UTC (`readAt`), and up to 50 records, newest first.
 `truncated` is true if more records exist at the time of the read. It does not indicate whether older records expired.
-Each record gives the attempt number, outcome, and start, claim and finish times. It excludes errors, worker IDs and fence tokens.
+Workhorse retains events and attempts separately. An empty list does not mean the task never ran.
+
+`attempts(id)` gives the attempt number, outcome, and start, claim and finish times. It excludes errors, worker IDs and fence tokens.
 The reader checks the exact schema version and the task scope before it reads `workhorse.attempt_history` directly.
 It does not use `dashboard_attempt_history_v1` because that view also reconstructs attempts from fast-tier errors and outcomes.
-An empty list does not mean the task never ran.
+
+`events(id)` gives the event type, time in UTC and attempt number if available. All events count toward the limit, including progress updates and claims.
+After the same schema and scope checks, the reader uses `workhorse.task_event` directly. It excludes events that `dashboard_task_event_v1` reconstructs for fast queues.
+Fast queues can record claim events only. The reader replaces unknown event types with `other` and does not return the event details object.
+
+For a scheduled retry, an expired lease or an execution timeout, `retry` gives the recorded delay in milliseconds and its source, if available.
+Otherwise, `retry` is `null`. A delay of zero is valid. An explicit override can come from a handler or lease recovery.
+The delay is not a measurement of the time before the next claim.
 
 ## Start the server
 
@@ -94,7 +103,8 @@ The extension must check the inspected tab's origin and stop on navigation. The 
    Send `nonce` and `signature` to `session`. Encode the 64-byte Web Crypto signature in unpadded base64url.
 5. Keep the returned `token` in memory only. Send it as a bearer token in `Authorization` with `{ "tabOrigin": "<exact origin>" }` as the body.
    Use `snapshot` for the newest 200 tasks, `tasks/<uuid>` for one task, and `disconnect` to revoke the grant.
-   Use `tasks/<uuid>/attempts` for a separate read of the retained closed attempts. Both task routes return 404 for a missing task or a task outside the scope.
+   Use `tasks/<uuid>/attempts` for retained closed attempts or `tasks/<uuid>/events` for retained events. These reads do not start the `events` stream.
+   All three task routes return 404 for a missing task or a task outside the scope.
 
 The server permits up to 16 grants. A session lasts at most five minutes. Renewal replaces the previous session.
 After eight hours, the grant expires. A database check failure revokes all grants.

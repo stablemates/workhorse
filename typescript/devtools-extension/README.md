@@ -22,17 +22,24 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 5. Select **Read snapshot**. Filter the newest 200 tasks by type, queue, state, or ID. Select **Refresh snapshot** for another read.
 6. Select a task name to inspect the last sample. Select **Close** or press **Escape** to return to the list.
 7. To check closed attempts, select **Read attempts** in the task details. Expand an attempt to see its start, claim and finish times.
-8. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+8. Select **Read events** to check the order of events and the recorded retry delays.
+9. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
 
 Task details show exact times in UTC, the attempt number and the queue settings at the last sample.
 For the fast tier, the settings show whether the queue records closed attempts and claims. They do not prove which records exist.
 During recording, the details update with the row and close if the row disappears. Opening the details makes no additional request.
 
-**Read attempts** makes a separate read, even when recording is paused. The read time can differ from the sample time.
-The list shows up to 50 retained records, newest first. Select **Refresh attempts** to read them again.
-**Retry scheduled** means that Workhorse recorded a retry. The panel does not read the error or infer the cause.
-Records can expire. Fast queues do not record attempts by default. The panel does not reconstruct attempts from errors or the final task state.
+Each history button makes a separate read, even when recording is paused. The read time can differ from the sample time.
+The list shows up to 50 retained records, newest first. Select **Refresh attempts** or **Refresh events** to read the list again.
+Switching lists replaces the previous result. Workhorse retains attempts and events separately. One list can have records that the other does not.
 An empty list does not mean the task never ran. Closing the details or navigating clears the list. Exports do not include it.
+
+**Retry scheduled** means that Workhorse recorded a retry. The panel does not read the error or infer the cause.
+An expired lease or an execution timeout can also cause a retry. If the event gives a retry delay, the panel shows its value and source.
+The delay is not the actual wait time. All events count toward the limit, so progress updates and claims can put older retries outside the list.
+
+Fast queues do not record closed attempts by default. They can record claim events but not retry delays.
+The panel does not reconstruct history from errors or the final task state.
 
 The panel shows all tasks in the approved queues, not only tasks from this tab. The snapshot is not a history. It can miss short fast-tier tasks.
 

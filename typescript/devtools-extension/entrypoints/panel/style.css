@@ -253,6 +253,7 @@ tr:hover {
   text-decoration: underline;
 }
 dialog {
+  font-size: 1rem;
   width: min(480px, 94vw);
   max-height: 94vh;
   padding: 0 16px 14px;
@@ -286,8 +287,39 @@ dialog dl {
   grid-template-columns: 30% minmax(0, 1fr);
   margin: 8px 0;
 }
+@media (max-width: 400px) {
+  dialog {
+    padding-inline: 12px;
+  }
+  dialog dl {
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 8px;
+  }
+}
 dialog time {
   font-variant-numeric: tabular-nums;
+}
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.task-events {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 0;
+}
+.task-events li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.task-events time {
+  display: block;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.task-events li div {
+  color: var(--accent);
 }
 .task-type {
   display: block;
