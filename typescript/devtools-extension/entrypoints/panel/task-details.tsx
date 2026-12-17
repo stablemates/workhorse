@@ -1,10 +1,16 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import type { AttemptRead, Panel } from "../../src/controller.js";
 import type { Links } from "../../src/links.js";
 import type { Snapshot } from "../../src/protocol.js";
 
 type Task = Snapshot["tasks"][number];
-type Details = { task: Task; links?: Links };
+type Details = {
+  task: Task;
+  links?: Links;
+  api: Pick<Panel, "readAttempts" | "clearAttempts">;
+  history?: AttemptRead;
+};
 
 export function Outcomes({ links, id }: { links: Links; id: string }) {
   if (!links.actions) return [...(links.outcomes.get(id) ?? [])].join(", ") || "Not linked";
@@ -18,7 +24,70 @@ export function Outcomes({ links, id }: { links: Links; id: string }) {
   );
 }
 
-export function TaskDetails({ task, links, onClose }: Details & { onClose: () => void }) {
+function Attempts({ api, task, history }: Details) {
+  const pending = !!history && history.result === undefined;
+  const result = history?.result;
+  useEffect(() => () => api.clearAttempts(task.id), [api, task.id]);
+  return (
+    <section>
+      <h3>Retained attempts</h3>
+      <button aria-disabled={pending} onClick={() => !pending && void api.readAttempts(task.id)}>
+        {pending ? "Reading attempts…" : history ? "Refresh attempts" : "Read attempts"}
+      </button>
+      <p>
+        This list updates only when you request it. Records can expire.
+        {task.queueTier === "fast" && " Fast queues do not record attempts by default."}
+      </p>
+      <div role="status">
+        {result === null && <p>Attempt history is not available for this task on this server.</p>}
+        {result && (
+          <>
+            <p>
+              Read at <time dateTime={result.readAt}>{result.readAt}</time>
+            </p>
+            {!result.attempts.length ? (
+              <p>No retained records. This does not mean the task never ran.</p>
+            ) : (
+              <p>
+                {result.truncated ? "Only the newest 50 records appear." : "Newest records first."}
+              </p>
+            )}
+          </>
+        )}
+      </div>
+      {result?.attempts.map((attempt, index) => (
+        <details key={`${result.readAt}:${index}`}>
+          <summary>
+            Attempt {attempt.attempt} ·{" "}
+            {attempt.outcome === "retry" ? "Retry scheduled" : attempt.outcome.replaceAll("_", " ")}
+          </summary>
+          <dl>
+            <dt>Started</dt>
+            <dd>
+              <time dateTime={attempt.startedAt}>{attempt.startedAt}</time>
+            </dd>
+            <dt>Claimed</dt>
+            <dd>
+              <time dateTime={attempt.claimedAt}>{attempt.claimedAt}</time>
+            </dd>
+            <dt>Finished</dt>
+            <dd>
+              <time dateTime={attempt.finishedAt}>{attempt.finishedAt}</time>
+            </dd>
+          </dl>
+        </details>
+      ))}
+    </section>
+  );
+}
+
+export function TaskDetails({
+  task,
+  links,
+  api,
+  history,
+  onClose,
+}: Details & { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   useEffect(() => {
@@ -89,7 +158,7 @@ export function TaskDetails({ task, links, onClose }: Details & { onClose: () =>
         )}
       </dl>
       {task.queueTier === "fast" && <p>These settings do not prove which records exist.</p>}
-      <p>Times are in UTC. This sample does not show attempt history or the reason for a retry.</p>
+      <p>Times are in UTC.</p>
       {links && (
         <section>
           <h3>{links.actions ? "App action → request → outcome" : "Tab enqueue outcome"}</h3>
@@ -101,11 +170,13 @@ export function TaskDetails({ task, links, onClose }: Details & { onClose: () =>
           </p>
         </section>
       )}
+      <Attempts task={task} api={api} history={history} />
     </dialog>
   );
 }
 
-export function TaskButton({ task, links }: Details) {
+export function TaskButton(props: Details) {
+  const { task } = props;
   const [open, setOpen] = useState(false);
   return (
     <>
@@ -118,10 +189,7 @@ export function TaskButton({ task, links }: Details) {
         {task.type || "Inspect task"}
       </button>
       {open &&
-        createPortal(
-          <TaskDetails task={task} links={links} onClose={() => setOpen(false)} />,
-          document.body,
-        )}
+        createPortal(<TaskDetails {...props} onClose={() => setOpen(false)} />, document.body)}
     </>
   );
 }

@@ -19,6 +19,14 @@ export interface TaskMetadata extends Cursor {
   recordClaims: boolean;
 }
 
+interface ClosedAttempt {
+  attempt: number;
+  outcome: string;
+  claimedAt: string;
+  startedAt: string;
+  finishedAt: string;
+}
+
 const timestamp = `'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'`;
 const metadata = `
   SELECT page.task_id AS id, page.queue_name AS queue, page.task_type AS type,
@@ -99,11 +107,34 @@ export function inspectionReader(profile: InspectionProfile) {
         return result.rows[0] ?? null;
       });
     },
+    async attempts(id: string) {
+      if (!z.uuid().safeParse(id).success) throw new Error("Invalid task ID");
+      return database.read(async (client, queues) => {
+        const visible = await client.query<{ taskId: string; readAt: string }>(
+          `SELECT task_id AS "taskId", to_char(transaction_timestamp(), ${timestamp}) AS "readAt"
+             FROM workhorse.dashboard_task_query_v1
+            WHERE queue_name COLLATE "C" = ANY($1::text[]) AND task_id = $2`,
+          [queues, id],
+        );
+        const task = visible.rows[0];
+        if (!task) return null;
+        const limit = 50;
+        const { rows } = await client.query<ClosedAttempt>(
+          `SELECT attempt, outcome, to_char(claimed_at, ${timestamp}) AS "claimedAt",
+                  to_char(started_at, ${timestamp}) AS "startedAt",
+                  to_char(finished_at, ${timestamp}) AS "finishedAt"
+             FROM workhorse.attempt_history WHERE task_id = $1
+            ORDER BY occurred_at DESC, attempt_id DESC LIMIT $2`,
+          [id, limit + 1],
+        );
+        return { ...task, attempts: rows.slice(0, limit), truncated: rows.length > limit };
+      });
+    },
     close: database.close,
   };
 }
 
 export function createTaskInspector(profile: InspectionProfile) {
-  const { check, page: readPage, task, close } = inspectionReader(profile);
-  return { check, page: readPage, task, close };
+  const { check, page: readPage, task, attempts, close } = inspectionReader(profile);
+  return { check, page: readPage, task, attempts, close };
 }

@@ -21,12 +21,18 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 4. Compare the scope with the terminal. If it matches, enter the six digits from the panel in the terminal.
 5. Select **Read snapshot**. Filter the newest 200 tasks by type, queue, state, or ID. Select **Refresh snapshot** for another read.
 6. Select a task name to inspect the last sample. Select **Close** or press **Escape** to return to the list.
-7. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+7. To check closed attempts, select **Read attempts** in the task details. Expand an attempt to see its start, claim and finish times.
+8. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
 
 Task details show exact times in UTC, the attempt number and the queue settings at the last sample.
 For the fast tier, the settings show whether the queue records closed attempts and claims. They do not prove which records exist.
-The panel does not show attempt history or retry reasons. During recording, the details update with the row and close if the row disappears.
-Opening the details makes no additional request and does not change the export.
+During recording, the details update with the row and close if the row disappears. Opening the details makes no additional request.
+
+**Read attempts** makes a separate read, even when recording is paused. The read time can differ from the sample time.
+The list shows up to 50 retained records, newest first. Select **Refresh attempts** to read them again.
+**Retry scheduled** means that Workhorse recorded a retry. The panel does not read the error or infer the cause.
+Records can expire. Fast queues do not record attempts by default. The panel does not reconstruct attempts from errors or the final task state.
+An empty list does not mean the task never ran. Closing the details or navigating clears the list. Exports do not include it.
 
 The panel shows all tasks in the approved queues, not only tasks from this tab. The snapshot is not a history. It can miss short fast-tier tasks.
 

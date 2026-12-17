@@ -19,6 +19,14 @@ const row = {
   recordAttempts: false,
   queueTier: "full",
 };
+const attempt = {
+  attempt: 1,
+  outcome: "retry",
+  startedAt: timestamp,
+  claimedAt: timestamp,
+  finishedAt: timestamp,
+};
+const history = { taskId: row.id, readAt: timestamp, attempts: [attempt], truncated: false };
 
 async function setup(requestLinks = false) {
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
@@ -51,6 +59,9 @@ async function setup(requestLinks = false) {
   const nonce = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
   const snapshot = vi.fn<() => Promise<Response>>(async () =>
     Response.json({ tasks: [row], next: null }),
+  );
+  const attempts = vi.fn<(options: RequestInit) => Promise<Response>>(async () =>
+    Response.json(history),
   );
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const events = vi.fn<(options: RequestInit) => Response>((options) => {
@@ -114,12 +125,18 @@ async function setup(requestLinks = false) {
         });
       }
       if (route === "snapshot") return snapshot();
-      if (route === "requests" || route === "links" || route === "forget") {
+      if (
+        route === "requests" ||
+        route === "links" ||
+        route === "forget" ||
+        route === `tasks/${row.id}/attempts`
+      ) {
         if (
           new Headers(options.headers).get("Authorization") !== live.get(grantId) ||
           body.tabOrigin !== tabOrigin
         )
           return new Response(null, { status: 403 });
+        if (route === `tasks/${row.id}/attempts`) return attempts(options);
         if (route === "requests" && body.requestOrigin === tabOrigin) return issue();
         if (route === "links") return links(body.requestIds);
         if (route === "forget") return new Response(null, { status: 204 });
@@ -160,6 +177,7 @@ async function setup(requestLinks = false) {
     request,
     connect,
     snapshot,
+    attempts,
     streams,
     events,
     issue,
@@ -470,6 +488,92 @@ describe("request links", () => {
   });
 });
 
+describe("retained attempts", () => {
+  it("reads only a sampled task on request without renewing or changing a snapshot", async () => {
+    vi.useFakeTimers();
+    const { panel, connect, updates, attempts, grants } = await setup();
+    await connect();
+    await panel.read();
+    await panel.readAttempts(crypto.randomUUID());
+    expect(attempts).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(280_000);
+    await panel.readAttempts(row.id);
+    expect(grants).toHaveLength(1);
+    expect(updates.at(-1)).toMatchObject({
+      snapshot: { tasks: [row] },
+      history: { result: history },
+    });
+    attempts.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await panel.readAttempts(row.id);
+    expect(updates.at(-1)).toMatchObject({ phase: "connected", history: { result: null } });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(updates.at(-1)).not.toHaveProperty("history");
+    panel.disconnect();
+  });
+
+  it.each([
+    { ...history, taskId: crypto.randomUUID() },
+    { ...history, attempts: [{ ...attempt, error: "private" }] },
+    { ...history, attempts: [{ ...attempt, outcome: "private" }] },
+    { ...history, attempts: Array.from({ length: 51 }, () => ({ ...attempt })) },
+    { ...history, readAt: "yesterday" },
+    null,
+  ])("clears access on invalid or denied history %#", async (data) => {
+    const { panel, connect, attempts, updates } = await setup();
+    await connect();
+    await panel.read();
+    attempts.mockResolvedValueOnce(
+      data ? Response.json(data) : new Response(null, { status: 403 }),
+    );
+    await panel.readAttempts(row.id);
+    expect(updates.at(-1)?.phase).toBe("idle");
+    expect(JSON.stringify(updates)).not.toContain("private");
+  });
+
+  it.each(["close", "navigate", "clear", "disconnect", "remove", "gap"])(
+    "discards a late reply after %s",
+    async (action) => {
+      const { panel, attempts, liveStream, updates, send, epoch } = await recording();
+      await liveStream();
+      panel.preserve(true);
+      let reply!: (response: Response) => void;
+      attempts.mockReturnValueOnce(
+        new Promise((resolve) => {
+          reply = resolve;
+        }),
+      );
+      const pending = panel.readAttempts(row.id);
+      await vi.waitFor(() => expect(attempts).toHaveBeenCalledOnce());
+      if (action === "navigate") panel.navigate(`${tabOrigin}/next`);
+      if (action === "close") panel.clearAttempts(row.id);
+      if (action === "clear") panel.clear();
+      if (action === "disconnect") panel.disconnect();
+      if (action === "remove") send(frame(epoch, "remove", { sequence: 1, id: row.id }));
+      if (action === "gap") send(frame(crypto.randomUUID(), "gap", { reason: "window" }));
+      await vi.waitFor(() => expect(attempts.mock.calls[0]![0].signal?.aborted).toBe(true));
+      reply(Response.json(history));
+      await pending;
+      const latest = updates.at(-1);
+      expect(latest?.phase).toBe(action === "disconnect" ? "idle" : "connected");
+      expect(latest?.phase === "connected" ? latest.history : undefined).toBeUndefined();
+      const snapshot = latest?.phase === "connected" ? latest.snapshot : undefined;
+      expect(snapshot?.tasks).toEqual(
+        action === "navigate" || action === "close" ? [row] : action === "remove" ? [] : undefined,
+      );
+      panel.disconnect();
+    },
+  );
+
+  it("drops the result when the tab changes during the read", async () => {
+    const { panel, connect, origin, updates } = await setup();
+    await connect();
+    await panel.read();
+    origin.mockResolvedValueOnce(tabOrigin).mockResolvedValueOnce("http://localhost:3000");
+    await panel.readAttempts(row.id);
+    expect(updates.at(-1)?.phase).toBe("idle");
+  });
+});
+
 describe("task recording", () => {
   it("starts only on request, updates by ID and ignores duplicates across panel switches", async () => {
     const { panel, events, liveStream, epoch, send, grants } = await recording();
@@ -640,6 +744,8 @@ describe("task recording", () => {
     );
     panel.pause();
     expect(events.mock.calls[0]![0].signal?.aborted).toBe(true);
+    await panel.readAttempts(row.id);
+    expect(updates.at(-1)).toMatchObject({ history: { result: history } });
     snapshot.mockResolvedValueOnce(Response.json({ tasks: [], next: null }));
     await panel.exportRows("RECEIPT", save);
     expect(snapshot).toHaveBeenCalledOnce();

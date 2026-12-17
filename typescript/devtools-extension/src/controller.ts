@@ -1,7 +1,16 @@
-import { endpoint, hostAccess, inspect, type Scope, type Snapshot } from "./protocol.js";
+import {
+  endpoint,
+  hostAccess,
+  inspect,
+  type AttemptHistory,
+  type Scope,
+  type Snapshot,
+} from "./protocol.js";
 import { installation } from "./installation.js";
 import { linkRequests } from "./links.js";
 import { filtered, record, type Recording } from "./recording.js";
+
+export type AttemptRead = { taskId: string; result?: AttemptHistory | null };
 
 type View =
   | { phase: "idle"; message?: string }
@@ -13,6 +22,7 @@ type View =
       tabOrigin: string;
       code?: string;
       snapshot?: Snapshot;
+      history?: AttemptRead;
       recording?: Recording;
     };
 
@@ -25,6 +35,7 @@ export function createController(origin: () => Promise<string>, getKey = install
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let capture: AbortController | undefined;
   let linking: AbortController | undefined;
+  let historyRead: AbortController | undefined;
   let cleanup = Promise.resolve();
 
   function stopLinks() {
@@ -105,8 +116,51 @@ export function createController(origin: () => Promise<string>, getKey = install
   }
 
   function update(next: View) {
+    if (next.phase === "connected" && next.history) {
+      const { taskId } = next.history;
+      if (
+        !next.snapshot?.tasks.some((task) => task.id === taskId) ||
+        next.recording?.status === "exporting"
+      )
+        next = { ...next, history: undefined };
+    }
+    if (next.phase !== "connected" || !next.history) {
+      historyRead?.abort();
+      historyRead = undefined;
+    }
     view = next;
     render?.(view);
+  }
+
+  function clearAttempts(taskId: string) {
+    if (view.phase === "connected" && view.history?.taskId === taskId)
+      update({ ...view, history: undefined });
+  }
+
+  async function readAttempts(taskId: string) {
+    if (
+      !client ||
+      view.phase !== "connected" ||
+      view.recording?.status === "exporting" ||
+      !view.snapshot?.tasks.some((task) => task.id === taskId)
+    )
+      return;
+    const { tabOrigin } = view;
+    historyRead?.abort();
+    historyRead = new AbortController();
+    const { signal } = historyRead;
+    update({ ...view, history: { taskId } });
+    try {
+      if ((await origin()) !== tabOrigin) throw new Error();
+      signal.throwIfAborted();
+      const result = await client.attempts(taskId, signal);
+      if ((await origin()) !== tabOrigin) throw new Error();
+      signal.throwIfAborted();
+      if (client.remaining() <= 0) throw new Error();
+      update({ ...view, history: { taskId, result } });
+    } catch {
+      if (!signal.aborted) reset("Cannot verify attempt history. Review the connection again.");
+    }
   }
 
   function reset(message?: string) {
@@ -280,6 +334,8 @@ export function createController(origin: () => Promise<string>, getKey = install
     review,
     connect,
     read,
+    readAttempts,
+    clearAttempts,
     start,
     link,
     unlink,
@@ -308,7 +364,10 @@ export function createController(origin: () => Promise<string>, getKey = install
         const url = new URL(address);
         if (["http:", "https:"].includes(url.protocol) && url.origin === view.tabOrigin) {
           if (!view.recording?.preserve || view.recording.status === "exporting") clear();
-          else unlink();
+          else {
+            if (view.history) clearAttempts(view.history.taskId);
+            unlink();
+          }
           return;
         }
       }

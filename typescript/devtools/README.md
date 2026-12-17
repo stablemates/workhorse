@@ -35,13 +35,21 @@ Check these values against your local container before enrollment. The reader ne
 
 Call `page()` for the newest 200 tasks. Pass `next` to `page(next)` only when it is not null.
 The cursor uses the creation time and task ID. It does not record changes between reads.
-Call `task(id)` for one task. A missing task and a task outside the scope both return `null`.
+Call `task(id)` for one task. Call `attempts(id)` for its retained closed attempts.
+Both calls return `null` for a missing task or a task outside the scope.
 Call `close()` when inspection ends.
 
 Each read checks the database identity, role, queue owners, schema, and protocol in one read-only transaction.
 Reset `workhorse.devtools_id` on the database to stop subsequent reads.
-The reader returns identifiers, task types, queue names, state, attempt numbers, times, and current queue settings only.
+The reader returns identifiers, task types, queue names, state, attempt numbers, outcomes, times, and current queue settings only.
 Do not put sensitive data in names. Queue settings do not describe earlier settings or prove that a task has history.
+
+`attempts(id)` returns the task ID, the read time in UTC (`readAt`), and up to 50 records, newest first.
+`truncated` is true if more records exist at the time of the read. It does not indicate whether older records expired.
+Each record gives the attempt number, outcome, and start, claim and finish times. It excludes errors, worker IDs and fence tokens.
+The reader checks the exact schema version and the task scope before it reads `workhorse.attempt_history` directly.
+It does not use `dashboard_attempt_history_v1` because that view also reconstructs attempts from fast-tier errors and outcomes.
+An empty list does not mean the task never ran.
 
 ## Start the server
 
@@ -86,6 +94,7 @@ The extension must check the inspected tab's origin and stop on navigation. The 
    Send `nonce` and `signature` to `session`. Encode the 64-byte Web Crypto signature in unpadded base64url.
 5. Keep the returned `token` in memory only. Send it as a bearer token in `Authorization` with `{ "tabOrigin": "<exact origin>" }` as the body.
    Use `snapshot` for the newest 200 tasks, `tasks/<uuid>` for one task, and `disconnect` to revoke the grant.
+   Use `tasks/<uuid>/attempts` for a separate read of the retained closed attempts. Both task routes return 404 for a missing task or a task outside the scope.
 
 The server permits up to 16 grants. A session lasts at most five minutes. Renewal replaces the previous session.
 After eight hours, the grant expires. A database check failure revokes all grants.

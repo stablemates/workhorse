@@ -166,12 +166,16 @@ export async function startDevTools({ profile: input, confirm, ...options }: Dev
       access.revoke(grant);
       return send(response, 204);
     }
-    const id = url?.match(/^\/devtools\/v1\/tasks\/([^/]+)$/)?.[1];
+    const route = url?.match(/^\/devtools\/v1\/tasks\/([^/]+)(\/attempts)?$/);
+    const id = route?.[1];
     let result;
     if (url === "/devtools/v1/snapshot") result = await read(() => inspector.page());
-    else if (id && z.uuid().safeParse(id).success) result = await read(() => inspector.task(id));
+    else if (id && z.uuid().safeParse(id).success)
+      result = route?.[2]
+        ? await read(() => inspector.attempts(id))
+        : await read(() => inspector.task(id));
     else return send(response, 404);
-    if (authorize() !== grant) return denied();
+    if (disconnected.signal.aborted || authorize() !== grant) return denied();
     return result ? send(response, 200, result) : send(response, 404);
   }
 
