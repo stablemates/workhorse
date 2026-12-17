@@ -89,6 +89,21 @@ async function makeRetryDue(groupId: string): Promise<void> {
 }
 
 describe("task groups", () => {
+  it("keeps a negative priority on members and callbacks", async () => {
+    await queue.taskGroup(
+      {
+        onSuccess: { type: "done", payload: null, options: { queue: "callbacks", priority: -100 } },
+      },
+      (builder) => {
+        builder.add([member("documents", 1, { priority: -100 })]);
+      },
+    );
+    const [document] = await claimAll("documents");
+    expect(document).toMatchObject({ priority: -100 });
+    await queue.complete(document!, "group-worker", null);
+    expect(await claimAll("callbacks")).toMatchObject([{ type: "done", priority: -100 }]);
+  });
+
   it("creates, adds, and seals in one transaction, then enqueues onFinish and onSuccess", async () => {
     const { group, tasks } = await queue.taskGroup(callbacks("block-callbacks"), (builder) => {
       builder.add([member("block-members", 1), member("block-members", 2)]);
@@ -719,7 +734,7 @@ describe("task groups", () => {
         onFinish: { type: "cb", payload: null },
         onSuccess: { type: "cb", payload: null, options: { priority: 101 } },
       }),
-    ).rejects.toThrow("priority must be an integer between 0 and 100");
+    ).rejects.toThrow("priority must be an integer between -100 and 100");
     let built = false;
     await expect(
       countedQueue.taskGroup({}, (builder) => {

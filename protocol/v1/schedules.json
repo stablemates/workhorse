@@ -16,7 +16,7 @@
           "payload": {
             "account": "acct-1"
           },
-          "priority": 80,
+          "priority": -1,
           "maxAttempts": 4,
           "retryPolicy": {
             "type": "fixed",
@@ -49,7 +49,7 @@
         "enabled": true,
         "catchupPolicy": "all",
         "queue": "mail",
-        "priority": 80,
+        "priority": -1,
         "concurrencyKey": null,
         "type": "invoice.create",
         "payload": {

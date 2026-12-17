@@ -9,16 +9,23 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.4.2 to the next release
 
-Run `workhorse schema migrate`. The command applies migration 0141 and leaves the schema at version 140.
-This change does not raise the floor, so it stays 134. SQL protocol 5 does not change.
+Run `workhorse schema migrate`. The command applies migrations 0141 through 0143 and leaves the schema at version 142.
+The SDK schema floor rises from 134 to 142. SQL protocol 5 does not change.
 
-| Migration                               | Schema | Change                           |
-| --------------------------------------- | ------ | -------------------------------- |
-| `0141-claim-past-exhausted-budgets.sql` | 140    | Retry without exhausted budgets. |
+| Migration                                  | Schema | Change                                              |
+| ------------------------------------------ | ------ | --------------------------------------------------- |
+| `0141-claim-past-exhausted-budgets.sql`    | 140    | Retry without exhausted budgets.                    |
+| `0142-widen-task-priority-checks.sql`      | 141    | Widen four checks without scanning the tables.      |
+| `0143-accept-negative-task-priorities.sql` | 142    | Validate the checks and accept negative priorities. |
 
-The migration replaces the claim function and the checkpoint fork preview. Existing workers use
-the new claim rule after the migration commits. No task needs a new priority or a different queue.
-See [the policy window](architecture/lifecycle.md#key-limits-and-the-policy-window) for the search limit.
+Migration 0141 lets existing workers [claim past exhausted budgets](architecture/lifecycle.md#key-limits-and-the-policy-window)
+without a new priority or queue. Migration 0142 briefly blocks reads and writes.
+Migration 0143 scans the tables while workers can read and write.
+If the migration stops at schema 141, run it again before you start the new clients.
+
+Upgrade all workers, producers and dashboard hosts before you use a negative priority.
+Reload open dashboards. Older hosts reject a page cursor that contains a negative priority.
+Keep priorities at 0 or higher during a rolling upgrade. Existing tasks keep their priority.
 
 ## Upgrade from 1.4.1 to 1.4.2
 

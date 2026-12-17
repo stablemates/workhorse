@@ -10,7 +10,7 @@ import run.workhorse.internal.Values;
  * @param taskType the task type
  * @param payload the JSON payload, which can be {@code null}
  * @param queue the queue, or {@code null} for the queue's default queue
- * @param priority the priority, 0 to 100
+ * @param priority the priority, -100 to 100
  * @param concurrencyKey the concurrency key, or {@code null}
  * @param maxAttempts the attempt limit, or {@code null} for the default of 25
  * @param retryPolicy the persisted retry policy, or {@code null}

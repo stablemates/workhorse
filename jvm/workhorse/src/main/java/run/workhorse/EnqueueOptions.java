@@ -18,7 +18,7 @@ import run.workhorse.internal.Values;
  * join can use {@code handlerVersion}. A child does not inherit the version of its parent.
  *
  * @param queue the queue, or {@code null} for the queue's default queue
- * @param priority the priority, 0 to 100, or {@code null} for 0
+ * @param priority the priority, -100 to 100, or {@code null} for 0
  * @param concurrencyKey the concurrency key, or {@code null}
  * @param budget the named budget, or {@code null}
  * @param runAt the earliest run time, or {@code null} for now

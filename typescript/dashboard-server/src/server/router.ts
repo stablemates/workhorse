@@ -1,6 +1,7 @@
 import { isProcedure, ORPCError, os } from "@orpc/server";
 import {
   MAX_TASK_PRIORITY,
+  MIN_TASK_PRIORITY,
   MAX_REDRIVE_BATCH_SIZE,
   type Admin,
   type Queue,
@@ -26,6 +27,7 @@ import {
   dashboardTaskFilters,
   dashboardTaskValueKinds,
   dashboardTaskPriorityMax,
+  dashboardTaskPriorityMin,
   dashboardTaskSorts,
   dashboardTaskGroupPageSizes,
   dashboardTaskGroupStateFilters,
@@ -227,6 +229,12 @@ const taskFacetsInput = z
 const taskFilter = z.enum(dashboardTaskFilters);
 const taskSort = z.enum(dashboardTaskSorts);
 const checkedDashboardTaskPriorityMax: typeof MAX_TASK_PRIORITY = dashboardTaskPriorityMax;
+const checkedDashboardTaskPriorityMin: typeof MIN_TASK_PRIORITY = dashboardTaskPriorityMin;
+const taskPriority = z
+  .number()
+  .int()
+  .min(checkedDashboardTaskPriorityMin)
+  .max(checkedDashboardTaskPriorityMax);
 const dashboardFilterString = z.string().trim().min(1).max(200);
 const dashboardPage = z.number().int().min(1).max(dashboardPageMax).default(1);
 /**
@@ -242,7 +250,7 @@ const tasksInput = z.object({
   page: dashboardPage,
   worker: dashboardFilterString.nullable().default(null),
   taskType: dashboardFilterString.nullable().default(null),
-  priority: z.number().int().min(0).max(checkedDashboardTaskPriorityMax).nullable().default(null),
+  priority: taskPriority.nullable().default(null),
   sort: taskSort.default("updated" satisfies DashboardTaskSort),
   tags: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
   search: z
@@ -259,7 +267,7 @@ const tasksCursorInput = tasksInput.omit({ page: true }).extend({
     .object({
       id: z.uuid(),
       updatedAt: z.iso.datetime({ precision: 6 }),
-      priority: z.number().int().min(0).max(dashboardTaskPriorityMax),
+      priority: taskPriority,
     })
     .nullable()
     .default(null),
@@ -395,7 +403,7 @@ const enqueueTestInput = z
     kind: z.enum(checkedDemoTaskKindValues),
     scenario: z.enum(checkedDemoScenarioValues).optional(),
     feature: z.enum(checkedDemoFeatureValues).optional(),
-    priority: z.number().int().min(0).max(checkedDashboardTaskPriorityMax).default(0),
+    priority: taskPriority.default(0),
     audit: auditSchema,
   })
   .refine((input) => input.kind !== "feature" || input.feature !== undefined, {

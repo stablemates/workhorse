@@ -1,17 +1,19 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 140,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
   },
   {
-    "id": "schema-before-dashboard-cursor-page-bound",
-    "installedSchemaVersion": 134,
+    "id": "schema-before-negative-priorities",
+    "installedSchemaVersion": 141,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
-    "compatible": true
+    "compatible": false,
+    "refusalCode": "schema-too-old",
+    "refusal": "Migrate the database before sending negative priorities."
   },
   {
     "id": "schema-before-checkpoint-fork",
@@ -51,7 +53,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 141,
+    "installedSchemaVersion": 143,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,
@@ -59,7 +61,7 @@
   },
   {
     "id": "served-protocol-undeclared",
-    "installedSchemaVersion": 134,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [],
     "compatible": true,
@@ -344,7 +346,7 @@
   },
   {
     "id": "schema-serves-only-older-protocols",
-    "installedSchemaVersion": 134,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [4],
     "compatible": false,
@@ -363,7 +365,7 @@
   },
   {
     "id": "schema-no-longer-serves-client",
-    "installedSchemaVersion": 134,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [6],
     "compatible": false,
@@ -372,7 +374,7 @@
   },
   {
     "id": "client-protocol-too-old",
-    "installedSchemaVersion": 134,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 4,
     "servedProtocolVersions": [5],
     "compatible": false,
@@ -382,7 +384,7 @@
   },
   {
     "id": "client-protocol-too-new",
-    "installedSchemaVersion": 134,
+    "installedSchemaVersion": 142,
     "clientProtocolVersion": 6,
     "servedProtocolVersions": [5],
     "compatible": false,

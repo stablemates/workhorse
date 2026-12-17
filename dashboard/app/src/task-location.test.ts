@@ -20,7 +20,7 @@ describe("task location state", () => {
       cursor: {
         id: "01890abc-0000-7000-8000-000000000001",
         updatedAt: "2026-09-08T01:02:03.123456Z",
-        priority: 50,
+        priority: -100,
       },
       direction: "previous" as const,
     };

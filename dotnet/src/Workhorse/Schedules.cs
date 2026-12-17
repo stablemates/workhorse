@@ -25,7 +25,7 @@ public sealed record ScheduledTask
     /// <summary>The queue, or <c>null</c> for the default queue of the <see cref="Queue"/>.</summary>
     public string? Queue { get; init; }
 
-    /// <summary>The priority, 0 to 100.</summary>
+    /// <summary>The priority, -100 to 100.</summary>
     public int Priority { get; init; }
 
     /// <summary>The concurrency key, or <c>null</c>.</summary>

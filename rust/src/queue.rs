@@ -523,9 +523,9 @@ impl<E: Executor> Queue<E> {
             .iter()
             .enumerate()
             .map(|(index, definition)| {
-                if !(0..=100).contains(&definition.task.priority) {
+                if !(-100..=100).contains(&definition.task.priority) {
                     return Err(Error::invalid(format!(
-                        "schedule definition {}: invalid schedule definition: priority must be between 0 and 100",
+                        "schedule definition {}: invalid schedule definition: priority must be between -100 and 100",
                         index + 1
                     )));
                 }
@@ -716,8 +716,8 @@ pub(crate) fn validate_common_options(options: &EnqueueOptions) -> Result<(), &'
     if keyed.iter().filter(|present| **present).count() > 1 {
         return Err("cannot combine idempotency, debounce, or throttle");
     }
-    if !(0..=100).contains(&options.priority) {
-        return Err("priority must be between 0 and 100");
+    if !(-100..=100).contains(&options.priority) {
+        return Err("priority must be between -100 and 100");
     }
     if !(0..=MAX_ATTEMPTS_LIMIT).contains(&options.max_attempts) {
         return Err("max attempts must be between 1 and 100, or 0 for the default");

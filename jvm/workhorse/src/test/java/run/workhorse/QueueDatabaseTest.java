@@ -408,7 +408,7 @@ class QueueDatabaseTest {
             queueOptions(name)
                 .runAt(runAt)
                 .deadline(deadline)
-                .priority(7)
+                .priority(-100)
                 .tags("a", "b")
                 .maxAttempts(3)
                 .retryPolicy(Map.of("type", "fixed", "delayMs", 1500))
@@ -419,7 +419,7 @@ class QueueDatabaseTest {
     Row row = task(result.taskId());
     assertEquals("scheduled", row.text("state"));
     assertEquals(name, row.text("queue_name"));
-    assertEquals(7, row.integer("priority"));
+    assertEquals(-100, row.integer("priority"));
     assertEquals(List.of("a", "b"), row.textList("tags"));
     assertEquals(3, row.integer("max_attempts"));
     assertEquals(Map.of("type", "fixed", "delayMs", 1500L), row.json("retry_policy"));
@@ -477,6 +477,7 @@ class QueueDatabaseTest {
     List<EnqueueOptions> invalid =
         List.of(
             queueOptions(name).cancelWithParent(true).build(),
+            queueOptions(name).priority(-101).build(),
             queueOptions(name).priority(101).build(),
             queueOptions(name).maxAttempts(101).build(),
             queueOptions(name).tags(List.of("")).build(),

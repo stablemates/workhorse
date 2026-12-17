@@ -104,6 +104,21 @@ async def test_async_psycopg_executes_the_same_protocol(database_url: str) -> No
     assert task_count(database_url) == 1
 
 
+def test_priority_below_default(database_url: str) -> None:
+    with psycopg.connect(database_url) as connection:
+        queue = Queue(connection)
+        queue.enqueue("background", {}, EnqueueOptions(priority=-100))
+        queue.enqueue("normal", {})
+        with pytest.raises(ValueError, match="priority must be between -100 and 100"):
+            queue.enqueue("invalid", {}, EnqueueOptions(priority=-101))
+        for invalid in (True, -0.5):
+            with pytest.raises(ValueError, match="priority must be an integer"):
+                queue.enqueue("invalid", {}, EnqueueOptions(priority=cast(int, invalid)))
+        assert connection.execute(
+            "SELECT priority FROM workhorse.task_runtime ORDER BY priority DESC"
+        ).fetchall() == [(0,), (-100,)]
+
+
 def test_enqueue_modes_dependencies_batch_and_schedules(database_url: str) -> None:
     with psycopg.connect(database_url) as connection:
         queue = Queue(connection)

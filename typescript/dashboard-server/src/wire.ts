@@ -660,6 +660,7 @@ export type DashboardTaskSort = (typeof dashboardTaskSorts)[number];
 
 /** Highest priority accepted by dashboard filters and operator enqueue controls. */
 export const dashboardTaskPriorityMax = 100;
+export const dashboardTaskPriorityMin = -100;
 
 /**
  * Largest and default number of dead letters one filtered redrive request may act on.

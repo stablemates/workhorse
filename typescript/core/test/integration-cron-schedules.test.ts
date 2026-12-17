@@ -563,7 +563,20 @@ describe("cron schedules", () => {
     ).toBe(0);
   });
 
-  it.each([Number.NaN, Number.POSITIVE_INFINITY, 1.5, -1, 101])(
+  it("copies a negative priority to each occurrence", async () => {
+    await queue.syncSchedules("background", [
+      {
+        name: "scan",
+        schedule: "* * * * * *",
+        task: { type: "scan", payload: null, priority: -100 },
+      },
+    ]);
+    const occurrence = await firstOccurrenceAfterSync("background");
+    await queue.fireDueSchedules(["background"], occurrence, 1, 1_000);
+    await expect(queue.claim("scan-worker")).resolves.toMatchObject({ priority: -100 });
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 1.5, -101, 101])(
     "rejects invalid recurring priority %s before serialization",
     async (priority) => {
       await expect(
@@ -574,7 +587,7 @@ describe("cron schedules", () => {
             task: { type: "invalid-priority", payload: null, priority },
           },
         ]),
-      ).rejects.toThrow("priority must be an integer between 0 and 100");
+      ).rejects.toThrow("priority must be an integer between -100 and 100");
     },
   );
 

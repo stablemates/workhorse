@@ -575,7 +575,7 @@ export function taskFeatures(task: Task): TaskFeature[] {
   };
   const context = featureContext(task);
   const { priority } = context.identity;
-  if (positive(priority)) {
+  if (typeof priority === "number" && Number.isInteger(priority) && priority !== 0) {
     features.configured.push({
       kind: "configured",
       id: "priority",

@@ -149,7 +149,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
         {
             Queue = queueName,
             RunAt = runAt,
-            Priority = 42,
+            Priority = -100,
             Tags = ["a", "b"],
             MaxAttempts = 3,
             RetryPolicy = RetryPolicy.Exponential(TimeSpan.FromSeconds(1), 2, TimeSpan.FromMinutes(1)),
@@ -162,7 +162,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
         Assert.True(row.RequiredInstant("run_at") > DateTimeOffset.UtcNow.AddMinutes(30));
         Assert.Equal(runAt.ToUnixTimeMilliseconds(), row.RequiredInstant("run_at").ToUnixTimeMilliseconds());
         Assert.Equal(deadline.ToUnixTimeMilliseconds(), row.RequiredInstant("deadline_at").ToUnixTimeMilliseconds());
-        Assert.Equal(42, row.Integer("priority"));
+        Assert.Equal(-100, row.Integer("priority"));
         Assert.Equal(["a", "b"], row.TextList("tags")!);
         Assert.Equal(3, row.Integer("max_attempts"));
         Assert.Equal(30_000, row.Long("execution_timeout_ms"));
@@ -283,6 +283,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
 
     [Theory]
     [InlineData("priority")]
+    [InlineData("priority-below-range")]
     [InlineData("tags")]
     [InlineData("keys")]
     [InlineData("debounce-run-at")]
@@ -298,6 +299,7 @@ public sealed class QueueEnqueueTests(ScratchDatabase database) : IClassFixture<
         var options = invalid switch
         {
             "priority" => new EnqueueOptions { Priority = 101 },
+            "priority-below-range" => new EnqueueOptions { Priority = -101 },
             "cancel-with-parent" => new EnqueueOptions { CancelWithParent = true },
             "tags" => new EnqueueOptions { Tags = [new string('x', 101)] },
             "keys" => new EnqueueOptions { Idempotency = new Idempotency { Key = "a" }, Throttle = new Throttle { Key = "b", Window = TimeSpan.FromSeconds(1) } },

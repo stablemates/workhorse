@@ -1013,6 +1013,20 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "claim past exhausted named budgets",
     kind: "additive",
   },
+  {
+    fromVersion: 140,
+    toVersion: 141,
+    file: "0142-widen-task-priority-checks.sql",
+    description: "widen task priority checks",
+    kind: "additive",
+  },
+  {
+    fromVersion: 141,
+    toVersion: 142,
+    file: "0143-accept-negative-task-priorities.sql",
+    description: "accept negative task priorities",
+    kind: "additive",
+  },
 ];
 
 /**

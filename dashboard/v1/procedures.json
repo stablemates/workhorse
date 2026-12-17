@@ -100,7 +100,7 @@
             "anyOf": [
               {
                 "type": "integer",
-                "minimum": 0,
+                "minimum": -100,
                 "maximum": 100
               },
               {
@@ -228,7 +228,7 @@
             "anyOf": [
               {
                 "type": "integer",
-                "minimum": 0,
+                "minimum": -100,
                 "maximum": 100
               },
               {
@@ -301,7 +301,7 @@
                   },
                   "priority": {
                     "type": "integer",
-                    "minimum": 0,
+                    "minimum": -100,
                     "maximum": 100
                   }
                 },
@@ -1138,7 +1138,7 @@
           "priority": {
             "default": 0,
             "type": "integer",
-            "minimum": 0,
+            "minimum": -100,
             "maximum": 100
           },
           "audit": {

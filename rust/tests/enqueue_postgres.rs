@@ -79,7 +79,7 @@ async fn enqueue_persists_run_at_priority_tags_and_max_attempts() {
     let mut options = EnqueueOptions::default();
     options.queue = Some("rust-other".into());
     options.run_at = Some(run_at);
-    options.priority = 7;
+    options.priority = -100;
     options.tags = vec!["billing".into(), "rust".into()];
     options.max_attempts = 3;
     let result = queue.enqueue("email.send", &json!({"to": "a@b.c"}), options).await.unwrap();
@@ -88,7 +88,7 @@ async fn enqueue_persists_run_at_priority_tags_and_max_attempts() {
     assert_eq!(task.queue, "rust-other");
     assert_eq!(task.task_type, "email.send");
     assert_eq!(task.payload, json!({"to": "a@b.c"}));
-    assert_eq!(task.priority, 7);
+    assert_eq!(task.priority, -100);
     assert_eq!(task.max_attempts, 3);
     assert_eq!(task.tags, ["billing", "rust"]);
     assert_eq!(task.run_at, run_at);
@@ -202,6 +202,11 @@ async fn enqueue_validation_rejects_invalid_options_before_postgres() {
             let mut enqueue_options = EnqueueOptions::default();
             enqueue_options.idempotency = Some(Idempotency::new("a"));
             enqueue_options.throttle = Some(Throttle::new("a", 1000));
+            enqueue_options
+        },
+        {
+            let mut enqueue_options = EnqueueOptions::default();
+            enqueue_options.priority = -101;
             enqueue_options
         },
         {

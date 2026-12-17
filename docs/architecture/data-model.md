@@ -59,7 +59,7 @@ or an elapsed replacement window makes the accepted definition non-replaceable.
 
 #### Priority, payload reads, and retry policy
 
-- `priority` is an integer from 0 through 100 and defaults to 0. Higher values dispatch first.
+- `priority` is an integer from -100 through 100 and defaults to 0. Higher values dispatch first.
 - Dispatch reads the raw payload only after it claims a runtime row.
 - The retry policy takes one of three shapes:
   - fixed: `{delayMs}`
@@ -975,7 +975,7 @@ Durability projection:
 
 Priority filter and sort:
 
-- The dashboard `tasksInput.priority` filter is a nullable integer from 0 through 100.
+- The dashboard `tasksInput.priority` filter is a nullable integer from -100 through 100.
 - Its `sort` is `updated` or `priority` and defaults to `updated`.
 - `readDashboardTasks` accepts these fields through `DashboardTasksQuery`. It applies the priority
   filter before counting and pagination.
@@ -984,12 +984,12 @@ Priority filter and sort:
 - The `priority` sort orders by priority descending, then `updated_at` descending, then task
   identity descending.
 - `DashboardTasksPage` returns the effective `priority` and `sort`.
-- `parseTaskLocation` reads them from the task URL. `taskLocationHref` writes them as `priority` and
-  `sort` parameters.
+- `parseTaskLocation` reads the sort and the cursor from the task URL. The cursor can contain a negative priority.
+  The browser ignores the retired `priority` filter in old URLs.
 
 #### Dashboard test enqueue
 
-`enqueueTestInput.priority` is an integer from 0 through 100 and defaults to 0. The router passes it
+`enqueueTestInput.priority` is an integer from -100 through 100 and defaults to 0. The router passes it
 to `DashboardOperator.enqueueTest`, and the demo operator supplies it to `Queue.enqueue`. The
 `redrive` test action ignores this input because `redrive_v1` copies the source priority.
 
@@ -1967,6 +1967,8 @@ preview that accepts only schema 135. Migration 0137 installs the preview for sc
 Migration 0139 installs the preview for schema 138 only.
 Migration 0140 installs the preview for schema 139 only.
 Migration 0141 installs the preview for schema 140 only.
+Migration 0142 leaves new forks disabled on schema 141. Migration 0143 enables them on schema 142 only.
+The fork copies the priority without changing its sign.
 This check prevents a new fork until a review confirms
 that the fork preserves the routing rules, admission rules and durable records of a new schema.
 
@@ -4783,7 +4785,7 @@ so a disabled or paused definition keeps its last error.
 `sync_schedule_definitions_internal_v1`.
 
 - It validates and stores `catchup_policy`.
-- It validates each task definition. `priority` is an integer from 0 through 100 and defaults to 0.
+- It validates each task definition. `priority` is an integer from -100 through 100 and defaults to 0.
   `maxAttempts` is 1 through 100 and defaults to 25. `concurrencyKey` is 1 through 256 UTF-8 bytes.
   Each SDK sends 25 for an explicit `maxAttempts` of 0.
 - Since schema version 94, it refuses an enabled definition with a `concurrencyKey` when the

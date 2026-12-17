@@ -225,9 +225,9 @@ module Stablemates
 
         def priority(job)
           priority = job.priority
-          return priority if priority.nil? || (priority.is_a?(Integer) && priority.between?(0, 100))
+          return priority if priority.nil? || (priority.is_a?(Integer) && priority.between?(-100, 100))
 
-          raise ::ActiveJob::EnqueueError, "#{job.class.name} priority must be nil or an Integer from 0 through 100 " \
+          raise ::ActiveJob::EnqueueError, "#{job.class.name} priority must be nil or an Integer from -100 through 100 " \
             "(found #{priority.inspect}); Workhorse runs higher priorities first"
         end
 

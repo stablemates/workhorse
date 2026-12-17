@@ -1239,7 +1239,7 @@ public sealed partial class Queue
                 ? NameSizeLimitException.CheckTaskType(RequiredString(taskType, "task type"))
                 : RequiredString(taskType, "task type"),
             ["payload"] = Values.Node(payload),
-            ["priority"] = Range(priority, 0, 100, "priority"),
+            ["priority"] = Range(priority, -100, 100, "priority"),
             ["concurrencyKey"] = OptionalBytes(concurrencyKey, MaxNameBytes, "concurrency key"),
             ["maxAttempts"] = maxAttempts is null or 0 ? DefaultMaxAttempts : Range(maxAttempts.Value, 1, 100, "max attempts"),
             ["retryPolicy"] = RetryPolicyDocument(retryPolicy),

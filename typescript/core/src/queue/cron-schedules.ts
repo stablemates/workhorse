@@ -21,7 +21,7 @@ export interface ScheduledTask {
   type: string;
   payload: Json;
   queue?: string;
-  /** Dispatch rank from 0 through 100. Higher values are claimed first. */
+  /** Dispatch rank from -100 through 100. Higher values are claimed first. */
   priority?: number;
   concurrencyKey?: string;
   maxAttempts?: number;

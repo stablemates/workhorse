@@ -359,8 +359,10 @@ def _max_attempts(value: int) -> int:
 
 
 def _validate_priority(priority: int) -> None:
-    if not 0 <= priority <= 100:
-        raise ValueError("priority must be between 0 and 100")
+    if isinstance(priority, bool) or not isinstance(priority, int):
+        raise ValueError("priority must be an integer")
+    if not -100 <= priority <= 100:
+        raise ValueError("priority must be between -100 and 100")
 
 
 def _timestamp(

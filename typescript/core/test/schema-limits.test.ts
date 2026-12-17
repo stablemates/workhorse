@@ -23,6 +23,7 @@ import {
   MAX_QUEUE_NAME_BYTES,
   MAX_TASK_CONTRACT_SENSITIVE_KEYS,
   MAX_TASK_PRIORITY,
+  MIN_TASK_PRIORITY,
   MAX_TASK_QUERY_PAGE_SIZE,
   MAX_TASK_QUERY_PAYLOAD_BYTES,
   MAX_TASK_QUERY_REDACT_KEYS,
@@ -129,12 +130,24 @@ const rules: readonly LimitRule[] = [
     ],
   },
   {
+    constant: "MIN_TASK_PRIORITY",
+    value: MIN_TASK_PRIORITY,
+    bounds: "minimum dispatch priority accepted for one task",
+    patterns: [
+      /priority BETWEEN (-?\d+) AND \d+/g,
+      new RegExp(
+        String.raw`v_priority NOT BETWEEN (-?\d+) AND \d+${gap}RAISE EXCEPTION 'priority must be an integer between (-?\d+) and \d+'`,
+        "g",
+      ),
+    ],
+  },
+  {
     constant: "MAX_TASK_PRIORITY",
     value: MAX_TASK_PRIORITY,
     bounds: "dispatch priority accepted for one task",
     patterns: [
       new RegExp(
-        String.raw`v_priority NOT BETWEEN 0 AND (\d+)${gap}RAISE EXCEPTION 'priority must be an integer between 0 and (\d+)'`,
+        String.raw`v_priority NOT BETWEEN -?\d+ AND (\d+)${gap}RAISE EXCEPTION 'priority must be an integer between -?\d+ and (\d+)'`,
         "g",
       ),
     ],

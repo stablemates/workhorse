@@ -124,7 +124,7 @@ close deletes the row.
 | `task_id uuid`                                                | Primary key; references `task.id` `ON DELETE CASCADE`      |
 | `queue_name`, `task_type`                                     | Non-empty text                                             |
 | `state`                                                       | `ready` or `active`                                        |
-| `priority integer`                                            | 0 through 100, default 0                                   |
+| `priority integer`                                            | -100 through 100, default 0                                |
 | `run_at timestamptz`, `sequence bigint`                       | Dispatch order; `run_at` is the release time or retry time |
 | `payload`, `contract_version`, `redact`, `trace_context`      | Copied from the accepted definition                        |
 | `result_max_bytes integer`                                    | 1 through 16,777,216                                       |

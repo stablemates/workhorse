@@ -54,11 +54,11 @@ describe("task indicators", () => {
     expect(taskFeatures(row({ maxAttempts: 3 }))).toMatchObject([{ label: "Retries" }]);
   });
 
-  it("uses the same priority flag and value for rows and task details", () => {
-    const task = row({ priority: 100 });
+  it.each([-100, 100])("shows priority %i for rows and task details", (priority) => {
+    const task = row({ priority });
     const detail = { identity: task, events: [] } as unknown as DashboardTaskDetail;
     expect(taskFeatures(task)).toMatchObject([
-      { id: "priority", icon: FlagIcon, label: "Priority 100", stripValue: 100 },
+      { id: "priority", icon: FlagIcon, label: `Priority ${priority}`, stripValue: priority },
     ]);
     expect(taskFeatures(detail)).toEqual(taskFeatures(task));
   });

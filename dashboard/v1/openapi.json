@@ -326,7 +326,7 @@
                         "anyOf": [
                           {
                             "type": "integer",
-                            "minimum": 0,
+                            "minimum": -100,
                             "maximum": 100
                           },
                           {
@@ -556,7 +556,7 @@
                         "anyOf": [
                           {
                             "type": "integer",
-                            "minimum": 0,
+                            "minimum": -100,
                             "maximum": 100
                           },
                           {
@@ -629,7 +629,7 @@
                               },
                               "priority": {
                                 "type": "integer",
-                                "minimum": 0,
+                                "minimum": -100,
                                 "maximum": 100
                               }
                             },
@@ -3483,7 +3483,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 140
+                        "schemaVersion": 142
                       }
                     }
                   }
@@ -4945,7 +4945,7 @@
                       "priority": {
                         "default": 0,
                         "type": "integer",
-                        "minimum": 0,
+                        "minimum": -100,
                         "maximum": 100
                       },
                       "audit": {

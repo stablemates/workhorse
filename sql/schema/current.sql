@@ -842,7 +842,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task (
   execution_timeout_ms bigint CHECK (execution_timeout_ms BETWEEN 1 AND 31536000000),
   CHECK (octet_length(payload::text) <= payload_max_bytes),
   created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 100),
+  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN -100 AND 100),
   budget_name text CONSTRAINT task_budget_name_check CHECK (
     budget_name IS NULL OR (budget_name <> '' AND octet_length(budget_name) <= 256)
   ),
@@ -1615,7 +1615,7 @@ CREATE TABLE IF NOT EXISTS workhorse.task_runtime (
     previous_retry_delay_ms BETWEEN 0 AND 31536000000
   ),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 100),
+  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN -100 AND 100),
   budget_name text CONSTRAINT task_runtime_budget_name_check CHECK (
     budget_name IS NULL OR (budget_name <> '' AND octet_length(budget_name) <= 256)
   ),
@@ -2323,7 +2323,7 @@ CREATE TABLE IF NOT EXISTS workhorse.fast_task_runtime (
   queue_name text NOT NULL CHECK (queue_name <> ''),
   task_type text NOT NULL CHECK (task_type <> ''),
   state text NOT NULL CHECK (state IN ('ready', 'active')),
-  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 100),
+  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN -100 AND 100),
   -- The time the row became runnable: its enqueue or release time, or the end of its retry delay.
   -- Ordering by it keeps a due retry behind older ready rows and ahead of newer ones.
   run_at timestamptz NOT NULL,
@@ -3042,7 +3042,7 @@ CREATE TABLE IF NOT EXISTS workhorse.schedule_definition (
   ),
   revision bigint NOT NULL DEFAULT 1 CHECK (revision > 0),
   updated_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN 0 AND 100),
+  priority integer NOT NULL DEFAULT 0 CHECK (priority BETWEEN -100 AND 100),
   catchup_policy text NOT NULL DEFAULT 'skip'
     CHECK (catchup_policy IN ('skip', 'latest', 'all')),
   last_evaluated_at timestamptz NOT NULL
@@ -7023,7 +7023,7 @@ BEGIN
         OR COALESCE(definition->>'type', '') = ''
         OR COALESCE((definition->>'maxAttempts')::integer, 25) NOT BETWEEN 1 AND 100
         OR COALESCE((definition->>'priority')::numeric, 0) <> trunc(COALESCE((definition->>'priority')::numeric, 0))
-        OR COALESCE((definition->>'priority')::numeric, 0) NOT BETWEEN 0 AND 100
+        OR COALESCE((definition->>'priority')::numeric, 0) NOT BETWEEN -100 AND 100
         OR (definition->>'concurrencyKey' IS NOT NULL AND (
           definition->>'concurrencyKey' = '' OR octet_length(definition->>'concurrencyKey') > 256
         ))
@@ -9107,8 +9107,8 @@ BEGIN
     ) THEN
       RAISE EXCEPTION 'budget must contain between 1 and 256 UTF-8 bytes';
     END IF;
-    IF v_priority <> trunc(v_priority) OR v_priority NOT BETWEEN 0 AND 100 THEN
-      RAISE EXCEPTION 'priority must be an integer between 0 and 100';
+    IF v_priority <> trunc(v_priority) OR v_priority NOT BETWEEN -100 AND 100 THEN
+      RAISE EXCEPTION 'priority must be an integer between -100 and 100';
     END IF;
     IF COALESCE(v_queue_name, '') = '' OR COALESCE(v_task_type, '') = ''
        OR jsonb_typeof(COALESCE(v_request->'tags', '[]'::jsonb)) <> 'array'
@@ -31149,7 +31149,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[140] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[142] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -31435,10 +31435,12 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (137, 'index and count dashboard outcomes by state and queue'),
   (138, 'bound the dashboard activity lookup by task and attempt'),
   (139, 'retry failed task group callback enqueues'),
-  (140, 'claim past exhausted named budgets')
+  (140, 'claim past exhausted named budgets'),
+  (141, 'widen task priority checks'),
+  (142, 'accept negative task priorities')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (140) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (142) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

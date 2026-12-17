@@ -80,7 +80,7 @@ so your code controls the schedules.
 | `task.type`           | Required.                                                              |
 | `task.payload`        | Required.                                                              |
 | `task.queue`          | Optional. Default: the `Queue` instance's default queue.               |
-| `task.priority`       | Optional. An integer from 0 to 100. Default 0.                         |
+| `task.priority`       | Optional. An integer from -100 to 100. Default 0.                      |
 | `task.concurrencyKey` | Optional. 1 to 256 UTF-8 bytes.                                        |
 | `task.maxAttempts`    | Optional. An integer from 1 to 100. Default 25. 0 selects the default. |
 | `task.retryPolicy`    | Optional. Normalized like an enqueue retry policy.                     |

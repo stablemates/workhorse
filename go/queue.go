@@ -955,7 +955,7 @@ func (queue *Queue) applyScheduleContracts(ctx context.Context, inputs []schedul
 func scheduleInputs(definitions []ScheduleDefinition, defaultQueue string) ([]scheduleInput, error) {
 	input := make([]scheduleInput, len(definitions))
 	for index, definition := range definitions {
-		if definition.Task.Priority < 0 || definition.Task.Priority > 100 {
+		if definition.Task.Priority < -100 || definition.Task.Priority > 100 {
 			return nil, fmt.Errorf(
 				scheduleDefinitionErrorFormat,
 				index+1,
@@ -1163,7 +1163,7 @@ func validateCommonEnqueueOptions(options EnqueueOptions) error {
 	if modes > 1 {
 		return fmt.Errorf(keyedModesCombinedMessage, ErrInvalidEnqueueOptions)
 	}
-	if options.Priority < 0 || options.Priority > 100 {
+	if options.Priority < -100 || options.Priority > 100 {
 		return fmt.Errorf(priorityRangeMessage, ErrInvalidEnqueueOptions)
 	}
 	if options.MaxAttempts < 0 || options.MaxAttempts > maxAttemptsLimit {

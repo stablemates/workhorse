@@ -26,7 +26,7 @@ describe("dashboard cursor pages", () => {
     await database.setup();
     await database.pool.query(`
       INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts, priority)
-      SELECT 'cursor', 'cursor.test', '{}', 1, n % 3 FROM generate_series(1, 80) n;
+      SELECT 'cursor', 'cursor.test', '{}', 1, n % 3 - 1 FROM generate_series(1, 80) n;
       INSERT INTO workhorse.task_outcome(task_id, state, current_attempt, fence_token, run_at,
         result, finished_at, history_through_at, updated_at)
       SELECT id, 'succeeded', 1, 1, created_at, '{}', created_at, created_at,

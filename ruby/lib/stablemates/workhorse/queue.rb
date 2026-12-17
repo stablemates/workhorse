@@ -625,7 +625,7 @@ module Stablemates
             @default_queue,
           "type" => task_type,
           "payload" => task.payload,
-          "priority" => task.priority.nil? ? 0 : integer(task.priority, 0..100, "priority"),
+          "priority" => task.priority.nil? ? 0 : integer(task.priority, -100..100, "priority"),
           "concurrencyKey" => optional_bytes(task.concurrency_key, MAX_NAME_BYTES, "concurrency key"),
           "maxAttempts" => (max_attempts.nil? || max_attempts == 0) ? DEFAULT_MAX_ATTEMPTS :
             integer(max_attempts, 1..100, "max attempts"),

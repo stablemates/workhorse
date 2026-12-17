@@ -1,5 +1,7 @@
 import {
   dashboardPageMax,
+  dashboardTaskPriorityMax,
+  dashboardTaskPriorityMin,
   dashboardTaskFilters,
   dashboardTaskSorts,
   type DashboardTaskFilter,
@@ -56,8 +58,8 @@ function validTaskCursor(candidate: unknown): candidate is DashboardTaskCursor {
     Number.isFinite(Date.parse(cursor.updatedAt)) &&
     typeof cursor.priority === "number" &&
     Number.isInteger(cursor.priority) &&
-    cursor.priority >= 0 &&
-    cursor.priority <= 100
+    cursor.priority >= dashboardTaskPriorityMin &&
+    cursor.priority <= dashboardTaskPriorityMax
   );
 }
 

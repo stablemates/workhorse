@@ -25,7 +25,7 @@ health snapshot.
   before the end of the wait.
 - A request can carry an optional priority, persisted retry policies, and up to 100 dependency
   identities.
-- Priority defaults to 0 and must be an integer from 0 through 100.
+- Priority defaults to 0 and must be an integer from -100 through 100.
 - If a request in the batch is invalid, `enqueue_batch_v1` rolls back the full batch.
 
 `enqueue_batch_v1` returns `(ordinal, task_id, accepted)` for each input. `accepted` is true only

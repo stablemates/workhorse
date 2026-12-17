@@ -8,7 +8,13 @@ other SDKs carry, because every tag names one release of all of them.
 If a full window of ready tasks starts nothing, a claim can retry once without exhausted named
 budgets. This lets a worker claim unrelated tasks in the same queue without a priority change.
 The retry checks up to 100 candidates among the first 1,000 ready tasks with a compatible route.
-Use the Workhorse CLI from this release to apply migration 0141 (schema 140). SQL protocol 5 does not change.
+
+Set a task or recurring schedule priority from -100 through 100. The default stays 0.
+Workers claim higher priorities first. A steady supply of ready tasks at 0 can delay a task at -1 indefinitely.
+
+Requires **schema v142**. Run `workhorse schema migrate` with the new CLI before deployment.
+Migrations 0141 through 0143 keep SQL protocol 5.
+Upgrade all clients and dashboard hosts before using negative priorities. Older dashboards reject negative cursor values.
 
 ## 1.4.2 — 2026-12-15
 
