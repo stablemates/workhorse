@@ -163,8 +163,24 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(snapshot.text).not.toContain("prohibited");
       const task = await post(`tasks/${visible}`, { tabOrigin }, headers);
       expect(JSON.parse(task.text)).toEqual(await open().task(visible));
+      const attempts = `tasks/${visible}/attempts`;
+      expect(await post(attempts, { tabOrigin })).toEqual(denied);
+      expect(await post(attempts, { tabOrigin }, { ...headers, origin: tabOrigin })).toEqual(
+        denied,
+      );
+      expect(await post(attempts, { tabOrigin, limit: 100 }, headers)).toEqual(denied);
+      expect(JSON.parse((await post(attempts, { tabOrigin }, headers)).text)).toEqual({
+        taskId: visible,
+        readAt: expect.stringMatching(/\.\d{6}Z$/),
+        attempts: [],
+        truncated: false,
+      });
       for (const id of [hidden, randomUUID()]) {
         expect(await post(`tasks/${id}`, { tabOrigin }, headers)).toEqual({
+          status: 404,
+          text: "",
+        });
+        expect(await post(`tasks/${id}/attempts`, { tabOrigin }, headers)).toEqual({
           status: 404,
           text: "",
         });
@@ -180,7 +196,7 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       const fresh = { authorization: `Bearer ${JSON.parse(renewed.text).token}` };
       expect((await post("snapshot", { tabOrigin }, fresh)).status).toBe(200);
       await owners([other]);
-      expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
+      expect(await post(attempts, { tabOrigin }, fresh)).toEqual(denied);
       await owners([scope, other]);
       expect(await post("snapshot", { tabOrigin }, fresh)).toEqual(denied);
     } finally {
@@ -669,6 +685,46 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       queueTier: "fast",
       recordClaims: false,
       recordAttempts: false,
+    });
+    const worker = new Worker(queue, { queue: "orders" }).handle("order", () => ({}));
+    expect(await worker.runOnce()).toBe(true);
+    const reader = open();
+    const admin = new Admin(pool);
+    await admin.setQueueHistory("orders", { recordAttempts: true });
+    await expect(reader.attempts(id)).resolves.toMatchObject({ attempts: [], truncated: false });
+    const recorded = await queue.enqueue("order", {}, { queue: "orders" });
+    expect(await worker.runOnce()).toBe(true);
+    await admin.setQueueHistory("orders", { recordAttempts: false });
+    await expect(reader.attempts(recorded)).resolves.toMatchObject({
+      attempts: [{ attempt: 1, outcome: "succeeded" }],
+      truncated: false,
+    });
+  });
+
+  it("limits retained attempts to the newest 50 and omits workers, fences and errors", async () => {
+    const id = await queue.enqueue("order", {}, { queue: "orders" });
+    await pool.query(
+      `INSERT INTO workhorse.attempt_history
+         (task_id, attempt, worker_id, fence_token, outcome, started_at, claimed_at, finished_at, occurred_at, error)
+       SELECT $1, number, 'private', number, 'retry', stamp, stamp, stamp, stamp, '{"secret":"private"}'
+         FROM generate_series(1, 51) number,
+              LATERAL (SELECT now() - number * interval '1 second' AS stamp) times`,
+      [id],
+    );
+    await expect(open(other).attempts(id)).resolves.toBeNull();
+    const history = await open().attempts(id);
+    const time = expect.stringMatching(/\.\d{6}Z$/);
+    expect(history).toEqual({
+      taskId: id,
+      readAt: time,
+      truncated: true,
+      attempts: Array.from({ length: 50 }, (_, index) => ({
+        attempt: index + 1,
+        outcome: "retry",
+        startedAt: time,
+        claimedAt: time,
+        finishedAt: time,
+      })),
     });
   });
 

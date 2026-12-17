@@ -53,6 +53,28 @@ const session = z.strictObject({
   expiresAt: z.int().positive(),
 });
 const date = z.iso.datetime({ precision: 6 });
+const closedAttempt = z.strictObject({
+  attempt: z.int().positive(),
+  outcome: z.enum([
+    "succeeded",
+    "failed",
+    "retry",
+    "lease_expired",
+    "canceled",
+    "deadline_exceeded",
+    "timeout",
+  ]),
+  startedAt: date,
+  claimedAt: date,
+  finishedAt: date,
+});
+const history = z.strictObject({
+  taskId: z.uuid(),
+  readAt: date,
+  attempts: z.array(closedAttempt).max(50),
+  truncated: z.boolean(),
+});
+export type AttemptHistory = z.infer<typeof history>;
 export const task = z.strictObject({
   id: z.uuid(),
   queue: name,
@@ -275,16 +297,34 @@ export async function inspect(
     await post("disconnect", { tabOrigin }, token, timeout);
   }
 
-  function evidence() {
-    if (!scope.requestLinks || !current || renewing || remaining() <= 0) throw new Error();
+  function sessionRequest() {
+    if (!current || renewing || remaining() <= 0) throw new Error();
     const active = current;
-    async function send(path: string, data: object, requestSignal: AbortSignal) {
+    return async (path: string, data: object, requestSignal: AbortSignal) => {
       await verifyScope(requestSignal);
       if (active !== current || renewing || remaining() <= 0) throw new Error();
       const response = await post(path, { tabOrigin, ...data }, active.token, requestSignal);
       if (active !== current || remaining() <= 0) throw new Error();
       return response;
+    };
+  }
+
+  async function attempts(id: string, requestSignal: AbortSignal) {
+    const active = current;
+    const send = sessionRequest();
+    const response = await send(`tasks/${z.uuid().parse(id)}/attempts`, {}, requestSignal);
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return null;
     }
+    const result = history.parse(await json(response));
+    if (result.taskId !== id || active !== current || remaining() <= 0) throw new Error();
+    return result;
+  }
+
+  function evidence() {
+    if (!scope.requestLinks) throw new Error();
+    const send = sessionRequest();
     return {
       async issue(requestSignal: AbortSignal) {
         const response = await send("requests", { requestOrigin: tabOrigin }, requestSignal);
@@ -319,5 +359,5 @@ export async function inspect(
     };
   }
 
-  return { scope, tabOrigin, connect, snapshot, events, remaining, disconnect, evidence };
+  return { scope, tabOrigin, connect, snapshot, attempts, events, remaining, disconnect, evidence };
 }

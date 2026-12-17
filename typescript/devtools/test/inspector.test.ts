@@ -68,6 +68,7 @@ describe("DevTools input", () => {
     const inspector = createTaskInspector(profile);
     try {
       await expect(inspector.task("bad")).rejects.toThrow("Invalid task ID");
+      await expect(inspector.attempts("bad")).rejects.toThrow("Invalid task ID");
       await expect(inspector.page({ id: randomUUID(), createdAt: "now" })).rejects.toThrow(
         "Invalid DevTools page",
       );

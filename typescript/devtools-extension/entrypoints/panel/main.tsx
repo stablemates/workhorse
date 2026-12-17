@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import type { Panel, PanelView } from "../../src/controller.js";
+import type { AttemptRead, Panel, PanelView } from "../../src/controller.js";
 import type { Snapshot } from "../../src/protocol.js";
 import { filtered, type Recording } from "../../src/recording.js";
 import { Outcomes, TaskButton } from "./task-details.js";
@@ -113,10 +113,12 @@ function Tasks({
   api,
   snapshot,
   recording,
+  history,
 }: {
   api: Panel;
   snapshot?: Snapshot;
   recording?: Recording;
+  history?: AttemptRead;
 }) {
   const [filter, setFilter] = useState("");
   if (!snapshot) return null;
@@ -204,7 +206,12 @@ function Tasks({
             {rows.map((task) => (
               <tr key={task.id}>
                 <td>
-                  <TaskButton task={task} links={showLinks ? links : undefined} />
+                  <TaskButton
+                    api={api}
+                    task={task}
+                    links={showLinks ? links : undefined}
+                    history={history?.taskId === task.id ? history : undefined}
+                  />
                 </td>
                 {showLinks && (
                   <td>
@@ -390,7 +397,14 @@ function App({ api, view }: { api: Panel; view: PanelView }) {
                   </span>
                 </div>
               ))}
-            {connected && <Tasks api={api} snapshot={view.snapshot} recording={view.recording} />}
+            {connected && (
+              <Tasks
+                api={api}
+                snapshot={view.snapshot}
+                recording={view.recording}
+                history={view.history}
+              />
+            )}
             {view.phase === "connected" && !view.snapshot && !view.recording && (
               <p>Read a snapshot to see up to 200 tasks. Nothing is recording.</p>
             )}

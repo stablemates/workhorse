@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { TaskButton, TaskDetails } from "../entrypoints/panel/task-details.js";
+import type { AttemptRead } from "../src/controller.js";
 import type { Links } from "../src/links.js";
 import type { Snapshot } from "../src/protocol.js";
 
@@ -21,9 +22,20 @@ const task: Snapshot["tasks"][number] = {
   recordClaims: false,
 };
 
-function render(fields: Partial<typeof task>, links?: Links) {
+const api = {
+  readAttempts: vi.fn<(taskId: string) => Promise<void>>(async () => {}),
+  clearAttempts: vi.fn<(taskId: string) => void>(),
+};
+
+function render(fields: Partial<typeof task>, links?: Links, history?: AttemptRead) {
   return renderToStaticMarkup(
-    <TaskDetails task={{ ...task, ...fields }} links={links} onClose={() => {}} />,
+    <TaskDetails
+      task={{ ...task, ...fields }}
+      links={links}
+      api={api}
+      history={history}
+      onClose={() => {}}
+    />,
   );
 }
 
@@ -44,12 +56,15 @@ describe("task details", () => {
     const forward = vi.fn<(event: KeyboardEvent) => void>((event) => event.preventDefault());
     document.addEventListener("keydown", forward);
     const show = (state: string) =>
-      act(() => root.render(<TaskButton task={{ ...task, state }} />));
+      act(() => root.render(<TaskButton task={{ ...task, state }} api={api} />));
     const open = () => act(() => container.querySelector("button")!.click());
     await show("ready");
     await open();
     const dialog = document.querySelector("dialog")!;
     expect(dialog.open).toBe(true);
+    expect(api.readAttempts).not.toHaveBeenCalled();
+    await act(() => dialog.querySelectorAll("button")[1]!.click());
+    expect(api.readAttempts).toHaveBeenCalledExactlyOnceWith(task.id);
     await show("running");
     expect(dialog.textContent).toContain("running");
     await act(() => {
@@ -60,13 +75,36 @@ describe("task details", () => {
         );
     });
     expect(forward).not.toHaveBeenCalled();
+    expect(api.clearAttempts).toHaveBeenCalledExactlyOnceWith(task.id);
     expect(document.querySelector("dialog")).toBeNull();
     await open();
     expect(document.querySelector("dialog[open]")).not.toBeNull();
     await act(() => root.render(null));
+    expect(api.clearAttempts).toHaveBeenCalledTimes(2);
     expect(document.querySelector("dialog")).toBeNull();
     await show("ready");
     expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("distinguishes a missing task, an empty read and a truncated retry history", () => {
+    const taskId = task.id;
+    const result = { taskId, readAt: task.updatedAt, truncated: false, attempts: [] };
+    expect(render({}, undefined, { taskId, result: null })).toContain("not available");
+    expect(render({}, undefined, { taskId, result })).toContain("No retained records");
+    const attempt = {
+      attempt: 1,
+      outcome: "retry" as const,
+      startedAt: task.createdAt,
+      claimedAt: task.createdAt,
+      finishedAt: "2026-12-14T01:02:03.999999Z",
+    };
+    const html = render({}, undefined, {
+      taskId,
+      result: { ...result, truncated: true, attempts: [attempt] },
+    });
+    expect(html).toContain("Only the newest 50");
+    expect(html).toContain("Retry scheduled");
+    expect(html).toContain(`>${attempt.finishedAt}</time>`);
   });
 
   it("shows exact times without inferring history from the attempt or full-tier defaults", () => {
