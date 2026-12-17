@@ -21,7 +21,7 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 4. Compare the scope with the terminal. If it matches, enter the six digits from the panel in the terminal.
 5. Select **Read snapshot**. Filter the newest 200 tasks by type, queue, state, or ID. Select **Refresh snapshot** for another read.
 6. Select a task name to inspect the last sample. Select **Close** or press **Escape** to return to the list.
-7. To check closed attempts, select **Read attempts** in the task details. Expand an attempt to see its start, claim and finish times.
+7. Select **Read attempts** to compare closed attempts on one time scale. Expand an attempt to see its start, claim and finish times.
 8. Select **Read events** to check the order of events and the recorded retry delays.
 9. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
 
@@ -33,6 +33,13 @@ Each history button makes a separate read, even when recording is paused. The re
 The list shows up to 50 retained records, newest first. Select **Refresh attempts** or **Refresh events** to read the list again.
 Switching lists replaces the previous result. Workhorse retains attempts and events separately. One list can have records that the other does not.
 An empty list does not mean the task never ran. Closing the details or navigating clears the list. Exports do not include it.
+
+The attempt waterfall starts at the earliest recorded start shown and ends at the latest finish shown.
+Each row gives the start offset and the elapsed time until Workhorse closed that attempt. This time can include waits and lease recovery.
+It does not measure worker activity. A fast attempt can show only the time since its last claim.
+Short attempts can look like dots. Check the elapsed time for the exact value.
+If the finish precedes the start, the panel shows the timestamps but omits that attempt from the scale.
+A gap between bars does not explain why the next attempt started later.
 
 **Retry scheduled** means that Workhorse recorded a retry. The panel does not read the error or infer the cause.
 An expired lease or an execution timeout can also cause a retry. If the event gives a retry delay, the panel shows its value and source.

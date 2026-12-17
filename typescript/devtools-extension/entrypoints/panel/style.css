@@ -254,6 +254,7 @@ tr:hover {
 }
 dialog {
   font-size: 1rem;
+  scroll-padding-top: 60px;
   width: min(480px, 94vw);
   max-height: 94vh;
   padding: 0 16px 14px;
@@ -303,6 +304,36 @@ dialog time {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.attempt-scale,
+.attempt-values {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+.attempt-scale {
+  margin-top: 12px;
+  padding-block: 6px;
+  border-block: 1px solid var(--line);
+}
+.attempt-values {
+  margin-block: 2px;
+  font-size: 12px;
+}
+.attempt-waterfall svg {
+  display: block;
+  width: calc(100% - 8px);
+  margin-inline: 4px;
+  overflow: visible;
+  stroke-linecap: round;
+  stroke: var(--line);
+  stroke-width: 2;
+}
+.attempt-waterfall line:last-child {
+  stroke: var(--accent);
+  stroke-width: 7;
 }
 .task-events {
   list-style: none;

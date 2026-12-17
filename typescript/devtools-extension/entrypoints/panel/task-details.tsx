@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import type { HistoryRead, Panel } from "../../src/controller.js";
 import type { Links } from "../../src/links.js";
 import type { Snapshot } from "../../src/protocol.js";
+import { AttemptWaterfall } from "./attempt-waterfall.js";
 
 type Task = Snapshot["tasks"][number];
 type Details = {
@@ -109,32 +110,13 @@ function History({ api, task, history }: Details) {
           </ol>
         </>
       )}
-      {result &&
-        "attempts" in result &&
-        result.attempts.map((attempt, index) => (
-          <details key={`${result.readAt}:${index}`}>
-            <summary>
-              Attempt {attempt.attempt} ·{" "}
-              {attempt.outcome === "retry"
-                ? "Retry scheduled"
-                : attempt.outcome.replaceAll("_", " ")}
-            </summary>
-            <dl>
-              <dt>Started</dt>
-              <dd>
-                <time dateTime={attempt.startedAt}>{attempt.startedAt}</time>
-              </dd>
-              <dt>Claimed</dt>
-              <dd>
-                <time dateTime={attempt.claimedAt}>{attempt.claimedAt}</time>
-              </dd>
-              <dt>Finished</dt>
-              <dd>
-                <time dateTime={attempt.finishedAt}>{attempt.finishedAt}</time>
-              </dd>
-            </dl>
-          </details>
-        ))}
+      {result && "attempts" in result && result.attempts.length > 0 && (
+        <AttemptWaterfall
+          key={result.readAt}
+          attempts={result.attempts}
+          fast={task.queueTier === "fast"}
+        />
+      )}
     </section>
   );
 }
