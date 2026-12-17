@@ -30,8 +30,8 @@ and a dashboard. They differ in five areas:
 - **Code changes.** In Temporal, a
   [patch](https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/patching.mdx#L17-L19)
   keeps a code change compatible with the history of a running Workflow. A Pinned Workflow
-  completes on one Worker Deployment Version. Workhorse gives two patterns in application code: a
-  version checkpoint, or one queue for each version.
+  completes on one Worker Deployment Version. Workhorse can require an exact
+  [handler version](/docs/handler-changes) at enqueue. You keep a matching worker available.
 - **Languages.** Temporal has SDKs for Go, Java, .NET, PHP, Python, Ruby, Rust, and TypeScript.
   Workhorse has workers in TypeScript, Python, Go, Rust, Ruby, Java, Kotlin, and C#.
 
@@ -57,11 +57,12 @@ Temporal is the better choice in these cases:
   [replay](https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/workflow-execution/workflow-execution.mdx#L67-L69)
   checks the commands of the new code against the history. Workhorse detects only some changes,
   such as a changed checkpoint input or a changed child request.
-- A client must read or change the state of a running workflow and get a reply. Temporal has
+- A client must run a query against workflow code. Temporal has
   [Queries and Updates](https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow-message-passing/workflow-message-passing.mdx#L18-L24)
-  for this. A Workhorse signal delivers data to a waiting task and returns no value from the
-  handler.
-- Your services use .NET or PHP. Workhorse has no SDK for these languages.
+  for this. In the 1.5 preview, Workhorse exposes only the state that a handler publishes.
+  For a change, send a [task update](/docs/task-updates) and read its receipt by request ID.
+  An ordinary signal has no decision receipt.
+- Your services need a PHP worker. Both products have a .NET SDK.
 - You do not want to run the workflow service yourself. You can host the Temporal server and its
   database yourself, or
   [use Temporal Cloud](https://github.com/temporalio/temporal/blob/v1.32.1/docs/architecture/README.md#L61).
@@ -69,7 +70,8 @@ Temporal is the better choice in these cases:
 - Your application does not use PostgreSQL. Workhorse needs PostgreSQL. A self-hosted Temporal
   Service can use Cassandra, MySQL, or PostgreSQL in production.
 - You need to pause one Activity, or reset a Workflow to a point in its history.
-  Workhorse pauses a whole queue and runs a failed task again from its start.
+  Workhorse pauses a queue. Its TypeScript [checkpoint fork](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork)
+  can reuse one verified result from an eligible first attempt. It does not reset a workflow history.
 
 Workhorse is the better choice in these cases:
 
@@ -92,12 +94,12 @@ procedure and the equivalent parts of a workflow platform.
 
 Some words have a different meaning in the two products:
 
-| Temporal                        | Workhorse                         | Difference                                                                             |
-| ------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------- |
-| Workflow                        | Task with a handler               | A Workhorse handler runs again from its entry. Temporal replays the Workflow.          |
-| Activity                        | `ctx.checkpoint`                  | A checkpoint runs in the handler. It has no task, timeout, or retry policy of its own. |
-| Signal                          | `ctx.waitForSignal`, `sendSignal` | Workhorse refuses a signal before the handler waits. The sender must try again.        |
-| Workflow Id and conflict policy | `idempotency` on `enqueue`        | Workhorse keeps the key for a time-to-live, 24 hours by default.                       |
+| Temporal                        | Workhorse                         | Difference                                                                                                                               |
+| ------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Workflow                        | Task with a handler               | A Workhorse handler runs again from its entry. Temporal replays the Workflow.                                                            |
+| Activity                        | `ctx.checkpoint`                  | A checkpoint runs in the handler. The 1.5 preview adds [checkpoint retries](/docs/checkpoint-retries), not a separate worker or timeout. |
+| Signal                          | `ctx.waitForSignal`, `sendSignal` | This pair needs an open wait. For early messages, use a [signal inbox](/docs/signals#receive-more-than-one-signal).                      |
+| Workflow Id and conflict policy | `idempotency` on `enqueue`        | Workhorse keeps the key for a time-to-live, 24 hours by default.                                                                         |
 
 **Example.** An order workflow charges a card, waits for an approval signal, and then ships the
 order.
@@ -177,8 +179,8 @@ await queue.sendSignal(
 ```
 
 `chargeCard` and `shipOrder` must return JSON, because Workhorse stores each checkpoint result as
-JSON. A Temporal Activity has its own timeout and Retry Policy. In Workhorse, the task has one
-retry policy, and a retry runs the handler again from its entry. If the status in the result of
+JSON. A Temporal Activity has its own timeout and Retry Policy. This example uses the task retry
+policy. A retry runs the handler again from its entry. If the status in the result of
 `sendSignal` is `not_waiting`, the handler has not called `waitForSignal` yet. Send the signal again later.
 
 ## Next

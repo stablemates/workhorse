@@ -52,13 +52,17 @@ const pythonPublicSource = ["client.py", "admin.py", "worker.py", "types.py"]
 const goPublicSource = [
   "admin_protocol.go",
   "batch.go",
+  "checkpoint_retry.go",
   "child_tasks.go",
   "contracts.go",
   "durability.go",
   "external_waits.go",
   "policies.go",
   "queue.go",
+  "task_compensation.go",
   "task_groups.go",
+  "task_termination.go",
+  "task_updates.go",
   "worker.go",
 ]
   .map((path) => readFileSync(resolve(repositoryRoot, "go", path), "utf8"))
@@ -191,7 +195,9 @@ const crossSdkGuidePaths = [
   "agentic-flow.mdx",
   "batch-handlers.mdx",
   "cancellation.mdx",
+  "checkpoint-retries.mdx",
   "child-tasks.mdx",
+  "compensation.mdx",
   "concurrency-policies.mdx",
   "contracts.mdx",
   "dead-letters.mdx",
@@ -203,6 +209,7 @@ const crossSdkGuidePaths = [
   "idempotency.mdx",
   "task-dependencies.mdx",
   "task-groups.mdx",
+  "task-updates.mdx",
   "operations.mdx",
   "priority.mdx",
   "progress.mdx",
@@ -270,6 +277,7 @@ for (const guidePath of crossSdkGuidePaths) {
         }
         for (const match of unindented.matchAll(/\b([A-Z]\w+)\(/g)) {
           const name = match[1]!;
+          if (name === "RuntimeError") continue;
           if (!new RegExp(`\\bclass ${name}\\b`).test(pythonPublicSource)) {
             throw new Error(`${guidePath} uses unknown Python Workhorse type ${name}`);
           }

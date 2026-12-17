@@ -11,6 +11,9 @@ Workhorse keeps only the latest progress value of a task. Progress is data for a
 not change what the handler does after a retry. To keep a result for a later run of the handler,
 use a [checkpoint](/docs/durable-execution).
 
+If a caller needs to read state and request a change, see [task updates](/docs/task-updates)
+in the 1.5 preview. A progress value is not a receipt for a request.
+
 ## Report the progress of a handler
 
 **Example.** An import handler loads a file of 12,000 rows in batches of 500 rows.

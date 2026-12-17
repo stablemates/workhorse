@@ -37,6 +37,12 @@ module DocsExamples
     def charge(order_id, idempotency_key) = {"orderId" => order_id, "idempotencyKey" => idempotency_key}
   end
 
+  module Stock
+    module_function
+
+    def reserve(order_id, idempotency_key) = {"orderId" => order_id, "idempotencyKey" => idempotency_key}
+  end
+
   module Logistics
     module_function
 
@@ -280,6 +286,61 @@ module DocsExamples
     end
     # docs:end
     {"exported" => true}
+  end
+
+  def terminate_task(admin, task_id)
+    # docs:start cancellation-terminate
+    audit = Stablemates::Workhorse::AdminAudit.new(
+      actor: "ops@example.com", reason: "upload did not stop", request_id: "incident-77"
+    )
+    status = admin.terminate_task(task_id, audit: audit)
+    # docs:end
+    status
+  end
+
+  def checkpoint_retries(context, order_id)
+    # docs:start checkpoint-retries
+    reservation = context.retry_checkpoint("reserve", input: order_id, max_starts: 3, delay_ms: 5_000) do
+      Stock.reserve(order_id, "reserve:#{order_id}")
+    end
+    # docs:end
+    reservation
+  end
+
+  def compensation(context, order_id)
+    # docs:start compensation
+    cleanup = Stablemates::Workhorse::CompensationRequest.new(
+      queue: "cleanup", task_type: "release", payload: order_id
+    )
+    context.register_compensation("reserve", input: order_id, cleanup: cleanup)
+    reservation = context.checkpoint("reserve", input: order_id) do
+      Stock.reserve(order_id, "reserve:#{order_id}")
+    end
+    # docs:end
+    reservation
+  end
+
+  def task_update_request(queue, task_id, version, request_id, actor)
+    # docs:start task-updates-request
+    status = queue.request_task_update(task_id, 3, expected_handler_version: version,
+      request_id: request_id, requested_by: actor)
+    receipt = queue.get_task_update(task_id, request_id)
+    # docs:end
+    [status, receipt]
+  end
+
+  def task_update_handler(context)
+    # docs:start task-updates-handler
+    context.publish_task_state(2)
+    update = context.receive_update("quantity")
+    if update.status == :delivered
+      current = context.get_task_state or raise "No published state"
+      context.acknowledge_update("quantity", request_id: update.request_id,
+        revision: current.revision, decision: :applied, state: update.input,
+        result: "quantity changed")
+    end
+    # docs:end
+    context.get_task_state.state
   end
 
   def queue_health(queue)

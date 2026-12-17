@@ -6,6 +6,9 @@ Some tasks must wait for an event or a decision from another process. A signal w
 durable wait that ends when an application or an operator gives a JSON payload. While the task
 waits, no worker holds it. When the payload arrives, Workhorse resumes the task one time.
 
+A signal can give the handler a decision from another process. It does not record the handler's own decision.
+If the sender needs that decision and its result, see [task updates](137-task-updates.md) in the 1.5 preview.
+
 Open a [task that received a signal in the demo](https://demo.workhorse.run/production/tasks?type=demo.signal-wait&filter=completed).
 In **Task history**, look for **Waiting for signal** followed by **Signal received**.
 
@@ -233,9 +236,12 @@ If you call `waitForSignal` on a mailbox, TypeScript raises `SignalWaitConflictE
 `already waiting for delivery`. The worker retries an uncaught error up to `maxAttempts`.
 An uncaught conflict from `receiveSignal` fails the task without a retry.
 
+Task updates use a private mailbox. An ordinary signal cannot deliver or consume an update, even if the mailbox names match.
+Use distinct receive IDs for signals and updates on the same task. Both count toward the same inbox limit.
+
 Open a completed [payment in the demo](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment-inbox).
-Compare the send results with the updates. The ordinary signal finds no open wait.
-The inbox accepts both updates. The repeated authorization key adds no third update.
+Compare the send results with the signals. The ordinary signal finds no open wait.
+The inbox accepts both signals. The repeated authorization key adds no third signal.
 
 <picture>
   <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="../../site/public/diagrams/signal-inbox-narrow-dark.png">

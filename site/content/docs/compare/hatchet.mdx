@@ -201,8 +201,9 @@ await queue.sendSignal(
 ```
 
 `chargeCard` and `ship` must return JSON, because Workhorse stores each checkpoint result as JSON.
-In Hatchet, each child task has its own retries. In Workhorse, the task has one retry policy, and a
-retry runs the handler again from its entry. A Hatchet event goes to each waiting run that matches
+In Hatchet, each child task has its own retries. The Workhorse example uses ordinary checkpoints
+and a task retry policy. The 1.5 preview also lets a versioned full-tier handler
+[retry one checkpoint](/docs/checkpoint-retries). A Hatchet event goes to each waiting run that matches
 it. A Workhorse signal needs the task ID, so keep the ID that `enqueue` returns. If the status in
 the result of `sendSignal` is `not_waiting`, the handler has not called `waitForSignal` yet. Send
 the signal again later.

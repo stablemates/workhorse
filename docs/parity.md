@@ -302,8 +302,9 @@ an update. The dashboard and CLI can request cancellation but cannot terminate a
 Use whole milliseconds for portable delays. The TypeScript handler returns the registration
 position. The other handlers also report whether the registration already existed. Each SDK
 uses its own lease, conflict and input errors where available. A checkpoint permit after retry
-tracking starts raises SQLSTATE `0A000`. Do not overlap operations on the same checkpoint. Some
-SDKs share matching calls in one handler, while others refuse a second call with `in_flight`.
+tracking starts raises SQLSTATE `0A000`. Do not overlap operations on the same checkpoint.
+For a checkpoint retry, Python, the JVM and .NET share matching calls in one handler.
+TypeScript, Go, Rust and Ruby refuse a second start with `in_flight` while the first runs.
 All SDKs count the start before calling the operation. They do not retry a failed checkpoint
 save as an operation failure. On the last start, an operation failure keeps its original error.
 
@@ -327,9 +328,14 @@ panics and terminal handler errors. The JVM excludes `Error`. For wrapped errors
 replay conflicts, Go, Ruby and Rust can also recognize an SDK error in the cause chain. In Ruby the retry delay uses
 milliseconds, even though `sleep` uses seconds.
 
-Read published state and update receipts through the queue or client. Python calls the actor
-`requested_by` in `request_task_update`. Only a `delivered` update
-needs a decision. A replay can report `applied` or `rejected`. A missing row differs from a
+Read published state and update receipts through the queue or client. In Java, Kotlin and .NET,
+handlers also use the queue to read state. The other SDKs offer a handler context method.
+Python and Ruby take the input as the second argument of `request_task_update` and the actor
+as the `requested_by` keyword. .NET calls the actor `requestedBy`.
+
+Only a `delivered` update needs a decision. A replay can report `applied` or `rejected`.
+Go returns only an error from acknowledgement. Rust takes the new state in `TaskUpdateDecision::Apply`
+and returns the update status. The other SDKs return the decision. A missing row differs from a
 row that holds JSON null. For rejection, omit the new state. The database stores the receipt
 and the state change in one transaction. The request and termination statuses use strings in
 TypeScript and Python, named strings in Go, symbols in Ruby and enums in Rust, the JVM and .NET.

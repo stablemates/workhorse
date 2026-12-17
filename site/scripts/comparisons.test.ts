@@ -10,6 +10,7 @@ import {
   type ComparisonRow,
   cellText,
   comparisons,
+  groupChecks,
   hubCategories,
   hubMarkdown,
   hubRows,
@@ -233,9 +234,10 @@ function telemetryNoteErrors(
 /** The problems with one competitor cell, each prefixed with `where`. */
 function competitorCellErrors(
   cell: Cell,
-  kind: "status" | "text",
+  kind: ComparisonRow["kind"],
   version: string,
   where: string,
+  editionDocs?: string,
 ): string[] {
   const errors: string[] = [];
   if (kind === "status") {
@@ -250,8 +252,26 @@ function competitorCellErrors(
     errors.push(`${where}: a text cell cannot name a paid edition`);
   } else if (typeof cell.value !== "string" || cell.value.trim() === "") {
     errors.push(`${where}: a text cell needs a value`);
+  } else if (
+    kind === "mechanism" &&
+    (!cell.note || /^(?:unknown|none|not supported)$/i.test(cell.value.trim()))
+  ) {
+    errors.push(`${where}: name the documented mechanism and explain its scope`);
   }
   errors.push(...sourceErrors(cell.source, where));
+  if (cell.additionalSource !== undefined) {
+    const extra = String(cell.additionalSource);
+    const editionVersion = editionDocs?.match(
+      /^https:\/\/[\w.-]+\/docs\/\w+\/(\d+\.\d+\.\d+)\/$/,
+    )?.[1];
+    if (editionDocs && editionVersion && extra.startsWith(editionDocs)) {
+      if (!String(cell.note).includes(editionVersion)) {
+        errors.push(`${where}: the note must name edition version ${editionVersion}`);
+      }
+    } else {
+      errors.push(...sourceErrors(extra, `${where}.additionalSource`));
+    }
+  }
   if (typeof cell.version !== "string" || cell.version === "") {
     errors.push(`${where}: the cell names no competitor version`);
   } else if (cell.version !== version) {
@@ -569,7 +589,13 @@ describe("the comparison data", () => {
         const cell = product.cells[row.id];
         if (cell) {
           errors.push(
-            ...competitorCellErrors({ ...cell }, row.kind, product.version, where(row.id)),
+            ...competitorCellErrors(
+              { ...cell },
+              row.kind,
+              product.version,
+              where(row.id),
+              product.editionDocs,
+            ),
           );
         } else if (product.page === "published" || row.hub === true) {
           errors.push(`${where(row.id)}: missing`);
@@ -583,11 +609,76 @@ describe("the comparison data", () => {
       for (const row of ownRows) {
         if (rowIds.has(row.id)) errors.push(`${where(row.id)}: an own row reuses a core row id`);
         errors.push(
-          ...competitorCellErrors({ ...row.cell }, row.kind, product.version, where(row.id)),
+          ...competitorCellErrors(
+            { ...row.cell },
+            row.kind,
+            product.version,
+            where(row.id),
+            product.editionDocs,
+          ),
         );
       }
     }
     expect(errors).toEqual([]);
+  });
+
+  it("checks the product and version of additional edition documentation", () => {
+    const editionDocs = "https://example.org/docs/pro/3.2.1/";
+    const cell = {
+      value: "Job events",
+      note: "Example Pro 3.2.1 adds callbacks.",
+      version: "1.2.3",
+      source: "https://github.com/owner/repo/blob/v1.2.3/events.md",
+      additionalSource: `${editionDocs}callbacks`,
+      evidence: "job events and callbacks",
+    };
+    const errors = (entry: Cell) =>
+      competitorCellErrors(entry, "mechanism", cell.version, "cell", editionDocs);
+    expect(errors(cell)).toEqual([]);
+    expect(errors({ ...cell, note: "Example Pro adds callbacks." })).toHaveLength(1);
+    expect(
+      errors({ ...cell, additionalSource: "https://elsewhere.org/docs/pro/3.2.1/callbacks" }),
+    ).toHaveLength(1);
+  });
+
+  it("shows a separate check date for the lifecycle mechanisms and preserves their sources", () => {
+    const lifecycle = comparisons.groups.find((group) => group.id === "lifecycle");
+    expect(lifecycle?.checked).toMatch(isoDate);
+    const notice = groupChecks();
+    expect(notice).toContain(`${lifecycle?.title}: checked on `);
+    expect(hubMarkdown("https://example.com")).toContain(notice);
+    const rows = comparisons.rows.filter((row) => row.group === lifecycle?.id);
+    expect(rows.map((row) => row.id)).toEqual(
+      expect.arrayContaining([
+        "checkpoint-retry",
+        "compensation",
+        "published-state",
+        "acknowledged-updates",
+        "termination",
+        "handler-versioning",
+        "checkpoint-fork",
+        "replay-testing",
+        "child-cancellation",
+        "groups",
+        "continuation",
+        "inbox",
+      ]),
+    );
+    for (const product of comparisons.products.filter((entry) => entry.page === "published")) {
+      const markdown = productMarkdown(product, "https://example.com");
+      expect(markdown).toContain(notice);
+      for (const row of rows) {
+        const cell = product.cells[row.id];
+        const [page, fragment] = row.workhorse.page!.split("#");
+        expect(markdown).toContain(
+          `](https://example.com${page}.md${fragment ? `#${fragment}` : ""})`,
+        );
+        expect(markdown).toContain(`([source](${cell?.source}))`);
+      }
+      for (const source of rows.flatMap((row) => product.cells[row.id]?.additionalSource ?? [])) {
+        expect(markdown).toContain(`([additional source](${source}))`);
+      }
+    }
   });
 
   it("keeps ids, categories, and groups unique and known", () => {
@@ -727,7 +818,7 @@ describe("the comparison data", () => {
     const errors: string[] = [];
     for (const row of rows) {
       const cell = row.workhorse;
-      if (row.kind === "status") {
+      if (row.kind !== "text") {
         if (!("status" in cell)) {
           errors.push(`${row.id}: a status row needs a Workhorse status`);
           continue;
@@ -794,7 +885,11 @@ describe("the comparison data", () => {
       const checked = file.endsWith(".json")
         ? JSON.stringify(
             JSON.parse(text, (key: string, value: unknown) =>
-              key === "evidence" ? undefined : value,
+              key === "evidence" ||
+              key === "additionalSource" ||
+              (key === "source" && typeof value === "string" && value.startsWith("https://"))
+                ? undefined
+                : value,
             ),
           )
         : text.replaceAll("/docs/durable-execution", "");

@@ -29,11 +29,18 @@ start with the category of the product that you use now.
 Each section below compares one feature that often decides the choice. Open a section to see its
 table. The table has one row for Workhorse, then one row for each product, in the order of the
 three categories. Each cell links its source at the version after the product name. A product name
-is a link when the product has its own page. A product page has about 20 rows and tells you when
+is a link when the product has its own page. A product page shows the full table and tells you when
 the other product is the better choice.
 
 After the sections, a table for each category gives the version of each product and the date of the
-last check.
+last full check. A separate date applies to the task lifecycle rows.
+
+The **Task lifecycle** section compares how each product handles the same problem. A related
+operation is not always equivalent. For example, a retry of a job can repeat more work than
+a retry of one checkpoint. A request to cancel a task does not mean that the process has stopped.
+
+Only the operations marked **1.5 preview** require code from `main` instead of 1.4.2.
+See the [upgrade requirements](/docs/compatibility#upgrade-from-142-to-the-next-release).
 
 A cell describes the free edition of the product. If a paid edition or a managed service has more,
 the cell also names it and its status, for example "Partial; Supported with Sidekiq Enterprise".

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 1031" width="400" height="1031" role="img" aria-labelledby="task-states-narrow-dark-title task-states-narrow-dark-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 1087" width="400" height="1087" role="img" aria-labelledby="task-states-narrow-dark-title task-states-narrow-dark-desc">
 <title id="task-states-narrow-dark-title">Every lifecycle transition, grouped by the state that it leaves</title>
-<desc id="task-states-narrow-dark-desc">Enqueue creates a blocked task with a live prerequisite, a ready task when it is due, or a scheduled task in the future. A blocked task becomes ready or scheduled when its prerequisite succeeds after or before run_at. Blocked, scheduled, and ready tasks can be canceled immediately. Promote moves scheduled to ready, and a claim moves ready to active. An active task stays active on a heartbeat or a cancel request. It becomes canceled on an exact-fence acknowledgement or a requested lease expiry, scheduled on a named durable wait in the same attempt, ready or scheduled on fail or recover with a zero or positive delay, succeeded on complete, and failed on an exhausted fail or recovery.</desc>
+<desc id="task-states-narrow-dark-desc">Enqueue creates a blocked task with a live prerequisite, a ready task when it is due, or a scheduled task in the future. A blocked task becomes ready or scheduled when its prerequisite succeeds after or before run_at. Blocked, scheduled, and ready tasks can be canceled immediately. Promote moves scheduled to ready, and a claim moves ready to active. An active task stays active on a heartbeat or a cancel request. After a request, the worker can confirm cancellation or the lease can expire. Termination ends a full-tier task as canceled without waiting. A named durable wait keeps the same attempt. A retry makes the task ready or scheduled. Completion gives a succeeded outcome. If no retry remains, failure or recovery gives a failed outcome.</desc>
 <defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
-<rect width="400" height="1031" fill="#04080e"/>
+<rect width="400" height="1087" fill="#04080e"/>
 <text x="24" y="49" fill="#f2f4f5" font-size="9" font-family="Geist Mono">enqueue</text>
 <rect x="112" y="24" width="264" height="42" rx="6" fill="#04080e"/>
 <rect x="112" y="24" width="264" height="42" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
@@ -65,29 +65,34 @@
 <text x="244" y="673" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">exact-fence ack or requested lease expiry</text>
 <text x="24" y="721" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
 <rect x="112" y="696" width="264" height="42" rx="6" fill="#04080e"/>
-<rect x="112" y="696" width="264" height="42" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="244" y="715" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ scheduled</text>
-<text x="244" y="729" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">named durable wait, same attempt</text>
+<rect x="112" y="696" width="264" height="42" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="244" y="715" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ canceled</text>
+<text x="244" y="729" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">termination on the full tier</text>
 <text x="24" y="777" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
 <rect x="112" y="752" width="264" height="42" rx="6" fill="#04080e"/>
 <rect x="112" y="752" width="264" height="42" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="244" y="771" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ ready</text>
-<text x="244" y="785" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">fail/recover, zero delay</text>
+<text x="244" y="771" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ scheduled</text>
+<text x="244" y="785" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">named durable wait, same attempt</text>
 <text x="24" y="833" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
 <rect x="112" y="808" width="264" height="42" rx="6" fill="#04080e"/>
 <rect x="112" y="808" width="264" height="42" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="244" y="827" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ scheduled</text>
-<text x="244" y="841" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">fail/recover, positive delay</text>
+<text x="244" y="827" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ ready</text>
+<text x="244" y="841" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">fail/recover, zero delay</text>
 <text x="24" y="889" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
 <rect x="112" y="864" width="264" height="42" rx="6" fill="#04080e"/>
-<rect x="112" y="864" width="264" height="42" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
-<text x="244" y="883" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ succeeded</text>
-<text x="244" y="897" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">complete</text>
+<rect x="112" y="864" width="264" height="42" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="244" y="883" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ scheduled</text>
+<text x="244" y="897" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">fail/recover, positive delay</text>
 <text x="24" y="945" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
 <rect x="112" y="920" width="264" height="42" rx="6" fill="#04080e"/>
-<rect x="112" y="920" width="264" height="42" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
-<text x="244" y="939" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ failed</text>
-<text x="244" y="953" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">exhausted fail/recovery</text>
-<text x="24" y="984" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">Grouped by the state that each</text>
-<text x="24" y="999" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">transition leaves.</text>
+<rect x="112" y="920" width="264" height="42" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="244" y="939" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ succeeded</text>
+<text x="244" y="953" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">complete</text>
+<text x="24" y="1001" fill="#f2f4f5" font-size="9" font-family="Geist Mono">active</text>
+<rect x="112" y="976" width="264" height="42" rx="6" fill="#04080e"/>
+<rect x="112" y="976" width="264" height="42" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="244" y="995" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">→ failed</text>
+<text x="244" y="1009" fill="#ced1d4" font-size="9" font-family="Geist Mono" text-anchor="middle">exhausted fail/recovery</text>
+<text x="24" y="1040" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">Grouped by the state that each</text>
+<text x="24" y="1055" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">transition leaves.</text>
 </svg>

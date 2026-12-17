@@ -2,12 +2,15 @@
 
 <!-- scenario-names: provider.sync, providers -->
 
-If a handler throws an error, only that attempt fails. The task stays the same task. Workhorse
+If a handler throws a retryable error, only that attempt fails. The task stays the same task. Workhorse
 records the failure and checks the attempt budget. The attempt budget is the maximum number of
 attempts for a task. If attempts are left, Workhorse schedules another attempt. If no attempts are
 left, Workhorse writes a failed outcome.
 
 This guide tells when the next attempt starts, who selects the delay, and what a retry keeps.
+In the unreleased Workhorse 1.5, a [checkpoint retry](112-checkpoint-retries.md) repeats one
+operation in the same attempt. [Compensation](115-compensation.md) requests cleanup after a failed
+or canceled outcome, not between attempts.
 
 Open a [retried task in the demo](https://demo.workhorse.run/production/tasks?type=demo.retry-policy&filter=retried).
 **Retry scheduled** shows the delay. **Attempt history** shows the result of each attempt.

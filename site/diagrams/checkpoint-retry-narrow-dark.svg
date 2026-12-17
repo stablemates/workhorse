@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 328" width="360" height="328" role="img" aria-labelledby="checkpoint-retry-narrow-dark-title checkpoint-retry-narrow-dark-desc">
+<title id="checkpoint-retry-narrow-dark-title">One checkpoint, two starts</title>
+<desc id="checkpoint-retry-narrow-dark-desc">Workhorse counts each start before the operation. The first call fails. A timer releases the lease. After the timer expires, a new claim replays the handler in attempt 1. The second call succeeds.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="360" height="328" fill="#04080e"/>
+<text x="180" y="30" fill="#f2f4f5" font-size="18" font-family="Geist" font-weight="600" text-anchor="middle">One checkpoint, two starts</text>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="180" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Start 1 · attempt 1</text>
+<text x="180" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The stock request fails</text>
+<path d="M 180,124 V 145" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="148" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="148" width="336" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="180" y="180" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Wait for the retry timer</text>
+<text x="180" y="201" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">No worker holds the lease</text>
+<path d="M 180,220 V 241" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="244" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="244" width="336" height="72" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="180" y="276" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Start 2 · attempt 1</text>
+<text x="180" y="297" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">The stock request succeeds</text>
+</svg>

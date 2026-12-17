@@ -67,8 +67,8 @@ Trigger.dev is the better choice in these cases:
   checkpoint.
 - You deploy often while runs are in progress. A Trigger.dev run is
   [locked to the version that started it](https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/versioning.mdx#L23-L27),
-  so a new deploy does not change it. Workhorse gives two patterns in application code: a version
-  checkpoint, or one queue for each version.
+  so a new deploy does not change it. Workhorse can require a [handler version](/docs/handler-changes)
+  at enqueue. You deploy and keep workers that register that version.
 - Your frontend shows the progress of a run or streams the output of a model. Trigger.dev Realtime
   and its React hooks
   [subscribe to runs and receive their streams](https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/realtime/react-hooks/triggering.mdx#L18-L22).

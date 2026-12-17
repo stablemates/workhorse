@@ -446,6 +446,15 @@ SDK.
 | [Rate limits](/docs/rate-limits), [concurrency limits](/docs/concurrency-policies), and [priority](/docs/priority) | Applies one limit across all workers, and runs urgent tasks before ordinary tasks.   |
 | [Dashboard](/docs/dashboard) and [task history](/docs/queries)                                                     | Shows each task, its events, and its queue, in your server or as a standalone app.   |
 
+### Preview the changes in 1.5
+
+These operations are on `main`, not in 1.4.2. Check the [upgrade requirements](/docs/compatibility#upgrade-from-142-to-the-next-release) first.
+
+- [Retry one checkpoint](/docs/checkpoint-retries) without starting a new task attempt.
+- [Register compensation](/docs/compensation) before an operation that can need cleanup.
+- [Publish state and accept updates](/docs/task-updates) so the caller can read the decision after a lost reply.
+- [Terminate a task](/docs/cancellation) when an operator cannot wait for the handler to stop.
+
 ## Decide if Workhorse fits your application
 
 Workhorse fits an application that meets these conditions:

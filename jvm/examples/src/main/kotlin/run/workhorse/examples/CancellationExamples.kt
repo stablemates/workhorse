@@ -3,11 +3,15 @@ package run.workhorse.examples
 import java.time.Duration
 import java.util.UUID
 import javax.sql.DataSource
+import run.workhorse.Admin
+import run.workhorse.AdminAudit
 import run.workhorse.CancelResult
 import run.workhorse.CancellationToken
 import run.workhorse.Queue
+import run.workhorse.TerminationStatus
 import run.workhorse.Worker
 import run.workhorse.kotlin.cancelSuspend
+import run.workhorse.kotlin.terminateTaskSuspend
 import run.workhorse.kotlin.workhorseWorker
 
 /** The file store of the Kotlin cancellation snippets. */
@@ -29,6 +33,17 @@ class CancellationKotlinExamples(
       queue.cancelSuspend(taskId, requestedBy = actor.email, reason = "customer withdrew the order")
     // docs:end
     return result
+  }
+
+  suspend fun terminate(admin: Admin, taskId: UUID): TerminationStatus {
+    // docs:start kotlin-cancellation-terminate
+    val status =
+      admin.terminateTaskSuspend(
+        taskId,
+        AdminAudit("ops@example.com", "upload did not stop", "incident-77"),
+      )
+    // docs:end
+    return status
   }
 
   /** A worker on [queueName] whose `order.upload` handler obeys the cancellation. */

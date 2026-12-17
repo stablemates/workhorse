@@ -37,7 +37,7 @@ Each cell links its source. A Workhorse cell links the page that explains the fe
 BullMQ is the better choice in these cases:
 
 - You already run Redis, and your application has no PostgreSQL database.
-- Your workers are in Elixir or .NET, or your producers are in PHP.
+- Your workers are in Elixir, or your producers are in PHP. Both products have .NET workers.
 - You want groups that run jobs in round-robin order, with limits for each group, and BullMQ Pro is
   acceptable.
 - Your application does not need the task and its data to commit together.

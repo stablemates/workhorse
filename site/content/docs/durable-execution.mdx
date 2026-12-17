@@ -13,6 +13,9 @@ the same task. On a replay, each checkpoint returns its stored result, and each 
 Durable execution needs a full-tier queue. A [fast-tier queue](/docs/fast-tier) rejects checkpoints
 and waits.
 
+In the 1.5 preview, a versioned handler can [retry one checkpoint](/docs/checkpoint-retries) or
+[register cleanup](/docs/compensation) before the operation. Do not mix checkpoint retries and permits on one task.
+
 ## Keep finished work with a checkpoint
 
 **Example.** An order handler charges a card and then creates a shipment.
@@ -827,6 +830,10 @@ time. If the caller must read the final result from the first task, use a wait i
 
 Receive the expected inbox signals first. An unassigned signal prevents continuation. Do not
 retry a send on the new task. It has its own keys and can accept the same signal again.
+
+In the 1.5 preview, a compensation source or cleanup task cannot continue as new.
+Finish each checkpoint retry and decide each [task update](/docs/task-updates) before continuation.
+The next task has no published state, receipts or checkpoint retry counts.
 
 <details>
 <summary>Reference: continuation</summary>

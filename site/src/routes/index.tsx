@@ -108,10 +108,17 @@ const features: readonly Feature[] = [
     title: "Crash mid-task. Finish anyway.",
     lede: (
       <>
-        Wrap each completed stage in a named <code>checkpoint</code>. When a retry or restart runs
-        the handler again, completed checkpoints return their stored result instead of re-executing.
-        Use a provider idempotency key for external effects: a crash can happen after the charge
-        succeeds but before its checkpoint is saved.
+        A named <code>checkpoint</code> returns its saved result when the handler runs again. Use a
+        provider key in case a charge succeeds before the worker saves the result. In the 1.5
+        preview, you can{" "}
+        <a href="/docs/checkpoint-retries" className="wh-link-underline">
+          retry one operation
+        </a>{" "}
+        or{" "}
+        <a href="/docs/compensation" className="wh-link-underline">
+          register cleanup
+        </a>{" "}
+        before it starts.
       </>
     ),
     file: "invoice.ts",
@@ -273,11 +280,15 @@ const features: readonly Feature[] = [
     lede: (
       <>
         Release the worker slot until a service replies or an operator approves a request. For
-        updates that can arrive before the handler starts, give a versioned task a{" "}
+        messages that can arrive before the handler starts, give a versioned task a{" "}
         <a href="/docs/signals#receive-more-than-one-signal" className="wh-link-underline">
           signal inbox
         </a>
-        . The handler reads signals in order. Each receive ID returns the same signal on replay.
+        . Need a decision? In the 1.5 preview, a handler can{" "}
+        <a href="/docs/task-updates" className="wh-link-underline">
+          publish state and answer an update
+        </a>
+        . The caller can read the receipt again after a lost reply.
       </>
     ),
     file: "approval.ts",
@@ -309,9 +320,9 @@ const features: readonly Feature[] = [
     title: "Cancel work that is already running.",
     lede: (
       <>
-        Every handler gets a cancellation primitive: <code>AbortSignal</code>,{" "}
-        <code>CancellationToken</code>, or <code>context.Context</code>. Cancel requests, deadlines,
-        and execution timeouts all arrive through it, so one check covers all three.
+        Ask the handler to stop at a safe point. In the 1.5 preview, an operator can also terminate
+        a full-tier task without waiting for the handler. Workhorse refuses later writes from that
+        handler. It cannot stop the process or undo an external call.
       </>
     ),
     file: "export.ts",
