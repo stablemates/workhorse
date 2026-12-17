@@ -232,9 +232,10 @@ try {
   // 3. Set the bound to the measured size times 1.25.
   const llmsFullText = await (await fetch(`${baseUrl}/llms-full.txt`)).text();
   const llmsFullBytes = Buffer.byteLength(llmsFullText, "utf8");
-  if (llmsFullBytes > 1_586_665) {
+  const baseline = { pages: 76, bytes: 1_616_163 };
+  if (llmsFullBytes > Math.floor(baseline.bytes * 1.25)) {
     throw new Error(
-      `llms-full.txt grew to ${llmsFullBytes} bytes, well past its 1269332-byte shape`,
+      `llms-full.txt grew to ${llmsFullBytes} bytes, well past its ${baseline.pages}-page, ${baseline.bytes}-byte shape`,
     );
   }
   // ADR 0104 keeps the comparison pages out of the full file. Each comparison page adds tables
