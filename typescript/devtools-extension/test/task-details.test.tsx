@@ -3,10 +3,12 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { ActionFilter } from "../entrypoints/panel/action-filter.js";
 import { TaskButton, TaskDetails } from "../entrypoints/panel/task-details.js";
 import type { HistoryRead, Panel } from "../src/controller.js";
 import type { Links } from "../src/links.js";
 import type { Snapshot } from "../src/protocol.js";
+import { filtered } from "../src/recording.js";
 
 const task: Snapshot["tasks"][number] = {
   id: crypto.randomUUID(),
@@ -117,20 +119,105 @@ describe("attempt waterfall", () => {
   });
 });
 
+function mount() {
+  const browser = new Window();
+  vi.stubGlobal("window", browser);
+  vi.stubGlobal("document", browser.document);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  onTestFinished(async () => {
+    await act(() => root.unmount());
+    vi.unstubAllGlobals();
+    await browser.happyDOM.close();
+  });
+  return { root, container };
+}
+
+describe("app action filter", () => {
+  const other = { ...task, id: crypto.randomUUID(), type: "ship" };
+  const outside = crypto.randomUUID();
+  const snapshot = { tasks: [other, task], next: null };
+  const click = { type: "click", action: 2, request: 1 } as const;
+  const submit = { type: "submit", action: 1, request: 1 } as const;
+  const links: Links = {
+    status: "active",
+    limited: false,
+    pending: 0,
+    thisTab: true,
+    actionFilter: "click 2",
+    outcomes: new Map([task.id, other.id, outside].map((id) => [id, new Set(["accepted"])])),
+    actions: new Map([
+      [other.id, [{ action: click, outcome: "accepted" }]],
+      [
+        task.id,
+        [
+          { action: click, outcome: "accepted" },
+          { action: { ...click, request: 2 }, outcome: "replayed" },
+          { action: submit, outcome: "replaced" },
+          { outcome: "replayed" },
+        ],
+      ],
+      [outside, [{ action: { ...click, action: 3 }, outcome: "accepted" }]],
+    ]),
+  };
+
+  it("counts tasks before search, keeps other outcomes and retains an empty option", async () => {
+    const { root, container } = mount();
+    const change = vi.fn<(label: string) => void>();
+    const result = filtered(snapshot, "receipt", links);
+    expect(result).toMatchObject({ rows: [task], total: 2, linked: 2 });
+    expect(render({}, links)).toContain("submit 1 → request 1 → replaced");
+    const show = (groups: NonNullable<typeof result.groups>, disabled: boolean) =>
+      act(() =>
+        root.render(
+          <ActionFilter
+            selected={links.actionFilter}
+            groups={groups}
+            disabled={disabled}
+            onChange={change}
+          />,
+        ),
+      );
+    await show(result.groups!, false);
+    const select = container.querySelector("select")!;
+    expect(select.closest("label")?.textContent).toContain("App action");
+    expect(select.value).toBe("click 2");
+    expect([...select.options].map((option) => option.textContent)).toEqual([
+      "All actions",
+      "submit 1 · 1 task",
+      "click 2 · 2 tasks",
+      "Unknown action · 1 task",
+    ]);
+    await act(() => {
+      select.value = "submit 1";
+      select.dispatchEvent(new window.Event("change", { bubbles: true }));
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith("submit 1");
+    await show(new Map(), true);
+    expect(select.disabled).toBe(true);
+    expect(select.value).toBe("click 2");
+    expect(select.selectedOptions[0]?.textContent).toBe("click 2 · 0 tasks");
+  });
+
+  it("does not widen a selected action when records leave the sample", () => {
+    for (const change of [
+      { actions: undefined },
+      { actionFilter: "click 3" },
+      { actions: new Map() },
+      { outcomes: new Map() },
+    ]) {
+      expect(filtered(snapshot, "", { ...links, ...change })).toMatchObject({ rows: [], total: 0 });
+    }
+    expect(filtered(snapshot, "", { ...links, thisTab: false }).groups).toBeUndefined();
+    expect(filtered(snapshot, "", { ...links, actions: undefined }).groups).toBeUndefined();
+  });
+});
+
 describe("task details", () => {
   it("handles Escape before DevTools and drops the selection when the row disappears", async () => {
-    const browser = new Window();
-    vi.stubGlobal("window", browser);
-    vi.stubGlobal("document", browser.document);
-    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-    const container = document.createElement("div");
-    document.body.append(container);
-    const root = createRoot(container);
-    onTestFinished(async () => {
-      await act(() => root.unmount());
-      vi.unstubAllGlobals();
-      await browser.happyDOM.close();
-    });
+    const { root, container } = mount();
     const forward = vi.fn<(event: KeyboardEvent) => void>((event) => event.preventDefault());
     document.addEventListener("keydown", forward);
     const show = (state: string) =>

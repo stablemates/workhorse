@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { HistoryRead, Panel } from "../../src/controller.js";
-import type { Links } from "../../src/links.js";
+import { actionLabel, type Links } from "../../src/links.js";
 import type { Snapshot } from "../../src/protocol.js";
 import { AttemptWaterfall } from "./attempt-waterfall.js";
 
@@ -18,8 +18,8 @@ export function Outcomes({ links, id }: { links: Links; id: string }) {
   return (
     links.actions.get(id)?.map(({ action, outcome }, index) => (
       <div key={index}>
-        {action ? `${action.type} ${action.action} → request ${action.request}` : "Unknown action"}{" "}
-        → {outcome}
+        {actionLabel(action)}
+        {action && ` → request ${action.request}`} → {outcome}
       </div>
     )) ?? "Not linked"
   );

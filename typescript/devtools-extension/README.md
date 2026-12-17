@@ -84,7 +84,13 @@ The server shows the option only if it has an adapter key. The page and the adap
 1. Start a task recording. Check the exact origin. Select **Link requests** to share temporary IDs with the page. Select **Link with actions** instead to also receive action labels from the app.
 2. Send requests through the browser helper. Only requests to the same origin that reject redirects can receive an ID.
 3. Select **This tab** for sampled tasks with a matching ID and an authorized report. Select **All tasks** to see the full sample.
-4. Select **Stop and clear links** to discard the links without stopping the task recording.
+4. With **Link with actions**, select an **App action** in **This tab** to see tasks from its requests.
+5. Select **Stop and clear links** to discard the links without stopping the task recording.
+
+Each action count includes each matching task in the sample once, before the text filter. A task can match several actions.
+The row shows all verified request outcomes for that task. **Unknown action** includes requests without a confirmed label.
+If the last match disappears, the selected action stays at zero tasks. Select **All actions** to remove the filter.
+Pause keeps the filter. **All tasks**, navigation and new links clear it. An export includes only visible tasks, not the action label.
 
 Only `accepted` identifies a new task. A replay or replacement can link an existing task. **Link requests** shows distinct outcomes, not the number of requests.
 Task metadata comes from the approved queues. Links do not add tasks to the sample. Missing links do not prove that a request created no tasks.

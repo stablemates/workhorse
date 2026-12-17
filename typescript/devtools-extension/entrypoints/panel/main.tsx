@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import type { HistoryRead, Panel, PanelView } from "../../src/controller.js";
 import type { Snapshot } from "../../src/protocol.js";
 import { filtered, type Recording } from "../../src/recording.js";
+import { ActionFilter } from "./action-filter.js";
 import { Outcomes, TaskButton } from "./task-details.js";
 
 function download(json: string) {
@@ -124,9 +125,7 @@ function Tasks({
   if (!snapshot) return null;
   const links = recording?.links;
   const showLinks = links?.status === "active" || links?.status === "stopped";
-  const rows = filtered(snapshot, filter, links);
-  const linked = links ? snapshot.tasks.filter((task) => links.outcomes.has(task.id)).length : 0;
-  const total = links?.thisTab ? linked : snapshot.tasks.length;
+  const { rows, linked, total, groups } = filtered(snapshot, filter, links);
   return (
     <section aria-label={links?.thisTab ? "This tab" : "All tasks"}>
       {showLinks && (
@@ -164,6 +163,14 @@ function Tasks({
         </>
       )}
       <div className="tools">
+        {showLinks && groups && (
+          <ActionFilter
+            selected={links.actionFilter}
+            groups={groups}
+            disabled={recording?.status === "exporting"}
+            onChange={api.filterAction}
+          />
+        )}
         <input
           type="search"
           aria-label="Filter tasks"
@@ -235,11 +242,13 @@ function Tasks({
       </div>
       {!rows.length && (
         <p>
-          {links?.thisTab && !linked
-            ? "No linked tasks in this sample."
-            : snapshot.tasks.length
-              ? "No tasks match this filter."
-              : "No tasks in the approved queues."}
+          {links?.actionFilter && !total
+            ? `No tasks match “${links.actionFilter}” in this sample.`
+            : links?.thisTab && !linked
+              ? "No linked tasks in this sample."
+              : snapshot.tasks.length
+                ? "No tasks match this filter."
+                : "No tasks in the approved queues."}
         </p>
       )}
       <p>

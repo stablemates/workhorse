@@ -30,6 +30,11 @@ export interface Links {
   outcomes: Map<string, Set<string>>;
   actions?: Map<string, { action?: Action; outcome: string }[]>;
   thisTab: boolean;
+  actionFilter?: string;
+}
+
+export function actionLabel(action?: Action) {
+  return action ? `${action.type} ${action.action}` : "Unknown action";
 }
 
 function exchange(origin: string, documentId?: string, ids?: string[] | null, capture?: string) {
@@ -51,7 +56,7 @@ export async function linkRequests(
   client: Client,
   signal: AbortSignal,
   includeActions: boolean,
-  publish: (state: Omit<Links, "thisTab">) => void,
+  publish: (state: Omit<Links, "thisTab" | "actionFilter">) => void,
 ) {
   const origin = client.tabOrigin;
   const installed = z.uuidv4().safeParse(await exchange(origin).catch(() => null));

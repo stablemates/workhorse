@@ -277,6 +277,111 @@ async function linking(legacy = false) {
 }
 
 describe("request links", () => {
+  it("exports distinct tasks for an app action and the text filter without exporting links", async () => {
+    const { panel, links, pool, consumed, actions, updates, send, epoch, calls } = await linking();
+    const other = { ...row, id: crypto.randomUUID(), type: "ship" };
+    const unrelated = { ...row, id: crypto.randomUUID(), type: "archive" };
+    send(frame(epoch, "upsert", { sequence: 1, task: other }));
+    send(frame(epoch, "upsert", { sequence: 2, task: unrelated }));
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    consumed.push(...pool.splice(0));
+    const click = { type: "click", action: 1, request: 1 };
+    actions.push(
+      click,
+      { ...click, request: 2 },
+      { ...click, type: "submit" },
+      { ...click, action: 4 },
+    );
+    const matches = [[row], [row, other], [unrelated], [other]];
+    links.mockImplementationOnce(async (ids) =>
+      Response.json({
+        requests: ids.map((requestId, index) => ({
+          requestId,
+          state: index === 3 ? "limited" : "reported",
+          matches: matches[index]!.map(({ id }) => ({ taskId: id, outcome: "replayed" })),
+        })),
+      }),
+    );
+    await tick();
+    const before = calls.length;
+    panel.filterAction("click 1");
+    expect(updates.at(-1)).toMatchObject({ recording: { links: { thisTab: false } } });
+    panel.thisTab(true);
+    panel.filterAction("click 1");
+    panel.filterAction("click 99");
+    expect(calls).toHaveLength(before);
+    await tick();
+    panel.pause();
+    expect(updates.at(-1)).toMatchObject({
+      recording: { links: { status: "stopped", actionFilter: "click 1" } },
+    });
+    const saved = vi.fn<(json: string) => void>();
+    const exported = async (filter = "") => {
+      saved.mockClear();
+      const writing = panel.exportRows(filter, saved);
+      panel.filterAction("");
+      panel.thisTab(false);
+      await writing;
+      const data = saved.mock.calls[0]![0];
+      expect(data).not.toMatch(/action|click|submit|requestId|replayed/i);
+      return JSON.parse(data).tasks;
+    };
+    expect(await exported()).toEqual([other, row]);
+    expect(await exported("RECEIPT")).toEqual([row]);
+    panel.filterAction("Unknown action");
+    expect(await exported()).toEqual([other]);
+    panel.filterAction("submit 1");
+    expect(await exported()).toEqual([unrelated]);
+    panel.filterAction("");
+    expect(await exported()).toEqual([unrelated, other, row]);
+    panel.filterAction("submit 1");
+    panel.thisTab(false);
+    expect(updates.at(-1)).toMatchObject({
+      recording: { links: { thisTab: false, actionFilter: undefined } },
+    });
+    expect(await exported()).toEqual([unrelated, other, row]);
+    panel.disconnect();
+  });
+
+  it("keeps an empty selection when a match disappears and drops it with the links", async () => {
+    const { panel, pool, actions, consumed, updates, send, epoch } = await linking();
+    panel.link(true);
+    await vi.waitFor(() => expect(pool).toHaveLength(4));
+    const other = { ...row, id: crypto.randomUUID() };
+    send(frame(epoch, "upsert", { sequence: 1, task: other }));
+    consumed.push(pool.shift()!);
+    actions.push({ type: "click", action: 1, request: 1 });
+    await tick();
+    panel.thisTab(true);
+    panel.filterAction("click 1");
+    send(frame(epoch, "remove", { sequence: 2, id: row.id }));
+    await tick();
+    expect(updates.at(-1)).toMatchObject({
+      snapshot: { tasks: [other] },
+      recording: { links: { actionFilter: "click 1" } },
+    });
+    panel.pause();
+    const saved = vi.fn<(json: string) => void>();
+    await panel.exportRows("", saved);
+    expect(saved).not.toHaveBeenCalled();
+    panel.start();
+    expect(updates.at(-1)).toMatchObject({ recording: { links: { actionFilter: "click 1" } } });
+    const next = crypto.randomUUID();
+    await tick();
+    send(ready(next) + frame(next, "snapshot", { tasks: [row] }));
+    await tick();
+    expect(updates.at(-1)).toMatchObject({
+      recording: { status: "live", links: { actionFilter: "click 1" } },
+    });
+    panel.unlink();
+    panel.link(true);
+    await tick();
+    expect(updates.at(-1)).toMatchObject({ recording: { links: { thisTab: false } } });
+    expect(updates.at(-1)).not.toHaveProperty("recording.links.actionFilter");
+    panel.disconnect();
+  });
+
   it("shows actions only for verified matches, even when reports arrive out of order", async () => {
     const { panel, links, pool, consumed, actions, captures, updates } = await linking();
     panel.link(true);
