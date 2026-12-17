@@ -338,6 +338,28 @@ describe("task redrive detail", () => {
   });
 });
 
+async function taskPage(task: DashboardTaskDetail, client: DashboardClient) {
+  const { TaskDetailPage } = await import("./pages/task-detail.js");
+  const { DashboardClientContext } = await import("./core.js");
+  return createElement(
+    MantineProvider,
+    null,
+    createElement(
+      DashboardClientContext.Provider,
+      { value: client },
+      createElement(TaskDetailPage, {
+        auditActor: "",
+        task,
+        host: {
+          taskLinkHref: (id: string) => `/task?id=${id}`,
+        } as import("./pages/task-detail.js").TaskDetailHost,
+        tasksHref: "/tasks",
+        followLink: () => undefined,
+      }),
+    ),
+  );
+}
+
 describe("task child detail", () => {
   const unjoined = {
     records: [
@@ -394,32 +416,10 @@ describe("task child detail", () => {
     } as unknown as DashboardTaskDetail;
   }
 
-  async function taskPage(rootId: string, children: string[], client: DashboardClient) {
-    const { TaskDetailPage } = await import("./pages/task-detail.js");
-    const { DashboardClientContext } = await import("./core.js");
-    return createElement(
-      MantineProvider,
-      null,
-      createElement(
-        DashboardClientContext.Provider,
-        { value: client },
-        createElement(TaskDetailPage, {
-          auditActor: "",
-          task: pageTask(rootId, children),
-          host: {
-            taskLinkHref: (id: string) => `/task?id=${id}`,
-          } as import("./pages/task-detail.js").TaskDetailHost,
-          tasksHref: "/tasks",
-          followLink: () => undefined,
-        }),
-      ),
-    );
-  }
-
   it("shows indicators, claim budget and execution tree in order on the task page", async () => {
     const page = document.createElement("div");
     page.innerHTML = renderToStaticMarkup(
-      await taskPage("checkout", ["receipt"], {} as DashboardClient),
+      await taskPage(pageTask("checkout", ["receipt"]), {} as DashboardClient),
     );
     const headings = Array.from(page.querySelectorAll("h3")).filter((heading) =>
       ["Indicators", "Claim budget", "Execution tree"].includes(heading.textContent ?? ""),
@@ -437,6 +437,102 @@ describe("task child detail", () => {
     expect(budget.textContent).toContain("catalog-pages");
     expect(tree.textContent).not.toContain("catalog-pages");
     expect(tree.querySelector('button[aria-label="Expand receipt"]')).not.toBeNull();
+  });
+
+  it("keeps task identity outside the settings and the queue policy beside them", async () => {
+    const task = pageTask("checkout", []);
+    task.identity.concurrencyKey = "customer-northwind";
+    task.identity.priority = -4;
+    const page = document.createElement("div");
+    page.innerHTML = renderToStaticMarkup(await taskPage(task, {} as DashboardClient));
+    const overview = page.querySelector(".task-overview")!;
+    const settings = overview.querySelector(".task-overview__settings")!;
+    expect(overview.querySelector('[aria-label="Copy task id"]')).not.toBeNull();
+    expect(settings.querySelector('[aria-label="Copy task id"]')).toBeNull();
+    expect(settings.firstElementChild!.textContent).toContain("Default backoff");
+    expect(settings.firstElementChild!.textContent).toContain("-4");
+    expect(settings.firstElementChild!.textContent).toContain("None set");
+    for (const label of ["Priority", "Time limits"]) {
+      const help = settings.querySelector(`button[aria-label^="${label}:"]`)!;
+      expect(help.parentElement!.firstElementChild!.textContent).toBe(label);
+      expect(help.classList.contains("task-drawer__help")).toBe(false);
+    }
+    expect(settings.lastElementChild!.textContent).toContain("customer-northwind");
+    expect(settings.lastElementChild!.textContent).toContain("queue policy now");
+  });
+
+  it.each([5, 6, 20, 21])("chooses row detail and pagination for %i children", async (count) => {
+    const task = pageTask(
+      "parent-task",
+      Array.from({ length: count }, (_, index) => `item-${index}`),
+    );
+    const page = document.createElement("div");
+    page.innerHTML = await renderChild(task.childLineage);
+    expect(page.querySelectorAll(".execution-tree__row")).toHaveLength(
+      count > 20 ? 5 : Math.min(count, 10),
+    );
+    expect(page.textContent!.includes("orders.item-0")).toBe(count <= 5);
+    expect(Boolean(page.querySelector('input[type="search"]'))).toBe(count > 20);
+    expect(page.querySelector('[aria-label="Expand item-0"]')!.textContent).toBe("");
+  });
+
+  it("filters all available children without reading tasks or changing the join count", async ({
+    onTestFinished,
+  }) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    onTestFinished(async () => {
+      await act(() => root.unmount());
+      vi.unstubAllGlobals();
+    });
+    const task = pageTask(
+      "checkout",
+      Array.from({ length: 21 }, (_, index) => `item-${index}`),
+    );
+    task.childLineage.truncated = true;
+    Object.assign(task.childLineage.records[20]!, {
+      type: "orders.authorize",
+      childTaskId: "payment-id",
+      joinedAt: unjoined.records[0]!.createdAt,
+      outcomeState: "failed",
+    });
+    const taskDetail = vi.fn<DashboardClient["taskDetail"]>();
+    const page = await taskPage(task, { taskDetail } as unknown as DashboardClient);
+    await act(() => root.render(page));
+    const tree = container.querySelector(".execution-tree")!;
+    const click = (label: string) =>
+      act(() =>
+        Array.from(tree.querySelectorAll("button"))
+          .find((button) => button.textContent === label)!
+          .click(),
+      );
+    const input = tree.querySelector("input")!;
+    const search = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          input,
+          value,
+        );
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await click("Next");
+    expect(tree.textContent).toContain("item-5");
+    await click("Failed 1");
+    expect(tree.textContent).toContain("item-20");
+    expect(tree.textContent).toContain("1 of 21 children joined in this list");
+    expect(tree.textContent).not.toContain("item-5");
+    await search("item-4");
+    expect(tree.textContent).toContain("No children match");
+    await click("No outcome 1");
+    expect(tree.textContent).toContain("item-4");
+    await click("All 1");
+    for (const query of ["AUTHORIZE", "payment-id"]) {
+      await search(query);
+      expect(tree.querySelectorAll("li")).toHaveLength(1);
+      expect(tree.textContent).toContain("item-20");
+    }
+    expect(taskDetail).not.toHaveBeenCalled();
   });
 
   it("reopens cached children, pages locally and isolates pending reads by root", async ({
@@ -461,7 +557,7 @@ describe("task child detail", () => {
     });
     const client = { taskDetail } as unknown as DashboardClient;
     const show = async (id: string, children: string[]) => {
-      const page = await taskPage(id, children, client);
+      const page = await taskPage(pageTask(id, children), client);
       await act(() => root.render(page));
     };
     const tree = () => container.querySelector(".execution-tree")!;
@@ -481,6 +577,7 @@ describe("task child detail", () => {
     ]);
     expect(taskDetail).not.toHaveBeenCalled();
     await click("Expand payment");
+    expect(tree().textContent).toContain("orders.payment");
     expect(tree().textContent).toContain("receipt");
     await click("Collapse payment");
     expect(tree().textContent).not.toContain("receipt");

@@ -11,7 +11,7 @@ import { CopyTaskDetailsButton } from "../components/copy-task-details.js";
 import { ResizableTaskDrawer } from "../components/resizable-task-drawer.js";
 import { StatusLabel } from "../status-badge.js";
 import { formatClock, formatDuration, formatExact, formatRelative } from "../preferences.js";
-import { DrawerSection, lastTaskWorker, MetaRow } from "../components/task-detail-overview.js";
+import { DrawerSection, lastTaskWorker } from "../components/task-detail-overview.js";
 import { TaskSequence } from "../components/task-sequence.js";
 import {
   BatchExecutions,
@@ -196,44 +196,41 @@ function TaskDetailContent({
   const features = taskFeatures(task);
   return (
     <Stack gap="xl">
-      {/* The overview answers "what task is this, and under which rules does it run?" as one
-          aligned label/value grid, so every policy and limit reads from the same column instead
-          of each line wrapping at its own offset. */}
-      <Box component="section" aria-labelledby={taskOverviewHeadingId}>
-        <Group justify="space-between" align="flex-start" wrap="nowrap" gap="sm">
-          <Box style={{ minWidth: 0, flex: 1 }}>
-            <Group gap="xs" wrap="nowrap" align="center">
-              <Text
-                id={taskOverviewHeadingId}
-                component={headingComponent}
-                // Focus target when an action removes the control that held focus. It takes
-                // focus from a script only, so it does not join the tab order.
-                tabIndex={-1}
-                fw={700}
-                size="lg"
-                my={0}
-                style={{ minWidth: 0, overflowWrap: "anywhere" }}
-              >
-                {task.identity.type}
-              </Text>
-              <TaskDetailActions
-                key={task.identity.id}
-                task={task}
-                host={host}
-                auditActor={auditActor}
-              />
-              {taskPageHref ? (
-                <OpenInNewWindowButton
-                  href={taskPageHref(task.identity.id)}
-                  label={`Open task ${task.identity.id} in a new window`}
-                />
-              ) : null}
-            </Group>
-            <Text c="dimmed" size="xs" title={formatExact(task.identity.createdAt)}>
-              Queue {task.identity.queue} · created {formatRelative(task.identity.createdAt)}
-            </Text>
-          </Box>
+      <Box component="section" aria-labelledby={taskOverviewHeadingId} className="task-overview">
+        <Group gap="xs">
+          <Text
+            id={taskOverviewHeadingId}
+            component={headingComponent}
+            // Focus target when an action removes the control that held focus. It takes
+            // focus from a script only, so it does not join the tab order.
+            tabIndex={-1}
+            fw={700}
+            size="lg"
+            my={0}
+          >
+            {task.identity.type}
+          </Text>
           <StatusLabel state={task.identity.state} />
+          <Group gap={4} ml="auto" wrap="nowrap">
+            <TaskDetailActions
+              key={task.identity.id}
+              task={task}
+              host={host}
+              auditActor={auditActor}
+            />
+            {taskPageHref ? (
+              <OpenInNewWindowButton
+                href={taskPageHref(task.identity.id)}
+                label={`Open task ${task.identity.id} in a new window`}
+              />
+            ) : null}
+          </Group>
+        </Group>
+        <Group gap="xs" mt={4}>
+          <Text c="dimmed" size="xs" title={formatExact(task.identity.createdAt)}>
+            Queue {task.identity.queue} · created {formatRelative(task.identity.createdAt)}
+          </Text>
+          <TaskIdChip id={task.identity.id} />
         </Group>
         {task.tags && task.tags.length > 0 ? (
           <Box mt="xs">
@@ -241,21 +238,27 @@ function TaskDetailContent({
           </Box>
         ) : null}
         <Stack gap={6} mt="md">
-          <MetaRow label="Task id">
-            <TaskIdChip id={task.identity.id} />
-          </MetaRow>
-          <MetaRow label="Priority">
-            <Badge size="xs" variant="light" color="orange" tt="none">
-              {task.identity.priority}
-            </Badge>
-            <HelpButton
-              label="Priority"
-              help="Higher values are claimed first; equal values keep FIFO order."
-            />
-          </MetaRow>
-          <RetryPolicyLine task={task} />
-          <TimingPolicyLine task={task} />
-          <ConcurrencyPolicyLine task={task} />
+          <Box className="task-overview__settings">
+            <Stack gap="xs">
+              <RetryPolicyLine task={task} />
+              <Group gap="md" style={{ rowGap: 4 }}>
+                <Group gap={4}>
+                  <Text c="dimmed" size="xs">
+                    Priority
+                  </Text>
+                  <Text size="xs" fw={600}>
+                    {task.identity.priority}
+                  </Text>
+                  <HelpButton
+                    label="Priority"
+                    help="Higher values are claimed first; equal values keep FIFO order."
+                  />
+                </Group>
+                <TimingPolicyLine task={task} />
+              </Group>
+            </Stack>
+            <ConcurrencyPolicyLine task={task} />
+          </Box>
           <CheckpointPermitLine task={task} />
           <DependencyLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />
           <RedriveLine task={task} taskLinkHref={taskLinkHref} onOpenTask={onOpenTask} />

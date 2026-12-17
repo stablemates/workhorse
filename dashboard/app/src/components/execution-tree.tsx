@@ -1,4 +1,4 @@
-import { Button, Group, Stack, Text } from "@mantine/core";
+import { ActionIcon, Button, Group, Stack, Text, TextInput } from "@mantine/core";
 import { CaretDown, CaretRight } from "@phosphor-icons/react";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import type { DashboardTaskDetail } from "@stablemates/workhorse-dashboard-server/wire";
@@ -7,7 +7,6 @@ import {
   createExecutionTree,
   executionDepth,
   executionNode,
-  executionPageSize,
   executionReadLimit,
   type ExecutionNode,
 } from "../execution-tree.js";
@@ -88,16 +87,8 @@ interface BranchContext {
 }
 
 function Branch({ node, ...context }: BranchContext & { node: ExecutionNode }) {
-  const [open, setOpen] = useState<string | null>(null);
-  const [page, setPage] = useState(0);
   const { children, blocked, suspension } = node;
-  const lastPage = Math.floor(Math.max(0, children.length - 1) / executionPageSize);
-  const current = Math.min(lastPage, page);
-  const start = current * executionPageSize;
-  function changePage(next: number) {
-    setOpen(null);
-    setPage(next);
-  }
+  const searchable = children.length > 20;
   return (
     <Stack gap={6}>
       {suspension ? (
@@ -141,46 +132,132 @@ function Branch({ node, ...context }: BranchContext & { node: ExecutionNode }) {
         <Text size="xs">Workhorse omitted child links. This list is incomplete.</Text>
       ) : null}
       {children.length ? (
-        <Group gap="xs" justify="space-between">
-          <Text size="xs" c="dimmed">
-            {children.filter((edge) => edge.joined).length} of {children.length}{" "}
-            {children.length === 1 ? "child" : "children"} joined
-            {node.truncated ? " in this list" : ""}
-          </Text>
-          {lastPage > 0 ? (
-            <Group gap={6}>
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                disabled={!current}
-                onClick={() => changePage(current - 1)}
-              >
-                Previous
-              </Button>
-              <Text size="xs">
-                {current + 1} / {lastPage + 1}
-              </Text>
-              <Button
-                size="compact-xs"
-                variant="subtle"
-                disabled={current === lastPage}
-                onClick={() => changePage(current + 1)}
-              >
-                Next
-              </Button>
-            </Group>
-          ) : null}
-        </Group>
+        <ChildList key={String(searchable)} node={node} searchable={searchable} {...context} />
       ) : node.truncated ? null : (
         <Text size="xs" c="dimmed">
           No child tasks.
         </Text>
       )}
-      {children.length > 0 ? (
+    </Stack>
+  );
+}
+
+const outcomes = [
+  ["all", "All"],
+  ["failed", "Failed"],
+  ["succeeded", "Succeeded"],
+  ["canceled", "Canceled"],
+  [null, "No outcome"],
+] as const;
+type Outcome = (typeof outcomes)[number][0];
+
+function ChildList({
+  node,
+  searchable,
+  ...context
+}: BranchContext & { node: ExecutionNode; searchable: boolean }) {
+  const [open, setOpen] = useState<string | null>(null);
+  const [page, setPage] = useState(0);
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState<Outcome>("all");
+  const { children } = node;
+  const pageSize = searchable ? 5 : 10;
+  const query = search.trim().toLowerCase();
+  const matches = query
+    ? children.filter((edge) =>
+        [edge.name, edge.type, edge.id].some((value) => value.toLowerCase().includes(query)),
+      )
+    : children;
+  const filtered = outcome === "all" ? matches : matches.filter((edge) => edge.outcome === outcome);
+  const lastPage = Math.floor(Math.max(0, filtered.length - 1) / pageSize);
+  const current = Math.min(lastPage, page);
+  const start = current * pageSize;
+  const joined = children.filter((edge) => edge.joined).length;
+  function changePage(next: number) {
+    setOpen(null);
+    setPage(next);
+  }
+  return (
+    <Stack gap={6}>
+      <Group gap="xs" justify="space-between">
+        <Text size="xs" c="dimmed">
+          {joined} of {children.length} {children.length === 1 ? "child" : "children"} joined
+          {node.truncated ? " in this list" : ""}
+        </Text>
+        {lastPage > 0 ? (
+          <Group gap={6}>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              disabled={!current}
+              onClick={() => changePage(current - 1)}
+            >
+              Previous
+            </Button>
+            <Text size="xs">
+              {current + 1} / {lastPage + 1}
+            </Text>
+            <Button
+              size="compact-xs"
+              variant="subtle"
+              disabled={current === lastPage}
+              onClick={() => changePage(current + 1)}
+            >
+              Next
+            </Button>
+          </Group>
+        ) : null}
+      </Group>
+      {searchable ? (
+        <>
+          <TextInput
+            type="search"
+            size="xs"
+            placeholder="Search children by name, type or ID"
+            aria-label="Search children by name, type or ID"
+            value={search}
+            onChange={(event) => {
+              setSearch(event.currentTarget.value);
+              changePage(0);
+            }}
+          />
+          <Group gap={4} role="group" aria-label="Filter by recorded outcome">
+            {outcomes.map(([value, label]) => {
+              if (
+                value !== "all" &&
+                value !== outcome &&
+                !children.some((edge) => edge.outcome === value)
+              )
+                return null;
+              const count =
+                value === "all"
+                  ? matches.length
+                  : matches.filter((edge) => edge.outcome === value).length;
+              return (
+                <Button
+                  key={value ?? "none"}
+                  size="compact-xs"
+                  variant={outcome === value ? "light" : "subtle"}
+                  aria-pressed={outcome === value}
+                  onClick={() => {
+                    setOutcome(value);
+                    changePage(0);
+                  }}
+                >
+                  {label} {count}
+                </Button>
+              );
+            })}
+          </Group>
+        </>
+      ) : null}
+      {filtered.length ? (
         <ul>
-          {children.slice(start, start + executionPageSize).map((edge) => (
+          {filtered.slice(start, start + pageSize).map((edge) => (
             <ChildRow
               key={edge.id}
+              compact={children.length > 5}
+              allJoined={joined === children.length}
               edge={edge}
               parentState={node.state}
               expanded={open === edge.id}
@@ -189,13 +266,17 @@ function Branch({ node, ...context }: BranchContext & { node: ExecutionNode }) {
             />
           ))}
         </ul>
-      ) : null}
+      ) : (
+        <Text size="xs">No children match these filters.</Text>
+      )}
     </Stack>
   );
 }
 
 function ChildRow({
   edge,
+  compact,
+  allJoined,
   parentState,
   expanded,
   setOpen,
@@ -205,6 +286,8 @@ function ChildRow({
   navigation,
 }: BranchContext & {
   edge: ExecutionNode["children"][number];
+  compact: boolean;
+  allJoined: boolean;
   parentState: ExecutionNode["state"];
   expanded: boolean;
   setOpen: (id: string | null) => void;
@@ -215,35 +298,49 @@ function ChildRow({
   const state = edge.outcome ?? (expanded ? loaded?.node.state : null);
   const repeated = path.includes(edge.id);
   const limited = snapshot.reads >= executionReadLimit;
+  const showType =
+    !compact || expanded || repeated || path.length >= executionDepth || (!loaded && limited);
+  const join = joinLabel(edge.joined, state ?? null, parentState);
   return (
     <li className="execution-tree__child" data-expanded={expanded}>
-      <Group gap="xs">
+      <div className="execution-tree__row">
         {repeated || path.length >= executionDepth ? null : (
-          <Button
-            size="xs"
-            variant="light"
+          <ActionIcon
+            size={28}
+            variant="subtle"
+            title={`${expanded ? "Collapse" : "Expand"} ${edge.name}`}
             aria-expanded={expanded}
             aria-busy={expanded && branch?.status === "loading"}
             aria-label={`${expanded ? "Collapse" : "Expand"} ${edge.name}`}
-            leftSection={expanded ? <CaretDown aria-hidden /> : <CaretRight aria-hidden />}
             disabled={!expanded && !loaded && (snapshot.loading || limited)}
             onClick={() => {
               setOpen(expanded ? null : edge.id);
               if (!expanded) void tree.load(edge.id);
             }}
           >
-            {expanded ? "Collapse" : "Expand"}
-          </Button>
+            {expanded ? <CaretDown aria-hidden size={16} /> : <CaretRight aria-hidden size={16} />}
+          </ActionIcon>
         )}
-        <Text fw={600} size="sm">
-          {edge.name}
-        </Text>
-        {state ? <StatusLabel state={state} /> : null}
+        <div className="execution-tree__name">
+          <Text fw={600} size="sm" title={edge.type}>
+            {edge.name}
+          </Text>
+          {showType ? (
+            <Text size="xs" c="dimmed">
+              {edge.type} · {join}
+            </Text>
+          ) : null}
+        </div>
+        <Group className="execution-tree__state" gap="xs">
+          {!showType && !allJoined ? (
+            <Text size="xs" c="dimmed">
+              {join}
+            </Text>
+          ) : null}
+          {state ? <StatusLabel state={state} /> : null}
+        </Group>
         <RelatedTaskLink id={edge.id} {...navigation} />
-      </Group>
-      <Text size="xs" c="dimmed">
-        {edge.type} · {joinLabel(edge.joined, state ?? null, parentState)}
-      </Text>
+      </div>
       {repeated ? (
         <Text size="xs">This task already appears in this branch.</Text>
       ) : path.length >= executionDepth ? (

@@ -409,9 +409,10 @@ Thus, `Admin.getTask` and `Admin.listTasks` give the `parentTaskId` of a task an
 `childTaskIds` of a parent. `Admin.getChildLineage(taskId)` gives the stored links in the two
 directions.
 
-In the dashboard, open the parent task. **Execution tree** shows the child names, types and
-how many children the parent joined. Select **Expand** next to a child to check its state and
-see its children. If the tree reaches a limit, open a task ID to continue from that task.
+In the dashboard, open the parent task. **Execution tree** shows the child names and how many children the parent joined.
+Select the arrow beside a child to check its type, state and children.
+For large lists, search by name, type or ID, or filter by recorded outcome.
+If the tree reaches a limit, open a task ID to continue from that task.
 
 <details>
 <summary>Reference: lineage reads</summary>

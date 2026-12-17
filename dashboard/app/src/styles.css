@@ -330,23 +330,84 @@ button.task-sequence__heading:hover,
   }
 }
 
+.task-overview {
+  overflow-wrap: anywhere;
+}
+
+.task-overview__settings {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--mantine-spacing-md);
+  border-top: 1px solid var(--mantine-color-default-border);
+  padding-top: var(--mantine-spacing-sm);
+}
+
+.task-overview__concurrency {
+  background: var(--mantine-color-default-hover);
+  border-radius: var(--mantine-radius-sm);
+  padding: var(--mantine-spacing-sm);
+}
+
+.task-overview__basis::first-letter {
+  text-transform: uppercase;
+}
+
 .execution-tree {
   overflow-wrap: anywhere;
 }
 
 .execution-tree ul {
+  container-type: inline-size;
   list-style: none;
   margin: 0;
   padding: 0;
 }
 
 .execution-tree__child {
-  border-inline-start: 2px solid var(--mantine-color-default-border);
-  padding: 6px 0 6px var(--mantine-spacing-xs);
+  border-top: 1px solid var(--mantine-color-default-border);
+  padding-block: 3px;
 }
 
-.execution-tree__child[data-expanded="true"] {
-  border-color: var(--mantine-primary-color-filled);
+.execution-tree__row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) fit-content(50%) auto;
+  align-items: center;
+  column-gap: 10px;
+}
+
+.execution-tree__name {
+  grid-column: 2;
+}
+
+.execution-tree__state {
+  justify-content: flex-end;
+}
+
+.execution-tree__child[data-expanded="true"] > :not(.execution-tree__row) {
+  border-inline-start: 2px solid var(--mantine-primary-color-filled);
+  padding-inline-start: var(--mantine-spacing-sm);
+  margin-inline-start: var(--mantine-spacing-sm);
+}
+
+@container (max-width: 30rem) {
+  .execution-tree__row {
+    grid-template-columns: 28px minmax(0, 1fr) auto;
+    row-gap: 2px;
+  }
+
+  .execution-tree__name {
+    grid-column: 2 / -1;
+  }
+
+  .execution-tree__state {
+    grid-column: 2;
+    justify-content: flex-start;
+  }
+
+  .execution-tree__row > a {
+    grid-column: 3;
+    grid-row: 2;
+  }
 }
 
 /*
@@ -361,15 +422,6 @@ button.task-sequence__heading:hover,
   max-width: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
-}
-
-/*
- * Metadata values align on their text baseline. The square help control has no text baseline of
- * its own, so lower it to center the information glyph beside the text it explains.
- */
-.task-drawer__content .task-drawer__help {
-  position: relative;
-  top: 2px;
 }
 
 /*
