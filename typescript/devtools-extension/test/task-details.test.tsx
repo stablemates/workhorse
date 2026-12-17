@@ -39,6 +39,84 @@ function render(fields: Partial<typeof task>, links?: Links, history?: HistoryRe
   );
 }
 
+function attempts(intervals: [string, string, string?][]) {
+  const taskId = task.id;
+  return render({}, undefined, {
+    taskId,
+    kind: "attempts",
+    result: {
+      taskId,
+      readAt: task.updatedAt,
+      truncated: false,
+      attempts: intervals.map(([startedAt, finishedAt, claimedAt = startedAt]) => ({
+        attempt: 2,
+        outcome: "retry",
+        startedAt,
+        claimedAt,
+        finishedAt,
+      })),
+    },
+  });
+}
+
+describe("attempt waterfall", () => {
+  it("uses one scale for the returned records, not the task age or the latest claim", () => {
+    const html = attempts([
+      ["2026-12-14T01:02:03.000000Z", "2026-12-14T01:02:04.000000Z"],
+      ["2026-12-14T01:02:00.000000Z", "2026-12-14T01:02:02.000000Z", "2026-12-14T01:02:01.900000Z"],
+    ]);
+    expect(html).toContain("Start +3 s");
+    expect(html).toContain("2 s elapsed");
+    expect(html).toContain("2026-12-14T01:02:01.900000Z</time>");
+    expect(html).toContain('aria-hidden="true"');
+    expect(html).toContain("can include waits");
+  });
+
+  it("distinguishes a recorded lease closure from worker execution on a fast queue", () => {
+    const html = render({ queueTier: "fast" }, undefined, {
+      taskId: task.id,
+      kind: "attempts",
+      result: {
+        taskId: task.id,
+        readAt: task.updatedAt,
+        truncated: false,
+        attempts: [
+          {
+            attempt: 1,
+            outcome: "lease_expired",
+            startedAt: task.createdAt,
+            claimedAt: task.createdAt,
+            finishedAt: task.updatedAt,
+          },
+        ],
+      },
+    });
+    expect(html).toContain("until Workhorse closed the attempt");
+    expect(html).toContain("only the time since its last claim");
+    expect(html).toContain("Gaps do not prove a retry delay");
+  });
+
+  it("keeps microseconds across midnight and excludes reversed times from the scale", () => {
+    const html = attempts([
+      ["2026-12-13T23:59:59.999999Z", "2026-12-14T00:00:00.000001Z"],
+      ["2026-12-13T00:00:00.000000Z", "2026-12-12T00:00:00.000000Z"],
+    ]);
+    expect(html).toContain("2 µs elapsed");
+    expect(html).toContain('x1="0%" x2="100%"');
+    expect(html).toContain("Timing unavailable");
+    expect(html).toContain("2026-12-12T00:00:00.000000Z</time>");
+  });
+
+  it("handles a zero-length scale and an empty or invalid read", () => {
+    const html = attempts([[task.createdAt, task.createdAt]]);
+    expect(html).toContain("0 s elapsed");
+    expect(html).toContain('x1="0%" x2="0%"');
+    expect(html).not.toMatch(/NaN|Infinity/);
+    expect(attempts([])).not.toContain("<svg");
+    expect(attempts([[task.updatedAt, task.createdAt]])).not.toContain("<svg");
+  });
+});
+
 describe("task details", () => {
   it("handles Escape before DevTools and drops the selection when the row disappears", async () => {
     const browser = new Window();
@@ -108,6 +186,10 @@ describe("task details", () => {
     });
     expect(html).toContain("Only the newest 50");
     expect(html).toContain("Retained attempts</h3>");
+    expect(html).toContain("The scale covers only the attempts shown");
+    expect(html).toContain("First start +0 s");
+    expect(html).toContain("Last finish +876.543 ms");
+    expect(html).toContain("876.543 ms elapsed");
     expect(html).toContain("Retry scheduled");
     expect(html).toContain(`>${attempt.finishedAt}</time>`);
   });

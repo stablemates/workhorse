@@ -502,6 +502,21 @@ describe("request links", () => {
 });
 
 describe("retained history", () => {
+  it("reads attempts once without reading events or changing the export", async () => {
+    const { panel, liveStream, attempts, taskEvents } = await recording();
+    const save = vi.fn<(json: string) => void>();
+    await liveStream();
+    panel.pause();
+    await panel.exportRows("", save);
+    await panel.readHistory(row.id, "attempts");
+    await panel.exportRows("", save);
+    expect(attempts).toHaveBeenCalledOnce();
+    expect(taskEvents).not.toHaveBeenCalled();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save.mock.calls[1]![0]).toBe(save.mock.calls[0]![0]);
+    panel.disconnect();
+  });
+
   it("discards event replies when switching to attempts and leaves the stream live", async () => {
     const { panel, taskEvents, liveStream, updates, events } = await recording();
     await liveStream();

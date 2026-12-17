@@ -102,6 +102,7 @@ const histories = {
   events: history.extend({ events: z.array(lifecycleEvent).max(historyLimit) }),
 };
 export type HistoryKind = keyof typeof histories;
+export type AttemptHistory = z.infer<typeof histories.attempts>;
 export type TaskHistory = z.infer<(typeof histories)[HistoryKind]>;
 export const task = z.strictObject({
   id: z.uuid(),
