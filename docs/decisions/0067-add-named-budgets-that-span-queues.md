@@ -28,6 +28,15 @@ The claim path must stay bounded. `claim_v1` inspects at most 100 ready rows whe
 can pass over a saturated key. A budget is also a per-task property, so a saturated budget must be
 passed over the same way, without turning every ungoverned queue onto that window.
 
+## Amendment: Retry without exhausted budgets (2026-12-16)
+
+When one budget fills the first 100 candidates, a worker can miss unrelated work even with free
+slots. Migration 0141 keeps each admission round at 100 candidates. If a full round starts nothing,
+the claim can exclude locked budgets with no concurrency capacity or no whole token and retry once.
+It uses the same 1,000-row bound as a worker claim and never waits for a new budget lock on retry.
+This limits the cost of an empty claim without changing task priority or the limits on each start.
+See [the policy window](../architecture/lifecycle.md#key-limits-and-the-policy-window).
+
 ## Decision
 
 **One object carries both limits.** A budget is one row in `workhorse.budget` with a `budget_name`,

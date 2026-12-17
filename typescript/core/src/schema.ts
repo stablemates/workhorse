@@ -1006,6 +1006,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     kind: "additive",
     execution: "nontransactional",
   },
+  {
+    fromVersion: 139,
+    toVersion: 140,
+    file: "0141-claim-past-exhausted-budgets.sql",
+    description: "claim past exhausted named budgets",
+    kind: "additive",
+  },
 ];
 
 /**

@@ -171,13 +171,14 @@ task, the task stays ready and keeps its place.
 <details>
 <summary>Reference: priority and the policy window</summary>
 
-- With concurrency-key or rate-key limits, `claim_policy_batch_v2` inspects at most the first 100
-  ready rows. It orders them by priority descending, FIFO sequence, and task identity. A worker
+- With a key limit or a budget, `claim_policy_batch_v3` checks up to 100 ready rows per
+  round. It orders them by priority descending, FIFO sequence, and task identity. A worker
   claim names the types of its handlers. It then inspects the first 100 rows of those types among
   the first 1,000 ready rows.
 - It selects the earliest candidate whose key has concurrency capacity and a rate token.
 - Saturated or throttled candidates remain ready, so later admissible work can proceed.
-- Budget checks run inside the same 100-row priority window.
+- If a full window admits nothing, a claim can retry once without exhausted named budgets.
+  The retry keeps the priority order and the limit of 1,000 ready rows with a compatible route.
 
 More detail: [Task lifecycle: Key limits and the policy window](../architecture/lifecycle.md#key-limits-and-the-policy-window).
 

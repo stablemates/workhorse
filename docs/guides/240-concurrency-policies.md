@@ -151,9 +151,13 @@ beside a finished task, the dashboard labels the limits as the current policy of
 <details>
 <summary>Reference: policy window and health</summary>
 
-**Window.** With a per-key rule or a named budget, a claim inspects at most the first 100 ready
-rows. It orders them by priority descending, FIFO sequence, and task identity. It admits the
-earliest rows whose key has room. Passed-over rows stay ready and unlocked.
+**Window.** With a key limit or a named budget, a claim checks up to 100 ready rows per
+round. It orders them by priority descending, FIFO sequence, and task identity. It admits the
+earliest rows whose key and budget have room. Skipped rows stay ready and unlocked.
+
+From schema 140, if a full window admits nothing, the claim can retry once. It excludes locked
+budgets with no free slot or less than one token. It selects up to 100 candidates among the first
+1,000 ready rows with a compatible route. Later tasks can still wait.
 
 **`QueueHealth.concurrencyPolicies`.** Each entry has `namespace`, `queue`, `maxActive`, `active`,
 `available`, `blockedReady`, `maxActivePerKey`, `saturatedKeys`, and `highestKeyActive`. `capped`
@@ -222,9 +226,11 @@ applies from the next claim.
 A budget counts each valid lease once, even if the
 [cost per start](250-rate-limits.md#charge-a-different-cost-for-each-start) exceeds one token.
 If a lease expires, the budget gets its capacity back. A
-release wakes each queue that has ready work that names the budget. A claim passes over a full
-budget inside the same limited window that it uses for keys. Thus, other work in the queue
-continues.
+release wakes each queue that has ready work that names the budget.
+
+If a full budget blocks the entire window, Workhorse looks again without that budget. For example,
+a worker can start a notification behind a group of document tasks that use all their budget slots.
+You do not need a higher priority for the notification. The second search also has a limit.
 
 If a worker asks for several tasks, it can get fewer tasks than the limits allow. Workhorse admits a
 batch in rounds. Each round ranks each ready task in its key and in its budget. A task with a
@@ -254,7 +260,7 @@ At least one of `maxActive` and `rate` is required. One call accepts at most 10,
 for every name it defines or can prune, in name order. A claim holds the per-budget lock from
 admission to the bucket charge.
 
-**Claim.** A claim locks the budgets named by the first 100 ready rows, in name order. Only the
+**Claim.** Each round locks the budgets in its window of up to 100 rows, in name order. Only the
 first round of a batch waits for a budget lock. A budget the claim did not lock has no room for it.
 
 **Release.** `notify_budget_capacity_v1` wakes at most 100 waiting queues per release.

@@ -24,6 +24,13 @@ async function leaveTwoTokens() {
 }
 
 describe("weighted named budgets", () => {
+  it("does not skip a whole budget when it has tokens but cannot pay the first cost", async () => {
+    await leaveTwoTokens();
+    await queue.enqueueMany(Array.from({ length: 100 }, () => send(3)));
+    await queue.enqueue("notify", null, { queue: "mail" });
+    expect(await queue.claim("sender", { queue: "mail" })).toBeNull();
+  });
+
   it.each(["single", "batch"])(
     "leaves the key free during a %s claim that cannot pay the cost",
     async (path) => {

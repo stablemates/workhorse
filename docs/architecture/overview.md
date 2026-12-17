@@ -843,7 +843,7 @@ What shared tenancy does not scope:
 Admission cost is independent of tenant count. `claim_v1` counts one key through
 `task_runtime_active_queue_key_expiry_idx` and one budget through
 `task_runtime_active_budget_expiry_idx`. If a per-key limit or budget can skip saturated work, the
-claim inspects at most 100 ready rows.
+claim checks at most 100 candidates per round. It can [retry once without full budgets](lifecycle.md#key-limits-and-the-policy-window).
 
 `pnpm benchmark:tenant-cardinality` loads one queue with 100 through 100,000 tenants. Each tenant
 has a key, a tag, and optionally its own budget. The queue has 80 saturated rows at the head of the

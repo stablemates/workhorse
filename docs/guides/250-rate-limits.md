@@ -181,7 +181,7 @@ accepted task.
 - A `perKey` policy gives every non-null `task.concurrency_key` an independent bucket within its
   queue.
 - `concurrency_key` is 1 to 256 UTF-8 bytes.
-- `claim_policy_batch_v2` inspects at most the first 100 ready rows. It orders them by priority
+- `claim_policy_batch_v3` checks up to 100 ready rows per round. It orders them by priority
   descending, FIFO sequence, and task identity. A worker claim names the types of its handlers. It
   then inspects the first 100 rows of those types among the first 1,000 ready rows.
 - It selects candidates whose key has concurrency capacity and a rate token.
@@ -415,7 +415,7 @@ expensive task waiting indefinitely. Use separate budgets if each queue must mak
 - Only TypeScript returns `TaskSnapshot.budget` and `TaskSnapshot.budgetCost` from `Admin.getTask`.
   If the task names a budget, `workhorse admin task <task-id> --json` includes both fields.
   The text output omits them.
-- The claim checks at most 100 candidates in priority, sequence and task ID order. For each budget,
+- Each round checks up to 100 candidates in priority, sequence and task ID order. For each budget,
   it counts otherwise eligible tasks against concurrency and sums their costs against tokens.
   It skips costs above the burst in both tests.
 - An omitted cost and a cost of 1 give the same fingerprint. A change conflicts on `budget`.

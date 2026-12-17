@@ -242,6 +242,74 @@ describe("named budgets", () => {
     await expect(queue.claim("window-worker", { queue: queueName })).resolves.toBeNull();
   });
 
+  it("claims unrelated work behind a task group that fills its budget", async () => {
+    const budget = "documents";
+    const options = { taskTypes: ["generate", "notify"] };
+    await queue.syncBudgets("budget-test", [{ name: budget, maxActive: 20 }]);
+    await queue.taskGroup({}, (builder) =>
+      builder.add(
+        Array.from({ length: 250 }, (_, ordinal) => ({
+          type: "generate",
+          payload: ordinal,
+          options: { budget },
+        })),
+      ),
+    );
+    const active = await queue.claimMany("first", 20, options);
+    expect(active).toHaveLength(20);
+    const unrelated = await queue.enqueue("notify", null);
+    const next = await queue.claimMany("second", 20, options);
+    expect(next.map((task) => task.id)).toEqual([unrelated]);
+    expect(await queue.claim("second", options)).toBeNull();
+    await queue.complete(active[0]!, "first", null);
+    expect(await queue.claim("second", options)).toMatchObject({ payload: 20 });
+  });
+
+  it("checks the next budget and key after an empty rate bucket blocks a full window", async () => {
+    await queue.syncBudgets("budget-test", [
+      { name: "limited", rate: RateLimit.every(60_000) },
+      { name: "other", maxActive: 1 },
+    ]);
+    await queue.syncConcurrencyPolicies("budget-test", [
+      { queue: "mail", maxActive: 10, maxActivePerKey: 1 },
+    ]);
+    const options = { queue: "mail" };
+    await queue.enqueueMany(
+      Array.from({ length: 101 }, () => ({
+        type: "send",
+        payload: null,
+        options: { ...options, budget: "limited" },
+      })),
+    );
+    const key = { ...options, concurrencyKey: "customer" };
+    await queue.enqueue("send", 1, { ...key, budget: "other" });
+    await queue.enqueue("send", 2, { ...options, budget: "other" });
+    await queue.enqueue("send", 3, key);
+    await queue.enqueue("send", 4, options);
+    const batch = await queue.claimMany("sender", 5, options);
+    expect(batch.map((task) => task.payload)).toEqual([null, 1, 4]);
+    expect(await queue.claim("sender", options)).toBeNull();
+  });
+
+  it("keeps the handler filter and the ready head bound when it skips a full budget", async () => {
+    const budget = "documents";
+    await queue.syncBudgets("budget-test", [{ name: budget, maxActive: 1 }]);
+    await queue.enqueueMany(
+      Array.from({ length: 999 }, () => ({ type: "generate", payload: null, options: { budget } })),
+    );
+    await queue.enqueue("unknown", null);
+    await queue.enqueue("unknown", null);
+    await queue.enqueue("notify", null, { handlerVersion: "old" });
+    const last = await queue.enqueue("notify", null, { handlerVersion: "new" });
+    const options = { taskTypes: ["generate", "notify"], handlerVersions: { notify: "new" } };
+    expect(await queue.claim("first", options)).toMatchObject({ type: "generate" });
+    expect(await queue.claim("second", options)).toBeNull();
+    expect(await queue.claim("other", { taskTypes: ["unknown"] })).toMatchObject({
+      type: "unknown",
+    });
+    expect(await queue.claim("second", options)).toMatchObject({ id: last });
+  });
+
   it("stops claimMany at the budget and counts its own admissions", async () => {
     const budget = `budget-many-${randomUUID()}`;
     const queueName = `budget-many-queue-${randomUUID()}`;
