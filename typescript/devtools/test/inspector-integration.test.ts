@@ -164,6 +164,31 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       const task = await post(`tasks/${visible}`, { tabOrigin }, headers);
       expect(JSON.parse(task.text)).toEqual(await open().task(visible));
       const attempts = `tasks/${visible}/attempts`;
+      const lifecycle = `tasks/${visible}/events`;
+      expect(await post(lifecycle, { tabOrigin })).toEqual(denied);
+      expect(await post(lifecycle, { tabOrigin, limit: 100 }, headers)).toEqual(denied);
+      expect(JSON.parse((await post(lifecycle, { tabOrigin }, headers)).text)).toEqual({
+        taskId: visible,
+        readAt: expect.stringMatching(/\.\d{6}Z$/),
+        events: [
+          {
+            type: "enqueued",
+            attempt: null,
+            occurredAt: expect.stringMatching(/\.\d{6}Z$/),
+            retry: null,
+          },
+        ],
+        truncated: false,
+      });
+      await pool.query(
+        `INSERT INTO workhorse.task_event(task_id, event_type, details)
+         VALUES ($1, 'retry_scheduled', '{"retry_delay_ms":"private","retry_delay_source":"override"}')`,
+        [visible],
+      );
+      const malformed = await post(lifecycle, { tabOrigin }, headers);
+      expect(malformed.status).toBe(200);
+      expect(JSON.parse(malformed.text).events[0].retry).toBeNull();
+      expect(malformed.text).not.toContain("private");
       expect(await post(attempts, { tabOrigin })).toEqual(denied);
       expect(await post(attempts, { tabOrigin }, { ...headers, origin: tabOrigin })).toEqual(
         denied,
@@ -184,6 +209,10 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
           status: 404,
           text: "",
         });
+        expect(await post(`tasks/${id}/events`, { tabOrigin }, headers)).toEqual({
+          status: 404,
+          text: "",
+        });
       }
       const renewal = await post("challenge", { ...key.challenge, grantId });
       const renewed = await post(
@@ -193,6 +222,7 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
       expect(renewed.status).toBe(200);
       expect(confirm).toHaveBeenCalledOnce();
       expect(await post("snapshot", { tabOrigin }, headers)).toEqual(denied);
+      expect(await post(lifecycle, { tabOrigin }, headers)).toEqual(denied);
       const fresh = { authorization: `Bearer ${JSON.parse(renewed.text).token}` };
       expect((await post("snapshot", { tabOrigin }, fresh)).status).toBe(200);
       await owners([other]);
@@ -690,15 +720,170 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
     expect(await worker.runOnce()).toBe(true);
     const reader = open();
     const admin = new Admin(pool);
-    await admin.setQueueHistory("orders", { recordAttempts: true });
+    await admin.setQueueHistory("orders", { recordAttempts: true, recordClaims: true });
     await expect(reader.attempts(id)).resolves.toMatchObject({ attempts: [], truncated: false });
+    await expect(reader.events(id)).resolves.toMatchObject({ events: [], truncated: false });
     const recorded = await queue.enqueue("order", {}, { queue: "orders" });
     expect(await worker.runOnce()).toBe(true);
-    await admin.setQueueHistory("orders", { recordAttempts: false });
+    await admin.setQueueHistory("orders", { recordAttempts: false, recordClaims: false });
+    await expect(reader.events(recorded)).resolves.toMatchObject({
+      events: [{ type: "claimed", attempt: 1 }],
+    });
     await expect(reader.attempts(recorded)).resolves.toMatchObject({
       attempts: [{ attempt: 1, outcome: "succeeded" }],
       truncated: false,
     });
+  });
+
+  it("shows the selected delay, not the stored policy, after a failure or expired lease", async () => {
+    const options = {
+      maxAttempts: 2,
+      retryPolicy: { type: "fixed" as const, delayMs: 31_536_000_000 },
+    };
+    const id = await queue.enqueue("order", {}, { ...options, queue: "orders" });
+    const task = await queue.claim("private", { queue: "orders" });
+    expect(await queue.fail(task!, "private", new Error("private"), 0)).toBe("ready");
+    const reader = open();
+    const time = expect.stringMatching(/\.\d{6}Z$/);
+    await expect(reader.events(id)).resolves.toEqual({
+      taskId: id,
+      readAt: time,
+      truncated: false,
+      events: [
+        {
+          type: "retry_scheduled",
+          attempt: 1,
+          occurredAt: time,
+          retry: { delayMs: 0, source: "override" },
+        },
+        { type: "claimed", attempt: 1, occurredAt: time, retry: null },
+        { type: "enqueued", attempt: null, occurredAt: time, retry: null },
+      ],
+    });
+    const expired = await queue.enqueue("receipt", {}, { ...options, queue: "receipts" });
+    await queue.claim("private", { queue: "receipts" });
+    await pool.query(
+      "UPDATE workhorse.task_runtime SET expires_at = now() - interval '1 second' WHERE task_id = $1",
+      [expired],
+    );
+    await queue.tick();
+    expect((await reader.events(expired))?.events[0]).toEqual({
+      type: "lease_expired",
+      attempt: 1,
+      occurredAt: time,
+      retry: { delayMs: 31_536_000_000, source: "policy:fixed" },
+    });
+  });
+
+  it.each([1, 2])(
+    "distinguishes a timeout from a retry with %i allowed attempts",
+    async (maxAttempts) => {
+      const id = await queue.enqueue(
+        "order",
+        {},
+        { queue: "orders", maxAttempts, executionTimeoutMs: 60000 },
+      );
+      await queue.claim("private", { queue: "orders" });
+      await pool.query(
+        "UPDATE workhorse.task_runtime SET attempt_timeout_at = now() WHERE task_id = $1",
+        [id],
+      );
+      await pool.query(
+        "SELECT workhorse.timeout_owned_v1(task_id, worker_id, fence_token) FROM workhorse.task_runtime WHERE task_id = $1",
+        [id],
+      );
+      const result = await open().events(id);
+      expect(result?.events[0]).toEqual({
+        type: "execution_timed_out",
+        attempt: 1,
+        occurredAt: expect.any(String),
+        retry: maxAttempts === 1 ? null : { delayMs: 0, source: "execution-timeout-immediate" },
+      });
+    },
+  );
+
+  it("shows no retry delay for the final expired lease", async () => {
+    const id = await queue.enqueue("order", {}, { queue: "orders", maxAttempts: 1 });
+    await queue.claim("private", { queue: "orders" });
+    await pool.query(
+      "UPDATE workhorse.task_runtime SET expires_at = now() - interval '1 second' WHERE task_id = $1",
+      [id],
+    );
+    await queue.tick();
+    expect((await open().events(id))?.events[0]).toMatchObject({
+      type: "lease_expired",
+      attempt: 1,
+      retry: null,
+    });
+  });
+
+  it("excludes unknown event names, related IDs, invalid delays and terminal retries", async () => {
+    const id = await queue.enqueue("order", {}, { queue: "orders" });
+    const details = {
+      retry_delay_ms: 3000,
+      retry_delay_source: "policy:exponential",
+      next_state: "scheduled",
+      child_task_id: randomUUID(),
+      error: "private",
+    };
+    const records = [
+      ["execution_timed_out", details],
+      ["lease_expired", { ...details, next_state: "failed" }],
+      ["execution_timed_out", { ...details, next_state: "failed" }],
+      ["retry_scheduled", { ...details, retry_delay_source: "private" }],
+      ["retry_scheduled", { ...details, retry_delay_ms: "3000" }],
+      ["retry_scheduled", { ...details, retry_delay_ms: -1 }],
+      ["retry_scheduled", { ...details, retry_delay_ms: 31_536_000_001 }],
+      [
+        "retry_scheduled",
+        { ...details, retry_delay_ms: 92_236_831_000, retry_delay_source: "legacy-handler" },
+      ],
+      [
+        "retry_scheduled",
+        { ...details, retry_delay_ms: 100_000_000_000, retry_delay_source: "legacy-handler" },
+      ],
+      ["child_created", details],
+      ["private", details],
+    ] as const;
+    for (const [type, data] of records) {
+      await pool.query(
+        "INSERT INTO workhorse.task_event(task_id, event_type, details) VALUES ($1,$2,$3)",
+        [id, type, data],
+      );
+    }
+    const result = await open().events(id);
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(JSON.stringify(result)).not.toContain(details.child_task_id);
+    expect(result?.events[0]?.type).toBe("other");
+    expect(result?.events.filter((event) => event.retry)).toEqual([
+      {
+        type: "retry_scheduled",
+        attempt: null,
+        occurredAt: expect.any(String),
+        retry: { delayMs: 92_236_831_000, source: "legacy-handler" },
+      },
+      {
+        type: "execution_timed_out",
+        attempt: null,
+        occurredAt: expect.any(String),
+        retry: { delayMs: 3000, source: "policy:exponential" },
+      },
+    ]);
+  });
+
+  it("orders tied events by ID and truncates after the newest 50", async () => {
+    const id = await queue.enqueue("order", {}, { queue: "orders" });
+    await pool.query(
+      `INSERT INTO workhorse.task_event(task_id, event_id, attempt, event_type, occurred_at)
+       SELECT $1, lpad(number::text, 32, '0')::uuid, number, 'progress_updated', now()
+         FROM generate_series(1, 51) number`,
+      [id],
+    );
+    const result = await open().events(id);
+    expect(result?.truncated).toBe(true);
+    expect(result?.events.map((event) => event.attempt)).toEqual(
+      Array.from({ length: 50 }, (_, index) => 51 - index),
+    );
   });
 
   it("limits retained attempts to the newest 50 and omits workers, fences and errors", async () => {

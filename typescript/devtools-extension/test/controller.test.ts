@@ -27,6 +27,13 @@ const attempt = {
   finishedAt: timestamp,
 };
 const history = { taskId: row.id, readAt: timestamp, attempts: [attempt], truncated: false };
+const retry = {
+  type: "retry_scheduled",
+  attempt: 1,
+  occurredAt: timestamp,
+  retry: { delayMs: 0, source: "override" },
+};
+const lifecycle = { taskId: row.id, readAt: timestamp, events: [retry], truncated: false };
 
 async function setup(requestLinks = false) {
   const key = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, [
@@ -62,6 +69,9 @@ async function setup(requestLinks = false) {
   );
   const attempts = vi.fn<(options: RequestInit) => Promise<Response>>(async () =>
     Response.json(history),
+  );
+  const taskEvents = vi.fn<(options: RequestInit) => Promise<Response>>(async () =>
+    Response.json(lifecycle),
   );
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const events = vi.fn<(options: RequestInit) => Response>((options) => {
@@ -129,7 +139,8 @@ async function setup(requestLinks = false) {
         route === "requests" ||
         route === "links" ||
         route === "forget" ||
-        route === `tasks/${row.id}/attempts`
+        route === `tasks/${row.id}/attempts` ||
+        route === `tasks/${row.id}/events`
       ) {
         if (
           new Headers(options.headers).get("Authorization") !== live.get(grantId) ||
@@ -137,6 +148,7 @@ async function setup(requestLinks = false) {
         )
           return new Response(null, { status: 403 });
         if (route === `tasks/${row.id}/attempts`) return attempts(options);
+        if (route === `tasks/${row.id}/events`) return taskEvents(options);
         if (route === "requests" && body.requestOrigin === tabOrigin) return issue();
         if (route === "links") return links(body.requestIds);
         if (route === "forget") return new Response(null, { status: 204 });
@@ -178,6 +190,7 @@ async function setup(requestLinks = false) {
     connect,
     snapshot,
     attempts,
+    taskEvents,
     streams,
     events,
     issue,
@@ -488,23 +501,72 @@ describe("request links", () => {
   });
 });
 
-describe("retained attempts", () => {
+describe("retained history", () => {
+  it("discards event replies when switching to attempts and leaves the stream live", async () => {
+    const { panel, taskEvents, liveStream, updates, events } = await recording();
+    await liveStream();
+    expect(taskEvents).not.toHaveBeenCalled();
+    let reply!: (response: Response) => void;
+    taskEvents.mockReturnValueOnce(
+      new Promise((resolve) => {
+        reply = resolve;
+      }),
+    );
+    const pending = panel.readHistory(row.id, "events");
+    await vi.waitFor(() => expect(taskEvents).toHaveBeenCalledOnce());
+    await panel.readHistory(row.id, "attempts");
+    expect(taskEvents.mock.calls[0]![0].signal?.aborted).toBe(true);
+    reply(Response.json(lifecycle));
+    await pending;
+    expect(updates.at(-1)).toMatchObject({ history: { kind: "attempts", result: history } });
+    taskEvents.mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await panel.readHistory(row.id, "events");
+    expect(updates.at(-1)).toMatchObject({ history: { kind: "events", result: null } });
+    await panel.readHistory(row.id, "events");
+    expect(updates.at(-1)).toMatchObject({ history: { kind: "events", result: lifecycle } });
+    expect(events.mock.calls[0]![0].signal?.aborted).toBe(false);
+    panel.disconnect();
+  });
+
+  it.each([
+    { ...lifecycle, events: [{ ...retry, details: { error: "private" } }] },
+    { ...lifecycle, events: [{ ...retry, type: "private" }] },
+    { ...lifecycle, events: [{ ...retry, type: "claimed" }] },
+    { ...lifecycle, events: [{ ...retry, retry: { delayMs: 1, source: "private" } }] },
+    { ...lifecycle, events: [{ ...retry, retry: { delayMs: -1, source: "override" } }] },
+    {
+      ...lifecycle,
+      events: [{ ...retry, retry: { delayMs: 31_536_000_001, source: "policy:fixed" } }],
+    },
+    { ...lifecycle, events: Array.from({ length: 51 }, () => ({ ...retry })) },
+    { ...lifecycle, taskId: crypto.randomUUID() },
+    history,
+  ])("rejects invalid event replies %#", async (data) => {
+    const { panel, connect, taskEvents, updates } = await setup();
+    await connect();
+    await panel.read();
+    taskEvents.mockResolvedValueOnce(Response.json(data));
+    await panel.readHistory(row.id, "events");
+    expect(updates.at(-1)?.phase).toBe("idle");
+    expect(JSON.stringify(updates)).not.toContain("private");
+  });
+
   it("reads only a sampled task on request without renewing or changing a snapshot", async () => {
     vi.useFakeTimers();
     const { panel, connect, updates, attempts, grants } = await setup();
     await connect();
     await panel.read();
-    await panel.readAttempts(crypto.randomUUID());
+    await panel.readHistory(crypto.randomUUID(), "attempts");
     expect(attempts).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(280_000);
-    await panel.readAttempts(row.id);
+    await panel.readHistory(row.id, "attempts");
     expect(grants).toHaveLength(1);
     expect(updates.at(-1)).toMatchObject({
       snapshot: { tasks: [row] },
       history: { result: history },
     });
     attempts.mockResolvedValueOnce(new Response(null, { status: 404 }));
-    await panel.readAttempts(row.id);
+    await panel.readHistory(row.id, "attempts");
     expect(updates.at(-1)).toMatchObject({ phase: "connected", history: { result: null } });
     await vi.advanceTimersByTimeAsync(20_000);
     expect(updates.at(-1)).not.toHaveProperty("history");
@@ -525,7 +587,7 @@ describe("retained attempts", () => {
     attempts.mockResolvedValueOnce(
       data ? Response.json(data) : new Response(null, { status: 403 }),
     );
-    await panel.readAttempts(row.id);
+    await panel.readHistory(row.id, "attempts");
     expect(updates.at(-1)?.phase).toBe("idle");
     expect(JSON.stringify(updates)).not.toContain("private");
   });
@@ -542,10 +604,10 @@ describe("retained attempts", () => {
           reply = resolve;
         }),
       );
-      const pending = panel.readAttempts(row.id);
+      const pending = panel.readHistory(row.id, "attempts");
       await vi.waitFor(() => expect(attempts).toHaveBeenCalledOnce());
       if (action === "navigate") panel.navigate(`${tabOrigin}/next`);
-      if (action === "close") panel.clearAttempts(row.id);
+      if (action === "close") panel.clearHistory(row.id);
       if (action === "clear") panel.clear();
       if (action === "disconnect") panel.disconnect();
       if (action === "remove") send(frame(epoch, "remove", { sequence: 1, id: row.id }));
@@ -569,7 +631,7 @@ describe("retained attempts", () => {
     await connect();
     await panel.read();
     origin.mockResolvedValueOnce(tabOrigin).mockResolvedValueOnce("http://localhost:3000");
-    await panel.readAttempts(row.id);
+    await panel.readHistory(row.id, "events");
     expect(updates.at(-1)?.phase).toBe("idle");
   });
 });
@@ -744,10 +806,13 @@ describe("task recording", () => {
     );
     panel.pause();
     expect(events.mock.calls[0]![0].signal?.aborted).toBe(true);
-    await panel.readAttempts(row.id);
+    await panel.readHistory(row.id, "attempts");
     expect(updates.at(-1)).toMatchObject({ history: { result: history } });
+    await panel.readHistory(row.id, "events");
+    expect(updates.at(-1)).toMatchObject({ history: { result: lifecycle } });
     snapshot.mockResolvedValueOnce(Response.json({ tasks: [], next: null }));
     await panel.exportRows("RECEIPT", save);
+    expect(updates.at(-1)).toMatchObject({ history: undefined });
     expect(snapshot).toHaveBeenCalledOnce();
     expect(JSON.parse(save.mock.calls[0]![0])).toEqual({
       tasks: [row],

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { TaskButton, TaskDetails } from "../entrypoints/panel/task-details.js";
-import type { AttemptRead } from "../src/controller.js";
+import type { HistoryRead, Panel } from "../src/controller.js";
 import type { Links } from "../src/links.js";
 import type { Snapshot } from "../src/protocol.js";
 
@@ -23,11 +23,11 @@ const task: Snapshot["tasks"][number] = {
 };
 
 const api = {
-  readAttempts: vi.fn<(taskId: string) => Promise<void>>(async () => {}),
-  clearAttempts: vi.fn<(taskId: string) => void>(),
+  readHistory: vi.fn<Panel["readHistory"]>(async () => {}),
+  clearHistory: vi.fn<Panel["clearHistory"]>(),
 };
 
-function render(fields: Partial<typeof task>, links?: Links, history?: AttemptRead) {
+function render(fields: Partial<typeof task>, links?: Links, history?: HistoryRead) {
   return renderToStaticMarkup(
     <TaskDetails
       task={{ ...task, ...fields }}
@@ -62,9 +62,11 @@ describe("task details", () => {
     await open();
     const dialog = document.querySelector("dialog")!;
     expect(dialog.open).toBe(true);
-    expect(api.readAttempts).not.toHaveBeenCalled();
+    expect(api.readHistory).not.toHaveBeenCalled();
     await act(() => dialog.querySelectorAll("button")[1]!.click());
-    expect(api.readAttempts).toHaveBeenCalledExactlyOnceWith(task.id);
+    expect(api.readHistory).toHaveBeenCalledExactlyOnceWith(task.id, "attempts");
+    await act(() => dialog.querySelectorAll("button")[2]!.click());
+    expect(api.readHistory).toHaveBeenLastCalledWith(task.id, "events");
     await show("running");
     expect(dialog.textContent).toContain("running");
     await act(() => {
@@ -75,12 +77,12 @@ describe("task details", () => {
         );
     });
     expect(forward).not.toHaveBeenCalled();
-    expect(api.clearAttempts).toHaveBeenCalledExactlyOnceWith(task.id);
+    expect(api.clearHistory).toHaveBeenCalledExactlyOnceWith(task.id);
     expect(document.querySelector("dialog")).toBeNull();
     await open();
     expect(document.querySelector("dialog[open]")).not.toBeNull();
     await act(() => root.render(null));
-    expect(api.clearAttempts).toHaveBeenCalledTimes(2);
+    expect(api.clearHistory).toHaveBeenCalledTimes(2);
     expect(document.querySelector("dialog")).toBeNull();
     await show("ready");
     expect(document.querySelector("dialog")).toBeNull();
@@ -89,8 +91,9 @@ describe("task details", () => {
   it("distinguishes a missing task, an empty read and a truncated retry history", () => {
     const taskId = task.id;
     const result = { taskId, readAt: task.updatedAt, truncated: false, attempts: [] };
-    expect(render({}, undefined, { taskId, result: null })).toContain("not available");
-    expect(render({}, undefined, { taskId, result })).toContain("No retained records");
+    const kind = "attempts";
+    expect(render({}, undefined, { taskId, kind, result: null })).toContain("not available");
+    expect(render({}, undefined, { taskId, kind, result })).toContain("No retained records");
     const attempt = {
       attempt: 1,
       outcome: "retry" as const,
@@ -100,11 +103,53 @@ describe("task details", () => {
     };
     const html = render({}, undefined, {
       taskId,
+      kind,
       result: { ...result, truncated: true, attempts: [attempt] },
     });
     expect(html).toContain("Only the newest 50");
+    expect(html).toContain("Retained attempts</h3>");
     expect(html).toContain("Retry scheduled");
     expect(html).toContain(`>${attempt.finishedAt}</time>`);
+  });
+
+  it("shows a zero delay, the recorded source and exact event times without guessing an attempt", () => {
+    const taskId = task.id;
+    const html = render({}, undefined, {
+      taskId,
+      kind: "events",
+      result: {
+        taskId,
+        readAt: task.updatedAt,
+        truncated: true,
+        events: [
+          {
+            type: "execution_timed_out",
+            attempt: 1,
+            occurredAt: task.updatedAt,
+            retry: { delayMs: 0, source: "override" },
+          },
+          { type: "enqueued", attempt: null, occurredAt: task.createdAt, retry: null },
+        ],
+      },
+    });
+    expect(html).toContain("Execution timed out</strong> · Attempt 1");
+    expect(html).toContain("Retry delay: 0 ms · Explicit override");
+    expect(html).toContain(`Enqueued</strong><time dateTime="${task.createdAt}">`);
+    expect(html).toContain("Only the newest 50");
+    expect(html).toContain("Refresh events");
+    expect(html).toContain("Retained events</h3>");
+    expect(html).toContain("including progress updates and claims");
+    expect(html).not.toContain("Retry scheduled");
+  });
+
+  it("explains why a fast task can have no stored events", () => {
+    const html = render({ queueTier: "fast" }, undefined, {
+      taskId: task.id,
+      kind: "events",
+      result: { taskId: task.id, readAt: task.updatedAt, truncated: false, events: [] },
+    });
+    expect(html).toContain("claim events if enabled. They do not record retry delays");
+    expect(html).toContain("No retained records");
   });
 
   it("shows exact times without inferring history from the attempt or full-tier defaults", () => {
