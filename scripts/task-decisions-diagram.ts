@@ -42,6 +42,23 @@ const decisions: Decision[] = [
     ],
   },
   {
+    slug: "termination",
+    title: "Cancel or terminate an active task?",
+    description:
+      "Cancellation asks the handler to stop. Termination ends a full-tier task as canceled without waiting. " +
+      "Workhorse rejects later writes from that claim. The process can still run and make external calls.",
+    paths: [
+      [
+        ["Cancel", "Ask the handler to stop"],
+        ["The task stays active", "The worker can confirm cancellation"],
+      ],
+      [
+        ["Terminate", "End the task as canceled now"],
+        ["The old claim cannot write", "The process can still run"],
+      ],
+    ],
+  },
+  {
     slug: "child-cancellation",
     title: "The parent ends as canceled",
     description:

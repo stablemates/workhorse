@@ -38,6 +38,10 @@ A worker never stops a running handler by force, because that is not safe. A can
 deadline, or an execution timeout sends a request to the handler. The handler continues until it
 reads the request or until the worker loses the task.
 
+In the 1.5 preview, an operator can [terminate a full-tier task](/docs/cancellation) through the
+Admin SDK. Workhorse refuses further writes under the old lease. The process can still make
+external calls. [Compensation](/docs/compensation) schedules cleanup but cannot guarantee a reversal.
+
 A worker process or an SDK worker with a shutdown grace does not wait for each handler to complete.
 It gives the handlers a limited time:
 

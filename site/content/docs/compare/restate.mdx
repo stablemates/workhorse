@@ -63,15 +63,16 @@ Restate is the better choice in these cases:
   checkpoint.
 - You need state for each key, and one writer at a time for that key. A Restate
   [Virtual Object](https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/foundations/services.mdx#L11-L17)
-  has key-value state and runs one exclusive handler at a time for each key. Workhorse has no
-  key-value state. A concurrency policy can limit a key to one running task.
+  has key-value state and runs one exclusive handler at a time for each key. A Workhorse
+  concurrency policy can limit a key to one running task. In the 1.5 preview,
+  [published state](/docs/task-updates) belongs to a task, not to an object shared across tasks.
 - One service calls another service and waits for the result. Restate journals the call, retries it,
   and returns the result to the caller. A client outside Restate can also call a handler over HTTP
   and wait for the response. In Workhorse, the producer enqueues a task and reads its result later.
 - Your code changes while invocations run, and you do not want to write version logic. Restate
   [sends each retry to the deployment that started the invocation](https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/services/versioning.mdx#L6-L39).
-  You keep the old deployment until its invocations finish. Workhorse gives two patterns in
-  application code: a version checkpoint, or one queue for each version.
+  You keep the old deployment until its invocations finish. In Workhorse, pin a
+  [handler version](/docs/handler-changes) at enqueue and keep a worker for that version.
 - Your application does not use PostgreSQL. The Restate Server keeps its own state and needs no
   external database. Workhorse needs PostgreSQL.
 - You do not want to run the workflow server yourself. Restate operates

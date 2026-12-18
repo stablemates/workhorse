@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 780" width="960" height="780" role="img" aria-labelledby="task-states-dark-title task-states-dark-desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 816" width="960" height="816" role="img" aria-labelledby="task-states-dark-title task-states-dark-desc">
 <title id="task-states-dark-title">Every lifecycle transition, grouped by the state that it leaves</title>
-<desc id="task-states-dark-desc">Enqueue creates a blocked task with a live prerequisite, a ready task when it is due, or a scheduled task in the future. A blocked task becomes ready or scheduled when its prerequisite succeeds after or before run_at. Blocked, scheduled, and ready tasks can be canceled immediately. Promote moves scheduled to ready, and a claim moves ready to active. An active task stays active on a heartbeat or a cancel request. It becomes canceled on an exact-fence acknowledgement or a requested lease expiry, scheduled on a named durable wait in the same attempt, ready or scheduled on fail or recover with a zero or positive delay, succeeded on complete, and failed on an exhausted fail or recovery.</desc>
+<desc id="task-states-dark-desc">Enqueue creates a blocked task with a live prerequisite, a ready task when it is due, or a scheduled task in the future. A blocked task becomes ready or scheduled when its prerequisite succeeds after or before run_at. Blocked, scheduled, and ready tasks can be canceled immediately. Promote moves scheduled to ready, and a claim moves ready to active. An active task stays active on a heartbeat or a cancel request. After a request, the worker can confirm cancellation or the lease can expire. Termination ends a full-tier task as canceled without waiting. A named durable wait keeps the same attempt. A retry makes the task ready or scheduled. Completion gives a succeeded outcome. If no retry remains, failure or recovery gives a failed outcome.</desc>
 <defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
-<rect width="960" height="780" fill="#04080e"/>
+<rect width="960" height="816" fill="#04080e"/>
 <text x="104" y="40" fill="#95999d" font-size="8" font-family="Geist Mono" font-weight="400" text-anchor="middle">from</text>
 <text x="500" y="40" fill="#95999d" font-size="8" font-family="Geist Mono" font-weight="400" text-anchor="middle">trigger</text>
 <text x="856" y="40" fill="#95999d" font-size="8" font-family="Geist Mono" font-weight="400" text-anchor="middle">to</text>
@@ -92,37 +92,43 @@
 <rect x="776" y="524" width="160" height="28" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
 <text x="856" y="542" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">canceled</text>
 <path d="M 184,574 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
-<rect x="386" y="568" width="188" height="12" rx="2" fill="#04080e"/>
-<text x="480" y="577" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">named durable wait, same attempt</text>
+<rect x="396" y="568" width="168" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="577" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">termination on the full tier</text>
 <rect x="776" y="560" width="160" height="28" rx="6" fill="#04080e"/>
-<rect x="776" y="560" width="160" height="28" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="856" y="578" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">scheduled</text>
+<rect x="776" y="560" width="160" height="28" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="856" y="578" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">canceled</text>
 <path d="M 184,610 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
-<rect x="346" y="604" width="268" height="12" rx="2" fill="#04080e"/>
-<text x="480" y="613" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">fail/recover, selected or overridden zero delay</text>
+<rect x="386" y="604" width="188" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="613" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">named durable wait, same attempt</text>
 <rect x="776" y="596" width="160" height="28" rx="6" fill="#04080e"/>
 <rect x="776" y="596" width="160" height="28" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="856" y="614" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">ready</text>
+<text x="856" y="614" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">scheduled</text>
 <path d="M 184,646 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
-<rect x="334" y="640" width="292" height="12" rx="2" fill="#04080e"/>
-<text x="480" y="649" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">fail/recover, selected or overridden positive delay</text>
+<rect x="346" y="640" width="268" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="649" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">fail/recover, selected or overridden zero delay</text>
 <rect x="776" y="632" width="160" height="28" rx="6" fill="#04080e"/>
 <rect x="776" y="632" width="160" height="28" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
-<text x="856" y="650" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">scheduled</text>
+<text x="856" y="650" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">ready</text>
 <path d="M 184,682 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
-<rect x="452" y="676" width="56" height="12" rx="2" fill="#04080e"/>
-<text x="480" y="685" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">complete</text>
+<rect x="334" y="676" width="292" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="685" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">fail/recover, selected or overridden positive delay</text>
 <rect x="776" y="668" width="160" height="28" rx="6" fill="#04080e"/>
-<rect x="776" y="668" width="160" height="28" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
-<text x="856" y="686" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">succeeded</text>
+<rect x="776" y="668" width="160" height="28" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="856" y="686" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">scheduled</text>
 <path d="M 184,718 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
-<rect x="410" y="712" width="140" height="12" rx="2" fill="#04080e"/>
-<text x="480" y="721" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">exhausted fail/recovery</text>
+<rect x="452" y="712" width="56" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="721" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">complete</text>
 <rect x="776" y="704" width="160" height="28" rx="6" fill="#04080e"/>
-<rect x="776" y="704" width="160" height="28" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
-<text x="856" y="722" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">failed</text>
-<rect x="24" y="488" width="160" height="244" rx="6" fill="#04080e"/>
-<rect x="24" y="488" width="160" height="244" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
-<text x="104" y="614" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">active</text>
-<text x="24" y="764" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">A task in blocked, scheduled, ready, or active has one task_runtime row.</text>
+<rect x="776" y="704" width="160" height="28" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="856" y="722" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">succeeded</text>
+<path d="M 184,754 H 774" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="410" y="748" width="140" height="12" rx="2" fill="#04080e"/>
+<text x="480" y="757" fill="#95999d" font-size="8" font-family="Geist Mono" text-anchor="middle" letter-spacing="0.06em">exhausted fail/recovery</text>
+<rect x="776" y="740" width="160" height="28" rx="6" fill="#04080e"/>
+<rect x="776" y="740" width="160" height="28" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="856" y="758" fill="#f2f4f5" font-size="11" font-weight="600" font-family="Geist" text-anchor="middle">failed</text>
+<rect x="24" y="488" width="160" height="280" rx="6" fill="#04080e"/>
+<rect x="24" y="488" width="160" height="280" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="104" y="632" fill="#f2f4f5" font-size="12" font-weight="600" font-family="Geist" text-anchor="middle">active</text>
+<text x="24" y="800" fill="#ced1d4" font-size="9" font-family="Geist Mono" font-weight="400" text-anchor="start">A task in blocked, scheduled, ready, or active has one task_runtime row.</text>
 </svg>

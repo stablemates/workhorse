@@ -37,10 +37,13 @@ How a task operates while a worker runs it.
 |                                                             |                                                           |
 | ----------------------------------------------------------- | --------------------------------------------------------- |
 | [110 Retries](110-retries.md)                               | Attempt budgets, backoff policies, and who sets the delay |
-| [120 Cancellation](120-cancellation.md)                     | How to request that a task stops                          |
+| [112 Checkpoint retries](112-checkpoint-retries.md)         | How to retry one operation in the same attempt (1.5)      |
+| [115 Compensation](115-compensation.md)                     | How to request cleanup before an operation (1.5)          |
+| [120 Cancellation](120-cancellation.md)                     | When to request cancellation or use termination (1.5)     |
 | [130 Durable waits](130-durable-waits.md)                   | How to wait for an hour and keep the worker slot free     |
 | [132 Handler changes](132-handler-changes.md)               | How to deploy new handler code while tasks wait           |
 | [135 Signals](135-signals.md)                               | How to wait for an event from your application            |
+| [137 Task updates](137-task-updates.md)                     | How to read published state and request a change (1.5)    |
 | [140 Deadlines and timeouts](140-deadlines-and-timeouts.md) | Two different time limits, and which one to use           |
 | [145 Human decisions](145-human-decisions.md)               | How to free the worker while a person makes a decision    |
 | [150 Priority](150-priority.md)                             | How to run urgent work before usual FIFO tasks            |
@@ -48,6 +51,8 @@ How a task operates while a worker runs it.
 | [170 Child tasks](170-child-tasks.md)                       | How to start child tasks and use their durable results    |
 | [175 Task groups](175-task-groups.md)                       | How to run one task after many tasks finish               |
 | [180 Agentic flow](180-agentic-flow.md)                     | How to build an agent loop that is safe to run again      |
+
+The operations marked 1.5 are unreleased. Ordinary cancellation is available in 1.4.2.
 
 ## Getting work in
 

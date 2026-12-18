@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 144" width="800" height="144" role="img" aria-labelledby="task-update-dark-title task-update-dark-desc">
+<title id="task-update-dark-title">Apply a task update</title>
+<desc id="task-update-dark-desc">A caller requests three units. The handler receives the request from a private mailbox. Workhorse commits the new published state and the receipt with the decision and result in one transaction.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="800" height="144" fill="#04080e"/>
+<text x="400" y="30" fill="#f2f4f5" font-size="19" font-family="Geist" font-weight="600" text-anchor="middle">Apply a task update</text>
+<rect x="20" y="52" width="232" height="72" rx="6" fill="#04080e"/>
+<rect x="20" y="52" width="232" height="72" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="136" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Caller requests 3 units</text>
+<text x="136" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">A stable request ID</text>
+<path d="M 252,88 H 281" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="284" y="52" width="232" height="72" rx="6" fill="#04080e"/>
+<rect x="284" y="52" width="232" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="400" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Handler receives request</text>
+<text x="400" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">From a private mailbox</text>
+<path d="M 516,88 H 545" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="548" y="52" width="232" height="72" rx="6" fill="#04080e"/>
+<rect x="548" y="52" width="232" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="664" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">One transaction</text>
+<text x="664" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">State: 3 units · receipt: applied</text>
+</svg>

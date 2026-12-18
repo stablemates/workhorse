@@ -163,10 +163,10 @@ const statesDescription =
   "scheduled task in the future. A blocked task becomes ready or scheduled when its prerequisite " +
   "succeeds after or before run_at. Blocked, scheduled, and ready tasks can be canceled " +
   "immediately. Promote moves scheduled to ready, and a claim moves ready to active. An active " +
-  "task stays active on a heartbeat or a cancel request. It becomes canceled on an exact-fence " +
-  "acknowledgement or a requested lease expiry, scheduled on a named durable wait in the same " +
-  "attempt, ready or scheduled on fail or recover with a zero or positive delay, succeeded on " +
-  "complete, and failed on an exhausted fail or recovery.";
+  "task stays active on a heartbeat or a cancel request. After a request, the worker can confirm " +
+  "cancellation or the lease can expire. Termination ends a full-tier task as canceled without waiting. " +
+  "A named durable wait keeps the same attempt. A retry makes the task ready or scheduled. " +
+  "Completion gives a succeeded outcome. If no retry remains, failure or recovery gives a failed outcome.";
 
 const transitions: readonly (readonly [from: string, to: string, trigger: string])[] = [
   ["enqueue", "blocked", "with a live prerequisite"],
@@ -181,6 +181,7 @@ const transitions: readonly (readonly [from: string, to: string, trigger: string
   ["ready", "canceled", "cancel immediately"],
   ["active", "active", "heartbeat / cancel request"],
   ["active", "canceled", "exact-fence acknowledgement or requested lease expiry"],
+  ["active", "canceled", "termination on the full tier"],
   ["active", "scheduled", "named durable wait, same attempt"],
   ["active", "ready", "fail/recover, selected or overridden zero delay"],
   ["active", "scheduled", "fail/recover, selected or overridden positive delay"],
@@ -361,7 +362,7 @@ export const maintenanceCadenceNarrow = {
 const suspendTitle =
   "A suspension clears the owner but keeps the attempt; the wake makes it claimable";
 const suspendDescription =
-  "An active task with worker and fence N calls schedule_wait_v1 with a future target, " +
+  "An active task with worker and fence N calls schedule_wait_v2 with a future target, " +
   "wait_for_signal_v1, or wait_for_human_v1. The task becomes scheduled with wait_name set and no " +
   "owner, or scheduled and parked with a pending task_signal_wait or task_human_wait. promote_v1 " +
   "at run_at, send_signal_v1, or complete_human_wait_v1 makes it ready in the same attempt. A " +
@@ -373,7 +374,7 @@ const suspensions: readonly (readonly [
   state: string,
   wake: string,
 ])[] = [
-  [["schedule_wait_v1", "a future target"], "wait_name set, no owner", "promote_v1 at run_at"],
+  [["schedule_wait_v2", "a future target"], "wait_name set, no owner", "promote_v1 at run_at"],
   [["wait_for_signal_v1", "parked"], "task_signal_wait pending", "send_signal_v1"],
   [["wait_for_human_v1", "parked"], "task_human_wait pending", "complete_human_wait_v1"],
 ];
@@ -427,7 +428,7 @@ export const durableSuspensionsNarrow = {
     const height = eventList(
       d,
       [
-        ["timer", "backend", "schedule_wait_v1", "wake: promote_v1 at run_at"],
+        ["timer", "backend", "schedule_wait_v2", "wake: promote_v1 at run_at"],
         ["signal", "backend", "wait_for_signal_v1", "wake: send_signal_v1"],
         ["human", "backend", "wait_for_human_v1", "wake: complete_human_wait_v1"],
         ["then", "store", "ready", "the same attempt"],

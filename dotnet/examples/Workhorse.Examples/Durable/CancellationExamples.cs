@@ -29,6 +29,22 @@ public sealed class CancellationExamples(Queue queue, NpgsqlDataSource dataSourc
         return result;
     }
 
+    public async Task<TerminationStatus> TerminateUploadAsync(Guid taskId)
+    {
+        var admin = new Admin(dataSource);
+        // docs:start csharp-cancellation-terminate
+        var status = await admin.TerminateTaskAsync(
+            taskId,
+            new AdminAudit
+            {
+                Actor = "ops@example.com",
+                Reason = "upload did not stop",
+                RequestId = "incident-77",
+            });
+        // docs:end
+        return status;
+    }
+
     /// <summary>A worker on <paramref name="queueName"/> whose <c>order.upload</c> handler obeys the cancellation.</summary>
     public Worker UploadWorker(string queueName)
     {

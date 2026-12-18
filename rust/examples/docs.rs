@@ -24,10 +24,11 @@ use workhorse::policies::{
 };
 use workhorse::{
     run_worker_process, Admin, AdminAudit, BatchItem, BatchOptions, BatchResult,
-    BulkRedriveOptions, ChildOutcome, ChildTaskRequest, DeadLetterFilter, DeadLetterQuery,
-    Debounce, DebounceSchedule, Dependencies, DependencyTerminalPolicy, EnqueueOptions,
-    EnqueueRequest, HandlerContext, HandlerError, Idempotency, Queue, ScheduleDefinition,
-    ScheduledTask, TaskGroupCallbacks, TaskState, Throttle, Worker, WorkerOptions,
+    BulkRedriveOptions, ChildOutcome, ChildTaskRequest, CompensationTask, DeadLetterFilter,
+    DeadLetterQuery, Debounce, DebounceSchedule, Dependencies, DependencyTerminalPolicy,
+    EnqueueOptions, EnqueueRequest, HandlerContext, HandlerError, Idempotency, Queue,
+    ScheduleDefinition, ScheduledTask, TaskGroupCallbacks, TaskState, TaskUpdateDecision,
+    TaskUpdateDeliveryStatus, Throttle, Worker, WorkerOptions,
 };
 
 type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -72,6 +73,15 @@ mod payments {
     use workhorse::HandlerError;
 
     pub async fn charge(order_id: &str, idempotency_key: String) -> Result<Value, HandlerError> {
+        Ok(json!({ "orderId": order_id, "idempotencyKey": idempotency_key }))
+    }
+}
+
+mod stock {
+    use serde_json::{json, Value};
+    use workhorse::HandlerError;
+
+    pub async fn reserve(order_id: &str, idempotency_key: String) -> Result<Value, HandlerError> {
         Ok(json!({ "orderId": order_id, "idempotencyKey": idempotency_key }))
     }
 }
@@ -475,6 +485,18 @@ async fn export(
     Ok(json!({ "exported": true }))
 }
 
+async fn terminate(admin: &Admin<Client>, task_id: Uuid) -> Result {
+    // docs:start cancellation-terminate
+    let audit = AdminAudit {
+        actor: "ops@example.com".into(),
+        reason: "upload did not stop".into(),
+        request_id: "incident-77".into(),
+    };
+    let status = admin.terminate_task(task_id, &audit).await?;
+    // docs:end
+    Ok(())
+}
+
 async fn queue_health(queue: &Queue<Client>) -> Result {
     // docs:start queue-health
     let health = queue.health().await?;
@@ -691,6 +713,36 @@ async fn durable_checkpoints(
     Ok(shipment)
 }
 
+async fn checkpoint_retries(
+    context: HandlerContext,
+    order_id: String,
+) -> std::result::Result<Value, HandlerError> {
+    // docs:start checkpoint-retries
+    let reservation = context
+        .retry_checkpoint("reserve", &order_id, 3, Duration::from_secs(5), || {
+            stock::reserve(&order_id, format!("reserve:{order_id}"))
+        })
+        .await?;
+    // docs:end
+    Ok(reservation)
+}
+
+async fn compensation(
+    context: HandlerContext,
+    order_id: String,
+) -> std::result::Result<Value, HandlerError> {
+    // docs:start compensation
+    let cleanup = CompensationTask::new("cleanup", "release", &order_id)?;
+    context.register_compensation("reserve", &order_id, &cleanup).await?;
+    let reservation = context
+        .checkpoint_with_input("reserve", &order_id, || {
+            stock::reserve(&order_id, format!("reserve:{order_id}"))
+        })
+        .await?;
+    // docs:end
+    Ok(reservation)
+}
+
 async fn overview_fulfill(
     queue: &Queue<Client>,
     worker: &Worker,
@@ -760,6 +812,43 @@ async fn durable_external(context: HandlerContext) -> std::result::Result<Value,
         .result;
     // docs:end
     Ok(review)
+}
+
+async fn request_task_update(
+    queue: &Queue<Client>,
+    task_id: Uuid,
+    version: &str,
+    request_id: Uuid,
+    actor: &str,
+) -> Result {
+    // docs:start task-updates-request
+    let status = queue.request_task_update(task_id, version, request_id, actor, &3).await?;
+    let receipt = queue.get_task_update(task_id, request_id).await?;
+    // docs:end
+    Ok(())
+}
+
+async fn update_quantity(context: HandlerContext) -> std::result::Result<Value, HandlerError> {
+    // docs:start task-updates-handler
+    context.publish_task_state(&2).await?;
+    let update = context.receive_update("quantity").await?;
+    if update.status == TaskUpdateDeliveryStatus::Delivered {
+        let current = context
+            .get_task_state()
+            .await?
+            .ok_or_else(|| HandlerError::new("No published state"))?;
+        context
+            .acknowledge_update(
+                "quantity",
+                update.request_id,
+                current.revision,
+                TaskUpdateDecision::Apply(update.input),
+                &"quantity changed",
+            )
+            .await?;
+    }
+    // docs:end
+    Ok(Value::Null)
 }
 
 async fn signals(context: HandlerContext) -> std::result::Result<Value, HandlerError> {

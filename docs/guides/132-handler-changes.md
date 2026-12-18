@@ -276,6 +276,10 @@ For a [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations), `re
 the stored input fingerprint as usual. It cannot charge a budget offline. It refuses to run a
 new permitted operation, even with `allowNew`.
 
+In the 1.5 preview, the test can also use stored compensation requests, checkpoint retry policies,
+published state and task updates. It cannot reserve a new checkpoint start or enqueue cleanup.
+Use a database test to check dispatch and the receipt that a caller reads.
+
 If the replay finds no problem, it returns a report. The report lists the stored names that the
 code replayed, the new names, and the stored names that the code did not ask for. A stored name that
 the code does not ask for is not a failure. Look at that list to find a removed checkpoint.

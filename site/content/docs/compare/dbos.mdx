@@ -23,8 +23,9 @@ differ in six areas:
 - **The model of a step.** DBOS workflow code must be deterministic. A recovered workflow must call
   the same steps in the same order. A Workhorse handler finds each stored result by the name of its
   checkpoint, so the handler does not have to be deterministic.
-- **Retries.** A DBOS step has its own retry settings, and retries are off by default. A Workhorse
-  task has one retry policy, and a retry runs the handler again from its entry.
+- **Retries.** A DBOS step has its own retry settings, and retries are off by default.
+  The Workhorse 1.5 preview adds [checkpoint retries](/docs/checkpoint-retries) with a fixed delay.
+  The start count for that checkpoint persists across task attempts.
 - **Recovery across processes.** A DBOS process recovers the workflows of its executor ID when
   that process starts again. For automatic recovery on another process, DBOS says that its
   Conductor service is required. Self-hosted Conductor needs a paid license for more than one
@@ -57,20 +58,17 @@ DBOS is the better choice in these cases:
 - Your workflows run for a long time and change while they run. DBOS
   [tags each workflow with the application version](https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/upgrading-workflows.md#L95-L112)
   that started it, and recovery runs only the workflows of the current version. `DBOS.patch` marks
-  a changed branch. Workhorse has no code version on a task. It detects only some changes, such as a
-  changed checkpoint input.
+  a changed branch. Workhorse can pin an exact [handler version](/docs/handler-changes) at enqueue.
+  You keep a matching worker available. Workhorse does not select a branch of your code.
 - An operator must run a failed workflow again from a chosen step. DBOS can
   [fork or rewind a workflow](https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-management.md#L74-L97),
-  and the earlier steps keep their stored outputs. Workhorse redrive creates a new task from a dead
-  letter. The new task copies no checkpoints, so the operation of each checkpoint runs again.
-- A message can arrive before the workflow waits for it. DBOS
-  [stores each message](https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-communication.md#L76-L78),
-  and a later `DBOS.recv` reads it. Workhorse refuses a signal before the handler waits for it, and
-  the sender must try again.
-- Each step needs its own retry settings or its own time limit. A DBOS step has its own maximum
+  and the earlier steps keep their stored outputs. Workhorse redrive copies no checkpoints.
+  A TypeScript [checkpoint fork](/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork)
+  can reuse one verified result from an eligible first attempt.
+- Each step needs a different backoff rate or its own time limit. A DBOS step has its own maximum
   attempts, interval, and backoff rate. An async DBOS step can also have a
   [timeout for each attempt](https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/step-tutorial.md#L107-L122).
-  In Workhorse, the task has one retry policy and one execution timeout for all its checkpoints.
+  In Workhorse, checkpoints share the execution timeout of the task attempt.
 - You want to develop without a PostgreSQL server. DBOS
   [uses SQLite by default](https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/database-connection.md#L10-L12)
   for its system database. Workhorse needs PostgreSQL.
@@ -103,12 +101,12 @@ equivalent parts of a workflow platform.
 
 Some words have a different meaning in the two products:
 
-| DBOS                        | Workhorse                           | Difference                                                                                           |
-| --------------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Workflow                    | Task with a handler                 | A Workhorse handler finds stored results by name. It does not have to be deterministic.              |
-| Step                        | `context.checkpoint`                | A checkpoint has a name and no retry settings of its own. The task retry policy applies.             |
-| `DBOS.send` and `DBOS.recv` | `send_signal` and `wait_for_signal` | Workhorse refuses a signal before the handler waits. A wait that ends at its timeout fails the task. |
-| Deduplication ID            | `idempotency` on `enqueue`          | Workhorse keeps the key for a time-to-live, 24 hours by default, also after the task ends.           |
+| DBOS                        | Workhorse                                                  | Difference                                                                                                                |
+| --------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Workflow                    | Task with a handler                                        | A Workhorse handler finds stored results by name. It does not have to be deterministic.                                   |
+| Step                        | `context.checkpoint`                                       | An ordinary checkpoint uses the task retry policy. In the 1.5 preview, use `retry_checkpoint` for a separate start limit. |
+| `DBOS.send` and `DBOS.recv` | [Signal inbox](/docs/signals#receive-more-than-one-signal) | Use an inbox for early messages. The direct signal in the example needs an open wait.                                     |
+| Deduplication ID            | `idempotency` on `enqueue`                                 | Workhorse keeps the key for a time-to-live, 24 hours by default, also after the task ends.                                |
 
 **Example.** An order workflow charges a card, waits for an approval message, and then ships the
 order.

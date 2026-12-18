@@ -114,6 +114,7 @@ import {
   timeoutEnds,
   timeoutEndsNarrow,
 } from "./deadlines-diagram.js";
+import { durableOperations } from "./durable-operations-diagram.js";
 import { durableWaits, durableWaitsNarrow } from "./durable-waits-diagram.js";
 import { externalWaits, externalWaitsNarrow } from "./external-waits-diagram.js";
 import { handlerChangesSameName, handlerChangesSameNameNarrow } from "./handler-changes-diagram.js";
@@ -211,6 +212,7 @@ import { enqueueOutcomes, enqueueOutcomesNarrow } from "./transactional-enqueue-
 /** Every diagram that `pnpm diagrams:generate` writes to `site/diagrams/` and `site/public/diagrams/`. */
 export const diagrams = [
   ...taskDecisions,
+  ...durableOperations,
   readmeOverview,
   readmeOverviewNarrow,
   durableWaits,

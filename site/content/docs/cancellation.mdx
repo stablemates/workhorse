@@ -1,12 +1,15 @@
 ---
 title: Cancellation
-description: Cancel a task that no worker holds at once, or ask a running handler to stop.
+description: Ask a handler to stop, or use Admin termination to close the attempt without waiting for the handler.
 ---
 
-Cancellation ends a task that your app does not need. A call from outside a handler cannot stop
-JavaScript code that runs in the handler. Thus, Workhorse cancels a task at once only if no worker
-holds it. If a handler runs, Workhorse asks the handler to stop, and the handler decides when it
-stops.
+Use `queue.cancel` when your app no longer needs a task. If no worker holds the task, Workhorse
+cancels it at once. If a handler runs, cancellation is cooperative. Workhorse asks the handler to
+stop. Neither cancellation nor termination stops the worker process.
+
+In Workhorse 1.5 (unreleased), an operator can [terminate the task](#terminate-an-active-task)
+without waiting for the handler. Workhorse 1.4.2 does not support termination.
+See the [upgrade instructions](/docs/compatibility#upgrade-from-142-to-the-next-release).
 
 Open a [canceled task in the demo](https://demo.workhorse.run/production/tasks?type=demo.cancellation&filter=canceled).
 For a task that started, **Task history** shows **Cancellation requested** before **Canceled**.
@@ -168,10 +171,10 @@ the supported minimum. Then the worker aborts `ctx.signal` only when a deadline 
 timeout of the task ends, or when the lease expires. After the lease expires, recovery cancels the
 task.
 
-After a cancellation request, the task always ends `canceled`. If the handler returns, throws an
+After a cancellation request, the task ends `canceled`. If the handler returns, throws an
 error, or completes the task, Workhorse refuses the completion or the failure. Then the worker
 confirms the cancellation. If the handler runs after its lease expires, recovery confirms the
-cancellation. Your handler code decides how quickly the cancellation occurs.
+cancellation.
 
 <details>
 <summary>Reference: cooperative cancellation</summary>
@@ -292,7 +295,119 @@ operation of a checkpoint receives the token of the handler.
 Cancellation does not undo effects that the handler started. In the example, the parts that the
 handler uploaded before 20 s stay uploaded. These effects are
 [at-least-once](/docs/concepts). Make each effect safe if it occurs more than one time.
-If you must reverse an effect, write the code that reverses it.
+If you must reverse an effect, write the code that reverses it. In the unreleased version, you can
+register [compensation](/docs/compensation), a cleanup task, before the operation.
+
+## Terminate an active task
+
+**Example.** The `order.upload` handler does not respond to the cancellation request. An operator
+must close the attempt before the lease expires.
+
+1. Your app checks that the operator has permission to terminate the task.
+2. The operator calls `Admin.terminateTask` with a stable request ID.
+3. Workhorse closes the attempt and records the `canceled` outcome. The call returns `terminated`.
+4. The handler finishes an upload. Workhorse rejects its late completion.
+
+<Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
+  <Tab value="TypeScript">
+    ```ts
+    const status = await admin.terminateTask(taskId, {
+      actor: "ops@example.com",
+      reason: "upload did not stop",
+      requestId: "incident-77",
+    });
+    ```
+  </Tab>
+  <Tab value="Python">
+    ```python
+    status = admin.terminate_task(
+        task_id,
+        AdminAudit("ops@example.com", "upload did not stop", "incident-77"),
+    )
+    ```
+  </Tab>
+  <Tab value="Go">
+```go
+status, err := admin.TerminateTask(ctx, taskID, workhorse.AdminAudit{
+	Actor:     "ops@example.com",
+	Reason:    "upload did not stop",
+	RequestID: "incident-77",
+})
+```
+  </Tab>
+  <Tab value="Rust">
+    ```rust
+    let audit = AdminAudit {
+        actor: "ops@example.com".into(),
+        reason: "upload did not stop".into(),
+        request_id: "incident-77".into(),
+    };
+    let status = admin.terminate_task(task_id, &audit).await?;
+    ```
+  </Tab>
+  <Tab value="Ruby">
+    ```ruby
+    audit = Stablemates::Workhorse::AdminAudit.new(
+      actor: "ops@example.com", reason: "upload did not stop", request_id: "incident-77"
+    )
+    status = admin.terminate_task(task_id, audit: audit)
+    ```
+  </Tab>
+  <Tab value="Java">
+    ```java
+    TerminationStatus status =
+        admin.terminateTask(
+            taskId, new AdminAudit("ops@example.com", "upload did not stop", "incident-77"));
+    ```
+  </Tab>
+  <Tab value="Kotlin">
+    ```kotlin
+    val status =
+      admin.terminateTaskSuspend(
+        taskId,
+        AdminAudit("ops@example.com", "upload did not stop", "incident-77"),
+      )
+    ```
+  </Tab>
+  <Tab value="C#">
+    ```csharp
+    var status = await admin.TerminateTaskAsync(
+        taskId,
+        new AdminAudit
+        {
+            Actor = "ops@example.com",
+            Reason = "upload did not stop",
+            RequestId = "incident-77",
+        });
+    ```
+  </Tab>
+</Tabs>
+
+<Diagram
+  name="termination"
+  alt="Cancellation asks the handler to stop. Termination closes the attempt at once and prevents later writes from that claim."
+/>
+
+Termination requires the [full tier](/docs/fast-tier), the default setting for a queue. The task
+does not need a [handler version](/docs/handler-changes#select-a-handler-version-when-you-enqueue-a-task).
+Use read committed isolation. You do not need to request cancellation first.
+If no worker holds the task, Workhorse uses immediate cancellation.
+
+If a request is pending, the outcome keeps the time, actor and reason of the first cancellation.
+Workhorse records the termination separately. If you lose the reply, repeat the call with the same
+task ID, actor, reason and request ID. The call returns `replayed` if the first call succeeded.
+
+Workhorse rejects later writes from the old claim. The handler can still make external calls.
+Termination does not undo an upload.
+
+| Status             | Meaning                                                |
+| ------------------ | ------------------------------------------------------ |
+| `terminated`       | Workhorse ended the task as `canceled`.                |
+| `replayed`         | The same termination request already succeeded.        |
+| `request_conflict` | The same request ID has a different actor or reason.   |
+| `already_terminal` | A different request or another outcome ended the task. |
+| `unsupported`      | The task uses the fast tier.                           |
+| `not_found`        | No task has this ID.                                   |
 
 ## Know which result wins a race
 

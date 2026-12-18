@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 424" width="360" height="424" role="img" aria-labelledby="compensation-narrow-dark-title compensation-narrow-dark-desc">
+<title id="compensation-narrow-dark-title">Register cleanup before the call</title>
+<desc id="compensation-narrow-dark-desc">The handler registers cleanup before it reserves stock. If the task fails or ends canceled, Workhorse records pending cleanup with the outcome. A later tick tries to enqueue cleanup independently.</desc>
+<defs><marker id="arrow-dark" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#ced1d4"/></marker></defs>
+<rect width="360" height="424" fill="#04080e"/>
+<text x="180" y="30" fill="#f2f4f5" font-size="18" font-family="Geist" font-weight="600" text-anchor="middle">Register cleanup before the call</text>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="52" width="336" height="72" rx="6" fill="rgba(242,244,245,0.05)" stroke="#ced1d4" stroke-width="1"/>
+<text x="180" y="84" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Register cleanup</text>
+<text x="180" y="105" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">If needed: release stock</text>
+<path d="M 180,124 V 145" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="148" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="148" width="336" height="72" rx="6" fill="rgba(242,244,245,0.03)" stroke="rgba(242,244,245,0.4)" stroke-width="1" stroke-dasharray="4,3"/>
+<text x="180" y="180" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Reserve stock</text>
+<text x="180" y="201" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Call the provider</text>
+<path d="M 180,220 V 241" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="244" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="244" width="336" height="72" rx="6" fill="rgba(252,152,76,0.08)" stroke="#fc984c" stroke-width="1.4"/>
+<text x="180" y="276" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Task: failed or canceled</text>
+<text x="180" y="297" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">Cleanup becomes pending</text>
+<path d="M 180,316 V 337" fill="none" stroke="#ced1d4" stroke-width="1.2" marker-end="url(#arrow-dark)"/>
+<rect x="12" y="340" width="336" height="72" rx="6" fill="#04080e"/>
+<rect x="12" y="340" width="336" height="72" rx="6" fill="#0a1017" stroke="#f2f4f5" stroke-width="1"/>
+<text x="180" y="372" fill="#f2f4f5" font-size="16" font-family="Geist" font-weight="600" text-anchor="middle">Independent cleanup</text>
+<text x="180" y="393" fill="#ced1d4" font-size="14" font-family="Geist" font-weight="400" text-anchor="middle">A later tick tries to enqueue it</text>
+</svg>

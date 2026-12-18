@@ -17,7 +17,7 @@ type WorkhorseStatus = "Supported" | "Partial" | "Planned" | "Not supported" | "
 type CompetitorStatus = "Supported" | "Partial" | "Not supported";
 
 /** A status row says whether a product has a capability; a text row names a value. */
-type RowKind = "status" | "text";
+type RowKind = "status" | "text" | "mechanism";
 
 /** The row of a Workhorse matrix that a status cell restates. */
 interface FeatureReference {
@@ -47,6 +47,7 @@ type WorkhorseCell = WorkhorseStatusCell | WorkhorseTextCell;
 interface CompetitorCellBase {
   /** A public URL at the pinned version that supports the cell. */
   readonly source: string;
+  readonly additionalSource?: string;
   /** The competitor version the source describes. Equal to the product's version. */
   readonly version: string;
   /** A short quote or code reference from the source, for the reviewer and the quarterly check. */
@@ -87,6 +88,7 @@ interface ComparisonCategory {
 interface ComparisonGroup {
   readonly id: string;
   readonly title: string;
+  readonly checked?: string;
 }
 
 export interface ComparisonRow {
@@ -124,6 +126,7 @@ export interface ComparisonProduct {
   /** The ISO date when a person last checked every cell against `version`. */
   readonly checked: string;
   readonly repository: string;
+  readonly editionDocs?: string;
   /** What the product is, in its own terms. */
   readonly summary: string;
   readonly cells: Readonly<Record<string, CompetitorCell>>;
@@ -222,9 +225,16 @@ function readableDate(date: string): string {
   });
 }
 
-/** The line above a product table that says what was checked and when. */
+export function groupChecks(): string {
+  return comparisons.groups
+    .flatMap((group) =>
+      group.checked ? [`${group.title}: checked on ${readableDate(group.checked)}.`] : [],
+    )
+    .join(" ");
+}
+
 export function checkedLine(product: ComparisonProduct): string {
-  return `Last checked on ${readableDate(product.checked)} against ${product.name} ${product.version}.`;
+  return `Last checked on ${readableDate(product.checked)} against ${product.name} ${product.version} (full table). ${groupChecks()}`.trimEnd();
 }
 
 // Markdown for the agent twin. `site/scripts/mdx-to-markdown.ts` replaces a
@@ -238,13 +248,16 @@ function tableText(text: string): string {
 
 function workhorseMarkdown(cell: WorkhorseCell, base: string): string {
   const text = cellText(cell);
-  const shown = cell.page ? `[${text}](${base}${cell.page}.md)` : text;
+  const shown = cell.page ? `[${text}](${base}${cell.page.replace(/(?=#|$)/, ".md")})` : text;
   return tableText(cell.note ? `${shown}. ${cell.note}` : shown);
 }
 
 function competitorMarkdown(cell: CompetitorCell): string {
   const text = cellText(cell);
-  return tableText(`${cell.note ? `${text}. ${cell.note}` : text} ([source](${cell.source}))`);
+  const extra = cell.additionalSource ? ` ([additional source](${cell.additionalSource}))` : "";
+  return tableText(
+    `${cell.note ? `${text}. ${cell.note}` : text} ([source](${cell.source}))${extra}`,
+  );
 }
 
 /** The Markdown of a product table, one table for each group. */
@@ -316,5 +329,5 @@ export function hubMarkdown(base: string): string {
       ),
     ].join("\n"),
   );
-  return [...features, ...categories].join("\n\n");
+  return [groupChecks(), ...features, ...categories].filter(Boolean).join("\n\n");
 }

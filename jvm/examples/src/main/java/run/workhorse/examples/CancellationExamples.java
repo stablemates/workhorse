@@ -7,9 +7,12 @@ import java.util.Objects;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
+import run.workhorse.Admin;
+import run.workhorse.AdminAudit;
 import run.workhorse.CancelResult;
 import run.workhorse.CancellationToken;
 import run.workhorse.Queue;
+import run.workhorse.TerminationStatus;
 import run.workhorse.Worker;
 
 /** The Java tabs of the site page about cancellation. */
@@ -31,6 +34,15 @@ public final class CancellationExamples {
     CancelResult result = queue.cancel(taskId, actor.email(), "customer withdrew the order");
     // docs:end
     return result;
+  }
+
+  TerminationStatus terminate(Admin admin, UUID taskId) {
+    // docs:start java-cancellation-terminate
+    TerminationStatus status =
+        admin.terminateTask(
+            taskId, new AdminAudit("ops@example.com", "upload did not stop", "incident-77"));
+    // docs:end
+    return status;
   }
 
   /** A worker on {@code queueName} whose {@code order.upload} handler obeys the cancellation. */

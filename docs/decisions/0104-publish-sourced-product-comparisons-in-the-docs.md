@@ -48,6 +48,9 @@ result.
    cells of one product use the version of that product, and the page shows that version and the
    date of the last check.
 
+   If a check covers one group across all products, record its date on the group. Show that date
+   separately from the date of the full check in HTML and Markdown. Keep the product version.
+
    One exception applies. If the OpenTelemetry project publishes an instrumentation package for a
    product, the OpenTelemetry cell of that product can cite the package. The note of the cell must
    name the OpenTelemetry project as the publisher. No other third-party source is permitted.
@@ -63,13 +66,18 @@ result.
    choice", and "Move from X". The rows include facts where the other product is stronger. A
    competitor cell says "Not supported" only when its source shows the absence. The text uses no
    superlatives.
+
+   When products solve a problem in different ways, name the documented mechanism instead of
+   inferring a status. State its scope and edition. A Workhorse status beside such a mechanism
+   still needs the matrix check in rule 6. Mark unreleased Workhorse operations in the cell.
+
 8. **Wording.** The pages follow ADR 0051. They describe Workhorse as a durable task queue with its
    three claims. They do not use "durable execution" or "exactly-once" for Workhorse. A page for a
    workflow platform starts with the difference between the two categories and does not call
    Workhorse a substitute.
 9. **Upkeep.** Each published page has a recurring quarterly check issue in Linear. The check
-   confirms every cell against the newest release, then changes the version and the date. No test
-   checks the date.
+   confirms every cell against the newest release, then changes the version and the date. Remove
+   a group date when all products have a more recent full check.
 10. **Free and paid editions.** A competitor cell states the free edition of the product. If a paid
     edition, a paid license, or a managed service of the product reaches a higher status, the cell
     also names it in a `paid` field with its status. The tables and the Markdown export show both,

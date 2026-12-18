@@ -4,6 +4,7 @@ import {
   cellText,
   checkedLine,
   comparisonProduct,
+  groupChecks,
   hubCategories,
   hubRows,
   isPublished,
@@ -87,6 +88,14 @@ function CellContent({ cell }: { cell: Cell }) {
           className="wh-link-underline ml-1.5 text-[12.5px] text-fd-muted-foreground"
         >
           source
+        </a>
+      ) : null}
+      {"additionalSource" in cell && cell.additionalSource ? (
+        <a
+          href={cell.additionalSource}
+          className="wh-link-underline ml-1.5 text-[12.5px] text-fd-muted-foreground"
+        >
+          additional source
         </a>
       ) : null}
     </>
@@ -228,8 +237,10 @@ function HubFeature({ row }: { row: ComparisonRow }) {
 }
 
 function HubTable() {
+  const checks = groupChecks();
   return (
     <div className="not-prose mt-6 text-[14.5px] leading-relaxed">
+      {checks && <p className="mb-3 text-fd-muted-foreground">{checks}</p>}
       {hubRows().map((row) => (
         <HubFeature key={row.id} row={row} />
       ))}

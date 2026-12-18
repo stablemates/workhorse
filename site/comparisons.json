@@ -26,6 +26,11 @@
       "title": "Executing work"
     },
     {
+      "id": "lifecycle",
+      "title": "Task lifecycle",
+      "checked": "2026-12-17"
+    },
+    {
       "id": "operating",
       "title": "Operating"
     },
@@ -182,7 +187,8 @@
         },
         "page": "/docs/cancellation",
         "note": "The handler gets an abort signal. Cancellation is cooperative."
-      }
+      },
+      "hub": true
     },
     {
       "id": "concurrency-limits",
@@ -245,6 +251,195 @@
         },
         "page": "/docs/signals",
         "note": "Timers, signals, and human decisions release the lease."
+      }
+    },
+    {
+      "id": "checkpoint-retry",
+      "group": "lifecycle",
+      "label": "Retry one operation",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Checkpoint retries"
+        },
+        "page": "/docs/checkpoint-retries",
+        "note": "1.5 preview. A versioned full-tier task can wait and retry one checkpoint in the same attempt. The start limit persists across attempts."
+      }
+    },
+    {
+      "id": "compensation",
+      "group": "lifecycle",
+      "label": "Arrange cleanup before an operation",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Compensation"
+        },
+        "page": "/docs/compensation",
+        "note": "1.5 preview. Register cleanup on a versioned full-tier task. After failure or cancellation, cleanup tasks enter the queue in reverse registration order. They can run in any order."
+      }
+    },
+    {
+      "id": "published-state",
+      "group": "lifecycle",
+      "label": "Read state while work runs",
+      "kind": "mechanism",
+      "hub": false,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Published state and task updates"
+        },
+        "page": "/docs/task-updates",
+        "note": "1.5 preview. A versioned full-tier handler publishes JSON and a revision on each claim. A caller can read them only during a live claim."
+      }
+    },
+    {
+      "id": "acknowledged-updates",
+      "group": "lifecycle",
+      "label": "Request a change and read the decision",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Published state and task updates"
+        },
+        "page": "/docs/task-updates",
+        "note": "1.5 preview. A versioned full-tier handler decides a request. The receipt and any state change commit together. Read the receipt by request ID."
+      }
+    },
+    {
+      "id": "termination",
+      "group": "lifecycle",
+      "label": "End a task without waiting for its handler",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Audited termination"
+        },
+        "page": "/docs/cancellation#terminate-an-active-task",
+        "note": "1.5 preview. Admin ends a full-tier task as canceled and fences late writes. It does not kill the process. The CLI and dashboard can only request cancellation."
+      }
+    },
+    {
+      "id": "handler-versioning",
+      "group": "lifecycle",
+      "label": "Select compatible code for a task",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Handler versions"
+        },
+        "page": "/docs/handler-changes#select-a-handler-version-when-you-enqueue-a-task",
+        "note": "Pin the exact handler version at enqueue. Only a worker that registers that version can claim the task. You manage deployments."
+      }
+    },
+    {
+      "id": "checkpoint-fork",
+      "group": "lifecycle",
+      "label": "Reuse work in a new run",
+      "kind": "mechanism",
+      "hub": true,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Checkpoint fork"
+        },
+        "page": "/docs/dead-letters#choose-between-redrive-and-a-checkpoint-fork",
+        "note": "TypeScript Admin can fork an eligible failed first attempt with one verified checkpoint. Redrive copies no checkpoints."
+      }
+    },
+    {
+      "id": "replay-testing",
+      "group": "lifecycle",
+      "label": "Test a handler against saved work",
+      "kind": "text",
+      "hub": false,
+      "workhorse": {
+        "value": "TypeScript only",
+        "source": "docs/parity.md",
+        "page": "/docs/handler-changes#test-a-change-against-the-stored-state-of-a-task",
+        "note": "TypeScript replayHandler tests supplied records without a database. It does not replay a workflow event history."
+      }
+    },
+    {
+      "id": "child-cancellation",
+      "group": "lifecycle",
+      "label": "Cancel child work with its parent",
+      "kind": "mechanism",
+      "hub": false,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Linked child fan-out and result join"
+        },
+        "page": "/docs/child-tasks#cancel-a-parent-or-a-child",
+        "note": "Opt in per child. A canceled parent queues a cancellation request for each selected child. Other children continue."
+      }
+    },
+    {
+      "id": "groups",
+      "group": "lifecycle",
+      "label": "Coordinate a group of tasks",
+      "kind": "mechanism",
+      "hub": false,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Task groups"
+        },
+        "page": "/docs/task-groups",
+        "note": "A sealed group waits for every member to finish. Each member has its own retry policy. The group can enqueue callbacks."
+      }
+    },
+    {
+      "id": "continuation",
+      "group": "lifecycle",
+      "label": "Continue work with a short history",
+      "kind": "mechanism",
+      "hub": false,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Bounded continuation"
+        },
+        "page": "/docs/durable-execution#start-with-a-short-history",
+        "note": "A full-tier handler can finish its task and start a new task with explicit input in one transaction. The new ID has no earlier checkpoints."
+      }
+    },
+    {
+      "id": "inbox",
+      "group": "lifecycle",
+      "label": "Receive messages sent before a wait",
+      "kind": "mechanism",
+      "hub": false,
+      "workhorse": {
+        "status": "Supported",
+        "feature": {
+          "doc": "docs/features.md",
+          "row": "Signal inbox"
+        },
+        "page": "/docs/signals#receive-more-than-one-signal",
+        "note": "A versioned full-tier task has bounded mailboxes. A stable receive ID returns the same message on replay. Direct signals need an open wait."
       }
     },
     {
@@ -461,6 +656,91 @@
           "version": "12.38.0",
           "evidence": "Dependent jobs are created in a blocked state and won't be eligible for fetching until all parent jobs have completed. (Looked at docs/api: no API suspends a running job for a timer or signal.)"
         },
+        "checkpoint-retry": {
+          "value": "Retries per job in a batch",
+          "note": "With perJobResults, the handler can report individual failures for retry. If it throws, the entire batch fails.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/workers.md#L28-L51",
+          "evidence": "JobResult pairs each job ID with completed, failed, or deadletter. The queue policy controls retries for failed jobs.",
+          "version": "12.38.0"
+        },
+        "compensation": {
+          "value": "Transaction rollback",
+          "note": "If a transactional handler throws, pg-boss rolls back its writes through tx and the job completion together.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/workers.md#L54-L69",
+          "evidence": "The transactional option supplies tx to the handler. A separate connection records failure after rollback.",
+          "version": "12.38.0"
+        },
+        "published-state": {
+          "value": "Job output",
+          "note": "For a batch of one job, pg-boss stores the handler's return value in the job's output when it completes.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/workers.md#L28-L30",
+          "evidence": "Default batch handling saves the return value as output when batchSize is 1.",
+          "version": "12.38.0"
+        },
+        "acknowledged-updates": {
+          "value": "Update count and job IDs",
+          "note": "update() returns the IDs and count of jobs it changes. Only jobs in created or retry state qualify.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/jobs.md#L249-L280",
+          "evidence": "UpdateResponse contains jobs and updated. The operation excludes active and terminal jobs.",
+          "version": "12.38.0"
+        },
+        "termination": {
+          "value": "Cancel an active job",
+          "note": "An operator can call cancel on an active job. With heartbeats enabled, the handler gets an abort signal when the worker detects the lost claim.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/jobs.md#L708-L710",
+          "additionalSource": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/queues.md#L121-L123",
+          "evidence": "cancel(name, id, options) cancels a pending or active job. The next successful heartbeat signals the loss of the claim.",
+          "version": "12.38.0"
+        },
+        "handler-versioning": {
+          "value": "Routing by queue name",
+          "note": "work() registers a handler for a named queue. The application can use separate queues for different handlers.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/workers.md#L3-L15",
+          "evidence": "work(name, options, handler) adds a polling worker for that queue and returns a worker ID.",
+          "version": "12.38.0"
+        },
+        "checkpoint-fork": {
+          "value": "Standalone job from a dead letter",
+          "note": "redrive() creates a new job with empty output and a new ID. It does not resume the original flow.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/jobs.md#L576-L591",
+          "evidence": "The copy retains sourceRootId, but the dependency rows still refer to the original ID.",
+          "version": "12.38.0"
+        },
+        "replay-testing": {
+          "value": "Test clock and job spies",
+          "note": "A test can advance the worker and database clocks together and use a spy to check job completion.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/testing.md#L107-L123",
+          "evidence": "The TestClock example starts a worker, sends a delayed job, calls tick(), and waits for the completed state by ID.",
+          "version": "12.38.0"
+        },
+        "child-cancellation": {
+          "value": "Explicit cancellation of blocked children",
+          "note": "If a parent fails or the caller cancels it, the child stays blocked. The caller can cancel the child separately.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/jobs.md#L419-L421",
+          "evidence": "The flow rules allow cancel() or fail() on a blocked child after parent failure or cancellation.",
+          "version": "12.38.0"
+        },
+        "groups": {
+          "value": "Wait for all parents",
+          "note": "A flow can make one job wait until all jobs in its dependsOn list complete.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/jobs.md#L402-L419",
+          "evidence": "The load job names extract-a and extract-b as parents. Both must complete before a worker can fetch load.",
+          "version": "12.38.0"
+        },
+        "continuation": {
+          "value": "Follow-up job in the same transaction",
+          "note": "A transactional handler can use send() with its transaction to commit the next job with the current job's completion.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/workers.md#L58-L69",
+          "evidence": "The charge-customer handler passes db: tx when it sends the send-receipt job.",
+          "version": "12.38.0"
+        },
+        "inbox": {
+          "value": "Events to subscribed queues",
+          "note": "publish() sends the event data as a job to each subscribed queue.",
+          "source": "https://github.com/timgit/pg-boss/blob/12.38.0/docs/api/pubsub.md#L3-L28",
+          "evidence": "The user.signed-up example creates separate jobs on the email-welcome and crm-sync queues.",
+          "version": "12.38.0"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Free, MIT. A separate package, @pg-boss/dashboard, in packages/dashboard of the same repository.",
@@ -665,6 +945,90 @@
           "version": "0.18.0",
           "evidence": "Reviewed the task helpers (abortPromise, abortSignal, addJob, addJobs, getQueueName, job, logger, query, withPgClient) and the docs: no helper suspends a running job for a timer or a signal."
         },
+        "checkpoint-retry": {
+          "value": "Retry failed batch entries",
+          "note": "If a task returns one promise per array item, Graphile Worker retries only the items whose promises reject.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/tasks.md#L199-L205",
+          "evidence": "For matching input and result arrays, the worker removes successful entries from the payload before it queues the job again.",
+          "version": "0.18.0"
+        },
+        "compensation": {
+          "value": "Permanent failure event",
+          "note": "Application code can listen for job:failed to handle a permanent failure. The event includes the job and error.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/worker-events.md#L145-L153",
+          "evidence": "The worker emits job:error for an exception and job:failed for a permanent failure.",
+          "version": "0.18.0"
+        },
+        "published-state": {
+          "value": "Application progress table",
+          "note": "The docs suggest passing a row ID in the payload so the task can update progress in an application table.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/schema.md#L40-L60",
+          "evidence": "Tracking jobs, step 4: the task updates a separate row that the application can keep after job deletion.",
+          "version": "0.18.0"
+        },
+        "acknowledged-updates": {
+          "value": "Replacement by job key",
+          "note": "In replace mode, a matching key updates an unlocked job. If the worker has locked it, Graphile Worker schedules another job.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/job-key.md#L47-L54",
+          "evidence": "The default job_key_mode overwrites an unlocked row, merges array payloads, and schedules a separate job for a locked row.",
+          "version": "0.18.0"
+        },
+        "termination": {
+          "value": "Prevent a later retry",
+          "note": "For a running job, remove_job() prevents another attempt after failure but leaves the current attempt in place.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/job-key.md#L149-L155",
+          "evidence": "The remove_job caveat distinguishes a locked job from a pending job. Removal suppresses another run on failure.",
+          "version": "0.18.0"
+        },
+        "handler-versioning": {
+          "value": "Routing by task identifier",
+          "note": "The job's task identifier selects the function that the worker runs.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/tasks.md#L11-L16",
+          "evidence": "Each task has a unique name. The task executor is the function for that identifier.",
+          "version": "0.18.0"
+        },
+        "checkpoint-fork": {
+          "value": "Reschedule an existing job",
+          "note": "reschedule_jobs() can change the attempt count and start time of an unlocked failed job by ID.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/admin-functions.md#L59-L89",
+          "evidence": "The SQL example passes job IDs, run_at, attempts, and max_attempts. The function returns the updated jobs.",
+          "version": "0.18.0"
+        },
+        "replay-testing": {
+          "value": "One test run with PostgreSQL",
+          "note": "runTaskListOnce() uses a PostgreSQL client to run the supplied task list with one worker in noncontinuous mode.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/src/main.ts#L1428-L1456",
+          "evidence": "runTaskListOnce takes a TaskList and PoolClient. It starts _runTaskList with concurrency: 1 and continuous: false.",
+          "version": "0.18.0"
+        },
+        "child-cancellation": {
+          "value": "Remove pending jobs by key",
+          "note": "The caller can remove a pending follow-up job with remove_job() and the job's key.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/job-key.md#L129-L140",
+          "evidence": "The pending job example calls graphile_worker.remove_job('abc'). The key no longer identifies a row after success.",
+          "version": "0.18.0"
+        },
+        "groups": {
+          "value": "Serial jobs in a named queue",
+          "note": "Jobs with the same queue_name run one at a time. The queue can contain different tasks.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/sql-add-job.md#L17-L27",
+          "evidence": "add_job takes the task identifier and queue_name separately. A shared queue name serializes the jobs.",
+          "version": "0.18.0"
+        },
+        "continuation": {
+          "value": "Enqueue from a task",
+          "note": "A running task can use helpers.addJob() to enqueue the next job or helpers.addJobs() to enqueue several jobs.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/tasks.md#L235-L241",
+          "evidence": "The task helper API exposes both addJob and addJobs to task code.",
+          "version": "0.18.0"
+        },
+        "inbox": {
+          "value": "Accumulate events by job key",
+          "note": "With preserve_run_at, new array payloads for the same pending job accumulate without changing its scheduled time.",
+          "source": "https://github.com/graphile/worker/blob/v0.18.0/website/docs/job-key.md#L87-L117",
+          "evidence": "Two process_events calls with the my_batch key concatenate their arrays before the job runs.",
+          "version": "0.18.0"
+        },
         "dashboard": {
           "status": "Not supported",
           "note": "No web UI ships. Admin functions help you build your own.",
@@ -866,6 +1230,93 @@
           "source": "https://github.com/riverqueue/river/blob/v0.49.0/error.go#L30-L43",
           "version": "0.49.0",
           "evidence": "JobSnooze can be returned from a Worker's Work method to cause the job to be tried again after the specified duration. This will not increment the job's Attempt count. River Pro: https://github.com/riverqueue/riverui/blob/v0.21.0/CHANGELOG.md#L67 \"the all new workflow engine in River Pro v0.24.0, including signals, timers\""
+        },
+        "checkpoint-retry": {
+          "value": "Resume steps on job retry",
+          "note": "When a step fails, River stops subsequent steps. On a job retry, ResumableStep skips steps that already succeeded.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/resumable.go#L46-L57",
+          "evidence": "ResumableStep uses unique step names. A step error fails the job, and code outside steps still runs.",
+          "version": "0.49.0"
+        },
+        "compensation": {
+          "value": "Error and panic handlers",
+          "note": "An application can handle a job error or panic and set SetCancelled to stop further retries.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/error_handler.go#L9-L35",
+          "evidence": "ErrorHandler receives the job row in HandleError and HandlePanic. Both return an ErrorHandlerResult.",
+          "version": "0.49.0"
+        },
+        "published-state": {
+          "value": "Publish output during work",
+          "note": "Inside a worker, JobUpdate() can write the output that RecordOutput() has collected so far to the job row.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1679-L1705",
+          "evidence": "When the worker omits JobUpdateParams.Output, JobUpdate and JobUpdateTx use the recorded output from the work context.",
+          "version": "0.49.0"
+        },
+        "acknowledged-updates": {
+          "value": "Job row after an output update",
+          "note": "JobUpdate() accepts a job ID and new output. The caller receives the database row or an error.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1679-L1695",
+          "evidence": "JobUpdateParams has an Output field. Client.JobUpdate returns (*rivertype.JobRow, error) from the database operation, not a handler reply.",
+          "version": "0.49.0"
+        },
+        "termination": {
+          "value": "Cooperative context cancellation",
+          "note": "JobCancel() requests cancellation of the running job's context. The goroutine continues until the worker returns.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1503-L1515",
+          "evidence": "After the client receives cancellation, a worker that returns an error cancels the job. A successful return still completes it.",
+          "version": "0.49.0"
+        },
+        "handler-versioning": {
+          "value": "Job kind aliases",
+          "note": "During a rename, KindAliases() lets one worker accept both the old job kind and the new one.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/job.go#L39-L69",
+          "evidence": "JobArgsWithKindAliases registers one worker under multiple names until jobs with the old kind finish their retries.",
+          "version": "0.49.0"
+        },
+        "checkpoint-fork": {
+          "value": "Resume the same step by cursor",
+          "note": "On retry, ResumableStepCursor gives the step its saved cursor. The step code decides where to resume.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/resumable.go#L86-L99",
+          "evidence": "ResumableSetCursor records a position in job metadata for a later attempt of the same job.",
+          "version": "0.49.0"
+        },
+        "replay-testing": {
+          "value": "Simulate a step or cursor in tests",
+          "note": "A rivertest worker can start after a named step or run that step with a cursor that the test supplies.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/rivertest/resumable.go#L11-L44",
+          "evidence": "ResumableStepAfter and ResumableStepAtCursor set insert options for testWorker.Work to simulate earlier progress.",
+          "version": "0.49.0"
+        },
+        "child-cancellation": {
+          "value": "By job ID or River Pro workflow",
+          "note": "JobCancel() targets one job ID. The paid River Pro package also accepts a cancellation request for a workflow ID.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1492-L1505",
+          "evidence": "JobCancel targets one job. The River Pro endpoint calls WorkflowCancelTx with the workflow ID and returns CancelledJobs",
+          "version": "0.49.0",
+          "additionalSource": "https://github.com/riverqueue/riverui/blob/v0.21.0/riverproui/internal/prohandler/pro_handler_api_endpoints.go#L234-L253"
+        },
+        "groups": {
+          "value": "Batch insert or River Pro workflow",
+          "note": "InsertMany() adds jobs with individual arguments and options. The paid River Pro package groups tasks by workflow ID and records their dependencies.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1949-L1959",
+          "evidence": "InsertMany takes a slice of InsertManyParams. River Pro exposes WorkflowID and Deps for each task",
+          "version": "0.49.0",
+          "additionalSource": "https://github.com/riverqueue/riverui/blob/v0.21.0/riverproui/internal/prohandler/pro_handler_api_endpoints.go#L889-L901"
+        },
+        "continuation": {
+          "value": "Reschedule the same job",
+          "note": "A worker can return JobSnooze() to run the same job later without increasing its attempt count.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/error.go#L30-L44",
+          "evidence": "JobSnooze takes a duration. A zero duration makes the job available again immediately.",
+          "version": "0.49.0"
+        },
+        "inbox": {
+          "value": "Job arguments or River Pro signals",
+          "note": "Insert() sends arguments in a new job. The paid River Pro package also records signals with keys and payloads for workflow tasks.",
+          "source": "https://github.com/riverqueue/river/blob/v0.49.0/client.go#L1887-L1904",
+          "evidence": "Insert takes job arguments. The River Pro task signal endpoint lists signals by task name and returns Key and Payload",
+          "version": "0.49.0",
+          "additionalSource": "https://github.com/riverqueue/riverui/blob/v0.21.0/riverproui/internal/prohandler/pro_handler_api_endpoints.go#L411-L446"
         },
         "dashboard": {
           "status": "Supported",
@@ -1075,6 +1526,90 @@
           "version": "1.7.0",
           "evidence": "You can specify that a step should always run in its own execution by passing the +isolated: true+ option. ... :resume_options - Options to pass to +retry_job+ when resuming the job. Defaults to { wait: 5.seconds }. (continuable.rb#L94: retry_job(**self.resume_options). Looked at the Solid Queue README: no API makes a running job wait for a signal.)"
         },
+        "checkpoint-retry": {
+          "value": "Active Job resumption",
+          "note": "By default, Active Job 8.1.4 retries a continuable job after an error if it completed a step or advanced a cursor.",
+          "source": "https://github.com/rails/rails/blob/v8.1.4/activejob/lib/active_job/continuation.rb#L168-L185",
+          "evidence": "Rails 8.1.4: resume_errors_after_advancing defaults to true. max_resumptions and resume_options apply to the job.",
+          "version": "1.7.0"
+        },
+        "compensation": {
+          "value": "Batch failure callback",
+          "note": "If any member fails, Solid Queue enqueues the on_failure job after all members finish their retries.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/README.md#L696-L706",
+          "evidence": "Batch jobs: on_failure waits for the batch to finish with at least one failure. The callback is a regular job.",
+          "version": "1.7.0"
+        },
+        "published-state": {
+          "value": "Batch progress counters",
+          "note": "A batch reports pending, completed and failed jobs, plus the percentage complete.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/README.md#L756-L762",
+          "evidence": "Batch progress and counters: progress_percentage uses logical jobs. Automatic retries keep the Active Job ID.",
+          "version": "1.7.0"
+        },
+        "acknowledged-updates": {
+          "value": "Enqueue receipt",
+          "note": "The successfully_enqueued flag confirms that Solid Queue saved a job, not that a running job accepted a change.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/app/models/solid_queue/job.rb#L35-L41",
+          "evidence": "Job.enqueue assigns provider_job_id when persisted? is true and sets successfully_enqueued from persisted?.",
+          "version": "1.7.0"
+        },
+        "termination": {
+          "value": "Discard blocked during execution",
+          "note": "Solid Queue rejects a request to discard a job in progress.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/app/models/solid_queue/claimed_execution.rb#L85-L87",
+          "evidence": "ClaimedExecution#discard raises UndiscardableError for a running job.",
+          "version": "1.7.0"
+        },
+        "handler-versioning": {
+          "value": "Queue selection by worker",
+          "note": "A worker selects queues by name or prefix, not by code version.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/README.md#L271-L284",
+          "evidence": "The queues setting accepts a list, a trailing wildcard for a prefix, or * for all queues.",
+          "version": "1.7.0"
+        },
+        "checkpoint-fork": {
+          "value": "Retry the failed job",
+          "note": "A manual retry resets the execution counters and prepares the same job to run again.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/app/models/solid_queue/failed_execution.rb#L21-L29",
+          "evidence": "FailedExecution#retry calls job.reset_execution_counters and job.prepare_for_execution under a lock, then removes the failed execution.",
+          "version": "1.7.0"
+        },
+        "replay-testing": {
+          "value": "Worker restart test",
+          "note": "The integration test stops a worker during the first step, restarts processing and checks that the second step finishes.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/test/integration/continuation_test.rb#L32-L53",
+          "evidence": "ContinuationTest sends TERM, checks step_one, starts processes again and checks step_two. This test runs workers.",
+          "version": "1.7.0"
+        },
+        "child-cancellation": {
+          "value": "Discard ready batch members",
+          "note": "After a bulk discard removes ready jobs, the batch maintenance sweep counts the removed members as complete.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/test/models/solid_queue/batch_test.rb#L454-L473",
+          "evidence": "The batch test calls ReadyExecution.discard_all_in_batches, then Batch.sweep_stalled, and checks pending_jobs and completed_jobs.",
+          "version": "1.7.0"
+        },
+        "groups": {
+          "value": "Batch callbacks",
+          "note": "After all retries finish, a batch can enqueue jobs on completion, success or failure.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/README.md#L694-L706",
+          "evidence": "SolidQueue::Batch supports on_finish, on_success and on_failure. A member can enqueue more jobs in its batch.",
+          "version": "1.7.0"
+        },
+        "continuation": {
+          "value": "Success callback with arguments",
+          "note": "A batch can start a separate job with its own arguments after the batch succeeds.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/README.md#L750-L754",
+          "evidence": "The on_success example supplies a configured BatchSuccessJob instance with arguments.",
+          "version": "1.7.0"
+        },
+        "inbox": {
+          "value": "Arguments on a new job",
+          "note": "Solid Queue stores the serialized Active Job input with the ID of the new job.",
+          "source": "https://github.com/rails/solid_queue/blob/v1.7.0/app/models/solid_queue/job.rb#L63-L73",
+          "evidence": "Job.attributes_from_active_job records active_job_id, class_name and arguments from active_job.serialize.",
+          "version": "1.7.0"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Mission Control – Jobs is a free separate gem from the Rails organization.",
@@ -1202,6 +1737,7 @@
       "version": "2.24.2",
       "checked": "2026-10-17",
       "repository": "https://github.com/oban-bg/oban",
+      "editionDocs": "https://oban.pro/docs/pro/1.8.7/",
       "summary": "Oban is job processing for Elixir, backed by PostgreSQL, MySQL, or SQLite3, that retains jobs in the database after they run.",
       "cells": {
         "transactional-enqueue": {
@@ -1313,6 +1849,94 @@
           "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/worker.ex#L262-L275",
           "version": "2.24.2",
           "evidence": "\"When returning `{:snooze, period}` in `c:perform/1`, the job is postponed for at least the specified period. ... Snoozing schedules execution for the specified period in the future and rolls back the job's `attempt`.\" (Looked at the return values of perform/1 in worker.ex#L89-L106: no wait for a signal or an event.)"
+        },
+        "checkpoint-retry": {
+          "value": "Job attempts",
+          "note": "When perform/1 returns an error, Oban retries the job until it exhausts its attempts.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/worker.ex#L346-L353",
+          "evidence": "Oban.Worker maps {:error, reason} to retryable or discarded according to the remaining attempts.",
+          "version": "2.24.2"
+        },
+        "compensation": {
+          "value": "Failure events and Pro compensation",
+          "note": "Oban reports job failures through telemetry, while paid Oban Pro 1.8.7 can undo completed workflow steps in reverse dependency order.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/telemetry.ex#L20-L30",
+          "evidence": "Oban emits a job exception event after recording failure. Oban Pro 1.8.7: compensate/1 handles completed steps on cancellation or discard by default.",
+          "version": "2.24.2",
+          "additionalSource": "https://oban.pro/docs/pro/1.8.7/Oban.Pro.Workflow.html#module-compensations"
+        },
+        "published-state": {
+          "value": "Job metadata",
+          "note": "An application can save custom metadata on a job with Oban.update_job.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban.ex#L1633-L1666",
+          "evidence": "The update fields include :meta. The example sets a batch ID in the metadata of a job by ID.",
+          "version": "2.24.2"
+        },
+        "acknowledged-updates": {
+          "value": "Job record update",
+          "note": "Oban.update_job returns the updated record or an error, not a decision from the running worker.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban.ex#L1647-L1683",
+          "evidence": "The update_job specification returns {:ok, Job.t()} or {:error, term()}. The warning covers changes to args, queue and worker during execution.",
+          "version": "2.24.2"
+        },
+        "termination": {
+          "value": "Stop the job process",
+          "note": "Oban.cancel_job kills the running job process unless the job finishes successfully first.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban.ex#L1472-L1485",
+          "evidence": "The cancel_job documentation distinguishes failure during cancellation from successful completion before cancellation.",
+          "version": "2.24.2"
+        },
+        "handler-versioning": {
+          "value": "Worker module name",
+          "note": "The executor resolves the worker module from the name on the job.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/queues/executor.ex#L102-L113",
+          "evidence": "resolve_worker calls Worker.from_string(exec.job.worker) and stores the module or records a failure.",
+          "version": "2.24.2"
+        },
+        "checkpoint-fork": {
+          "value": "Retry the same job ID",
+          "note": "The Basic engine makes the selected job available again and adds an attempt if necessary.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/engines/basic.ex#L363-L390",
+          "evidence": "retry_job filters by ID. retry_all_jobs updates the matching rows, resets terminal timestamps and adjusts max_attempts.",
+          "version": "2.24.2"
+        },
+        "replay-testing": {
+          "value": "Worker test with an attempt number",
+          "note": "Oban.Testing.perform_job calls the worker with test arguments and a chosen attempt number, then checks the return value.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/testing.ex#L266-L294",
+          "evidence": "The helper checks worker options and results. The example passes attempt: 42 to exercise attempt handling.",
+          "version": "2.24.2"
+        },
+        "child-cancellation": {
+          "value": "Query or Pro dependency policy",
+          "note": "Oban cancels jobs by query, while paid Oban Pro 1.8.7 propagates cancellation to dependent jobs by default.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban.ex#L1533-L1554",
+          "evidence": "cancel_all_jobs accepts a query. Oban Pro 1.8.7: ignore_cancelled changes the default policy for dependent jobs.",
+          "version": "2.24.2",
+          "additionalSource": "https://oban.pro/docs/pro/1.8.7/Oban.Pro.Workflow.html#module-dependency-handling"
+        },
+        "groups": {
+          "value": "Bulk insert and Pro batches",
+          "note": "Oban inserts multiple jobs together, while paid Oban Pro 1.8.7 adds callbacks when all jobs finish or all succeed.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban.ex#L792-L808",
+          "evidence": "insert_all accepts a list of changesets. Oban Pro 1.8.7: batch_exhausted/1 includes canceled and discarded jobs. batch_completed/1 requires completion.",
+          "version": "2.24.2",
+          "additionalSource": "https://oban.pro/docs/pro/1.8.7/Oban.Pro.Batch.html#module-handler-callbacks"
+        },
+        "continuation": {
+          "value": "Snooze the current job",
+          "note": "A worker can postpone the same job with a snooze without using an attempt.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/worker.ex#L262-L275",
+          "evidence": "Returning {:snooze, period} schedules the job again and rolls back attempt without changing max_attempts.",
+          "version": "2.24.2"
+        },
+        "inbox": {
+          "value": "Channel notifications and Pro signals",
+          "note": "Oban notifies registered processes, while paid Oban Pro 1.8.7 keeps the last unread signal for each job ID.",
+          "source": "https://github.com/oban-bg/oban/blob/v2.24.2/lib/oban/notifier.ex#L124-L140",
+          "evidence": "Notifier.listen relays channel messages to processes. Oban Pro 1.8.7: Worker.signal/2 keeps the last payload before consumption by await_signal/1.",
+          "version": "2.24.2",
+          "additionalSource": "https://oban.pro/docs/pro/1.8.7/Oban.Pro.Worker.html#signal/2"
         },
         "dashboard": {
           "status": "Supported",
@@ -1551,6 +2175,90 @@
           "source": "https://github.com/rails/rails/blob/v8.1.4/activejob/lib/active_job/continuation.rb#L157-L183",
           "version": "4.22.1",
           "evidence": "You can specify that a step should always run in its own execution by passing the +isolated: true+ option. ... :resume_options - Options to pass to +retry_job+ when resuming the job. Defaults to { wait: 5.seconds }. (Looked at the GoodJob README: no API makes a running job wait for a signal.)"
+        },
+        "checkpoint-retry": {
+          "value": "Active Job retry after progress",
+          "note": "After a step completes or its cursor advances, Active Job 8.1.4 can retry the continuable job on error with its progress.",
+          "source": "https://github.com/rails/rails/blob/v8.1.4/activejob/lib/active_job/continuation.rb#L146-L185",
+          "evidence": "Rails 8.1.4: the continuation tracks completed steps and the current cursor. resume_errors_after_advancing controls the retry on error.",
+          "version": "4.22.1"
+        },
+        "compensation": {
+          "value": "First discard callback",
+          "note": "GoodJob enqueues the batch discard callback on the first discard, without waiting for the other jobs.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/README.md#L933-L941",
+          "evidence": "The :discard event fires on the first discard. The :finish event waits for all jobs and retries.",
+          "version": "4.22.1"
+        },
+        "published-state": {
+          "value": "Mutable batch properties",
+          "note": "A callback job can read and change the properties of a batch and save the changes.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/README.md#L941-L954",
+          "evidence": "MyBatchCallbackJob reads batch.properties, assigns a new user and calls batch.save.",
+          "version": "4.22.1"
+        },
+        "acknowledged-updates": {
+          "value": "Reschedule an unfinished job",
+          "note": "GoodJob locks the job to change its schedule and rejects the change if the job has finished.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/app/models/good_job/job.rb#L731-L741",
+          "evidence": "Job#reschedule_job checks finished_at under with_appropriate_lock and raises ActionForStateMismatchError or updates scheduled_at.",
+          "version": "4.22.1"
+        },
+        "termination": {
+          "value": "Force discard",
+          "note": "The dashboard can mark a job as discarded without stopping the running code.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/config/locales/en.yml#L133-L137",
+          "evidence": "The confirm_force_discard prompt distinguishes the discard record from stopping the running job.",
+          "version": "4.22.1"
+        },
+        "handler-versioning": {
+          "value": "Active Job class and queue",
+          "note": "GoodJob records the Active Job class name and the selected queue when it enqueues a job.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/app/models/good_job/job.rb#L345-L356",
+          "evidence": "Job.enqueue_args stores active_job.class.name in job_class and uses the configured queue or the default queue.",
+          "version": "4.22.1"
+        },
+        "checkpoint-fork": {
+          "value": "New execution of a discarded job",
+          "note": "A manual retry creates another execution for the discarded job and increments its execution count.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/app/models/good_job/job.rb#L668-L708",
+          "evidence": "Job#retry_job checks finished_at and error, increments active_job.executions and calls active_job.retry_job.",
+          "version": "4.22.1"
+        },
+        "replay-testing": {
+          "value": "Inline tests with a test clock",
+          "note": "Tests can advance the clock and call GoodJob.perform_inline to run scheduled jobs from the database.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/README.md#L1610-L1621",
+          "evidence": "Write tests: the example schedules MyJob, advances time with travel_to and runs GoodJob.perform_inline.",
+          "version": "4.22.1"
+        },
+        "child-cancellation": {
+          "value": "Discard an individual job",
+          "note": "GoodJob can discard a selected job under a lock and record a discard error on its execution.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/app/models/good_job/job.rb#L715-L722",
+          "evidence": "Job#discard_job calls _discard_job for that job under with_appropriate_lock and marks the execution as finished.",
+          "version": "4.22.1"
+        },
+        "groups": {
+          "value": "Batch callbacks",
+          "note": "GoodJob can enqueue a callback after all members finish, after all succeed or on the first discard.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/README.md#L933-L941",
+          "evidence": "Batch callback jobs: :finish includes retries, :success requires all members to succeed and :discard uses the first discard.",
+          "version": "4.22.1"
+        },
+        "continuation": {
+          "value": "Next stage from a batch callback",
+          "note": "The batch callback can read the current stage and enqueue the next set of jobs with a new stage value.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/README.md#L994-L1013",
+          "evidence": "The BatchJob example branches on batch.properties[:stage] and calls batch.enqueue with stage: 1 or stage: 2.",
+          "version": "4.22.1"
+        },
+        "inbox": {
+          "value": "PostgreSQL notifications",
+          "note": "A GoodJob listener passes each PostgreSQL notification to its registered recipients.",
+          "source": "https://github.com/bensheldon/good_job/blob/v4.22.1/lib/good_job/notifier.rb#L10-L14",
+          "evidence": "GoodJob::Notifier uses PostgreSQL LISTEN and NOTIFY. The listener thread forwards messages to recipients.",
+          "version": "4.22.1"
         },
         "dashboard": {
           "status": "Supported",
@@ -1850,6 +2558,90 @@
           "version": "3.10.0",
           "evidence": "procrastinate_job_status: 'todo' (\"The job is queued\"), 'doing' (\"The job has been fetched by a worker\"), 'succeeded', 'failed', 'cancelled', 'aborting' (legacy), 'aborted'."
         },
+        "checkpoint-retry": {
+          "value": "Retry the task function",
+          "note": "On each attempt, the worker calls the synchronous or asynchronous task function with the job's stored arguments.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/procrastinate/worker.py#L295-L323",
+          "evidence": "Both run_async_task and run_sync_task invoke task(*job_args, **job.task_kwargs) through middleware.",
+          "version": "3.10.0"
+        },
+        "compensation": {
+          "value": "Cleanup in task middleware",
+          "note": "Task middleware can place cleanup code in a finally block around the task call.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/advanced/middleware.md#L3-L51",
+          "evidence": "The sync and async examples wrap call_next() in try and finally. The middleware runs in the task's context.",
+          "version": "3.10.0"
+        },
+        "published-state": {
+          "value": "Job events with timestamps",
+          "note": "The procrastinate_events table records when a job starts, waits for retry, fails, or succeeds.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/advanced/events.md#L12-L35",
+          "evidence": "Event rows refer to a job and record a time and type, including started, deferred_for_retry, failed, and succeeded.",
+          "version": "3.10.0"
+        },
+        "acknowledged-updates": {
+          "value": "Abort request status",
+          "note": "For a running job, a true result from cancel_job_by_id() with abort=True confirms the request, not that the task stopped.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/procrastinate/manager.py#L350-L379",
+          "evidence": "The method returns a boolean for cancellation or an abort request. The task must respond to the request.",
+          "version": "3.10.0"
+        },
+        "termination": {
+          "value": "Task handles an abort request",
+          "note": "Synchronous tasks can check should_abort(). Asynchronous tasks receive CancelledError at an await and can catch it.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/advanced/cancellation.md#L48-L92",
+          "evidence": "The sync example raises JobAborted. The async example shields an operation and catches asyncio.CancelledError.",
+          "version": "3.10.0"
+        },
+        "handler-versioning": {
+          "value": "Task name aliases",
+          "note": "When a task changes name, the application can keep the old name as an alias for jobs already in the queue.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/procrastinate/blueprints.py#L275-L284",
+          "evidence": "The aliases parameter adds names to the same task, including its previous name for scheduled jobs.",
+          "version": "3.10.0"
+        },
+        "checkpoint-fork": {
+          "value": "New job from configured arguments",
+          "note": "JobDeferrer copies its configured arguments, applies the caller's changes, and creates a new job with its own ID.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/procrastinate/jobs.py#L160-L198",
+          "evidence": "make_new_job copies and updates task_kwargs. defer_async submits the new job and returns job.id.",
+          "version": "3.10.0"
+        },
+        "replay-testing": {
+          "value": "In-memory worker tests",
+          "note": "InMemoryConnector lets tests inspect queued jobs and run a worker without PostgreSQL. The example checks the task's side effect.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/production/testing.md#L3-L34",
+          "evidence": "The fixture uses replace_connector, checks app.connector.jobs, and calls app.run_worker(wait=False).",
+          "version": "3.10.0"
+        },
+        "child-cancellation": {
+          "value": "Cancel a follow-up job by ID",
+          "note": "The caller can cancel a pending job by ID or pass abort=True to request that a running job stop.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/advanced/cancellation.md#L3-L38",
+          "evidence": "The job manager examples call cancel_job_by_id and cancel_job_by_id_async with a specific job ID.",
+          "version": "3.10.0"
+        },
+        "groups": {
+          "value": "Batch of jobs for one task",
+          "note": "batch_defer() creates several jobs for the same task. Each job gets its own set of arguments.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/basics/batch_defer.md#L1-L35",
+          "evidence": "Both batch_defer and batch_defer_async accept separate dictionaries for each call to my_task.",
+          "version": "3.10.0"
+        },
+        "continuation": {
+          "value": "Sequence jobs with a shared lock",
+          "note": "With the same lock, the next job waits for the prior job to finish, even if the prior job fails.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/docs/howto/advanced/locks.md#L7-L24",
+          "evidence": "The example defers two tasks with lock=customer.id. The second can run after either outcome of the first.",
+          "version": "3.10.0"
+        },
+        "inbox": {
+          "value": "Queue notifications with job IDs",
+          "note": "When the application inserts a todo job, PostgreSQL sends its ID to the queue's channel and the channel for all queues.",
+          "source": "https://github.com/procrastinate-org/procrastinate/blob/3.10.0/procrastinate/sql/schema.sql#L404-L416",
+          "evidence": "The trigger at schema.sql:567-570 selects new todo jobs. procrastinate_notify_queue_job_inserted_v1 calls pg_notify twice with NEW.id.",
+          "version": "3.10.0"
+        },
         "dashboard": {
           "status": "Partial",
           "note": "Free Django admin pages can retry, cancel, or abort jobs. No standalone web UI exists.",
@@ -2026,6 +2818,92 @@
           "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/States/AwaitingState.cs#L25-L35",
           "version": "1.8.25",
           "evidence": "\"Defines the *intermediate* state of a background job when it is waiting for a parent background job to be finished before it is moved to the EnqueuedState\". A job is one method call; src/Hangfire.Core has no API that suspends a running job until a timer or a signal."
+        },
+        "checkpoint-retry": {
+          "value": "Job retry counter",
+          "note": "The retry filter schedules the failed job again while the next retry fits the attempt limit.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/AutomaticRetryAttribute.cs#L275-L284",
+          "evidence": "AutomaticRetryAttribute reads the RetryCount job parameter, adds one and calls ScheduleAgainLater if the count is within Attempts.",
+          "version": "1.8.25"
+        },
+        "compensation": {
+          "value": "Continuation on deletion",
+          "note": "A cleanup job can use OnlyOnDeletedState to run when its parent enters the Deleted state.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/ContinuationsSupportAttribute.cs#L328-L347",
+          "evidence": "ShouldStartContinuation tests OnlyOnDeletedState against DeletedState.StateName, separately from the success condition.",
+          "version": "1.8.25"
+        },
+        "published-state": {
+          "value": "Named job parameters",
+          "note": "A running method can store a named value on its job and read that value through PerformContext.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/Server/PerformContext.cs#L112-L139",
+          "evidence": "SetJobParameter serializes a value under BackgroundJob.Id and a name. GetJobParameter reads the parameter from storage by default.",
+          "version": "1.8.25"
+        },
+        "acknowledged-updates": {
+          "value": "Conditional state change",
+          "note": "ChangeState can check the current state and return whether Hangfire applied the requested state.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/IBackgroundJobClient.cs#L97-L125",
+          "evidence": "ChangeState checks expectedState when supplied. If an election filter selects another state, the method returns false.",
+          "version": "1.8.25"
+        },
+        "termination": {
+          "value": "Deletion and cooperative cancellation",
+          "note": "Delete changes the job state, but a running method can continue unless it responds to cancellation.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/BackgroundJobClientExtensions.cs#L691-L723",
+          "evidence": "Delete requests DeletedState and does not guarantee that running code stops. CancellationToken behavior",
+          "version": "1.8.25",
+          "additionalSource": "https://github.com/HangfireIO/Hangfire.Documentation/blob/e28fd858af4f684b98c9b71c6198c809cdd3cdea/background-methods/using-cancellation-tokens.rst#L23-L31"
+        },
+        "handler-versioning": {
+          "value": "Stored method signature",
+          "note": "Hangfire resolves the method from its stored type, method name and parameter types.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/Storage/InvocationData.cs#L94-L136",
+          "evidence": "SerializeJob stores typeName, methodName and parameterTypes. DeserializeJob uses the configured type resolver to find the method.",
+          "version": "1.8.25"
+        },
+        "checkpoint-fork": {
+          "value": "Requeue the same ID",
+          "note": "Requeue changes the selected job to the Enqueued state and can require a specific current state.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/BackgroundJobClientExtensions.cs#L815-L835",
+          "evidence": "Requeue calls ChangeState with the original jobId, a new EnqueuedState and the optional fromState condition.",
+          "version": "1.8.25"
+        },
+        "replay-testing": {
+          "value": "Mock client test",
+          "note": "The unit test uses a mock client to check which method and arguments the application enqueues.",
+          "source": "https://github.com/HangfireIO/Hangfire.Documentation/blob/e28fd858af4f684b98c9b71c6198c809cdd3cdea/background-methods/writing-unit-tests.rst#L40-L59",
+          "evidence": "CheckForSpamJob_ShouldBeEnqueued verifies IBackgroundJobClient.Create, the method name, the argument and EnqueuedState.",
+          "version": "1.8.25"
+        },
+        "child-cancellation": {
+          "value": "Delete a waiting continuation",
+          "note": "If the parent result does not meet the condition, Hangfire selects Deleted for a continuation that still waits.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/ContinuationsSupportAttribute.cs#L194-L220",
+          "evidence": "The filter skips jobs outside AwaitingState and selects DeletedState when ShouldStartContinuation returns false.",
+          "version": "1.8.25"
+        },
+        "groups": {
+          "value": "One parent or Pro batches",
+          "note": "A continuation waits for one parent, while paid Hangfire Pro can start a batch after all jobs in another batch finish.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/BackgroundJob.cs#L606-L618",
+          "evidence": "ContinueJobWith takes one parentId. Hangfire Pro: ContinueBatchWith links batches.",
+          "version": "1.8.25",
+          "additionalSource": "https://github.com/HangfireIO/Hangfire.Documentation/blob/e28fd858af4f684b98c9b71c6198c809cdd3cdea/background-methods/using-batches.rst#L65-L79"
+        },
+        "continuation": {
+          "value": "Separate job after success",
+          "note": "ContinueJobWith creates a separate job with its own ID and method call for Hangfire to enqueue after the parent succeeds.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.Core/BackgroundJob.cs#L606-L618",
+          "evidence": "ContinueJobWith takes a parent ID and a method expression and returns the ID of the new background job.",
+          "version": "1.8.25"
+        },
+        "inbox": {
+          "value": "Named value in SQL Server",
+          "note": "The SQL Server storage adapter replaces a parameter value on a later write to the same job ID and name.",
+          "source": "https://github.com/HangfireIO/Hangfire/blob/v1.8.25/src/Hangfire.SqlServer/SqlServerConnection.cs#L328-L375",
+          "evidence": "SetJobParameter updates or inserts a JobParameter row. GetJobParameter selects one value for the job ID and name.",
+          "version": "1.8.25"
         },
         "dashboard": {
           "status": "Supported",
@@ -2276,6 +3154,90 @@
           "version": "6.3.16",
           "evidence": "\"This can be handled using the `moveToDelayed` method... throwing a special error (`DelayedError`...)\"; \"This can be handled using the `moveToWaitingChildren` method\". Read docs/gitbook/guide: no API to wait for an external signal."
         },
+        "checkpoint-retry": {
+          "value": "Step in job data",
+          "note": "On retry, the example processor resumes at the step that application code saved with updateData.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/patterns/process-step-jobs.md#L15-L35",
+          "evidence": "The switch starts at job.data.step and advances to Step.Second only after doInitialStepStuff returns.",
+          "version": "6.3.16"
+        },
+        "compensation": {
+          "value": "Parent cleanup on failure",
+          "note": "With continueParentOnFailure, a child failure lets the parent start cleanup while other children still run.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/flows/continue-parent.md#L11-L18",
+          "evidence": "The child option releases the parent on failure. The parent processor supplies the cleanup logic.",
+          "version": "6.3.16"
+        },
+        "published-state": {
+          "value": "Job progress events",
+          "note": "Job.updateProgress saves a number or object and emits a progress event on the queue.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/src/classes/job.ts#L548-L557",
+          "evidence": "Job.updateProgress calls backend.updateProgress with the job ID before queue.emit.",
+          "version": "6.3.16"
+        },
+        "acknowledged-updates": {
+          "value": "Job data replacement",
+          "note": "Job.updateData returns a promise for the storage operation, not a decision from the processor.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/src/classes/job.ts#L537-L546",
+          "evidence": "Job.updateData replaces this.data and returns backend.updateData as Promise<void>.",
+          "version": "6.3.16"
+        },
+        "termination": {
+          "value": "Cooperative abort signal",
+          "note": "Worker.cancelJob signals the processor, which can release resources and reject its promise.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/workers/cancelling-jobs.md#L44-L65",
+          "evidence": "The processor listens for abort on the signal and rejects its promise with the cancellation reason.",
+          "version": "6.3.16"
+        },
+        "handler-versioning": {
+          "value": "Dispatch by job name",
+          "note": "The documented processor selects application code with a switch on job.name.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/patterns/named-processor.md#L5-L23",
+          "evidence": "One Worker handles taskType1 and taskType2 with separate switch branches.",
+          "version": "6.3.16"
+        },
+        "checkpoint-fork": {
+          "value": "Retry the existing job",
+          "note": "Job.retry moves a failed or completed job back to the waiting queue.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/jobs/retrying-job.md#L3-L34",
+          "evidence": "The example retrieves a job by ID with Job.fromId and calls retry on that job.",
+          "version": "6.3.16"
+        },
+        "replay-testing": {
+          "value": "Processor test fixture",
+          "note": "The test processor reads the step from its input and calls updateData, so a test can supply both directly.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/tests/fixtures/fixture_processor_steps.js#L5-L35",
+          "evidence": "The exported function takes a job with data and updateData. The SECOND branch writes FINISH.",
+          "version": "6.3.16"
+        },
+        "child-cancellation": {
+          "value": "Remove unstarted children",
+          "note": "A parent can use removeUnprocessedChildren to remove waiting and delayed children without stopping active children.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/flows/continue-parent.md#L20-L25",
+          "evidence": "The method leaves active, completed and failed children in place.",
+          "version": "6.3.16"
+        },
+        "groups": {
+          "value": "Flow with a parent job",
+          "note": "By default, the parent job waits until all its children succeed.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/flows/README.md#L3-L8",
+          "evidence": "FlowProducer creates a tree. The parent enters the waiting queue after its children succeed.",
+          "version": "6.3.16"
+        },
+        "continuation": {
+          "value": "Enqueue the next action",
+          "note": "In the queue-per-action pattern, application code adds the next job when the current action finishes.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/patterns/flows.md#L3-L11",
+          "evidence": "The older flow pattern uses a separate queue for each action and sends the next job on completion.",
+          "version": "6.3.16"
+        },
+        "inbox": {
+          "value": "Custom queue events",
+          "note": "QueueEventsProducer publishes a named event with data for subscribers to the queue.",
+          "source": "https://github.com/taskforcesh/bullmq/blob/v6.3.16/docs/gitbook/guide/events/create-custom-events.md#L3-L34",
+          "evidence": "The producer and QueueEvents use the same queue name. The listener selects the event by name.",
+          "version": "6.3.16"
+        },
         "dashboard": {
           "status": "Not supported",
           "paid": {
@@ -2473,6 +3435,90 @@
           "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/tasks.rst#L576-L584",
           "version": "5.6.3",
           "evidence": "\"When you call ``retry`` it'll send a new message, using the same task-id\". The userguide has no API to suspend a running task or to wait for an external signal."
+        },
+        "checkpoint-retry": {
+          "value": "Retry the task",
+          "note": "Task.retry sends a new message to the same queue with the same task ID.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/tasks.rst#L576-L588",
+          "evidence": "Task.retry requests another execution of the task and records the retry as a task state.",
+          "version": "5.6.3"
+        },
+        "compensation": {
+          "value": "Error callback",
+          "note": "With link_error, the worker can call an error handler directly with the request, exception and traceback.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/canvas.rst#L559-L573",
+          "evidence": "The on_error example sets link_error to log_error.s() and describes a direct function call.",
+          "version": "5.6.3"
+        },
+        "published-state": {
+          "value": "Custom task state",
+          "note": "A task can call update_state with a state name and metadata, such as current and total counts.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/tasks.rst#L1276-L1296",
+          "evidence": "The upload_files example reports PROGRESS with current and total in meta.",
+          "version": "5.6.3"
+        },
+        "acknowledged-updates": {
+          "value": "Worker control replies",
+          "note": "A client can request replies from workers for a control command, such as a change to a rate limit.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/workers.rst#L463-L483",
+          "evidence": "The broadcast example uses reply=True and shows a separate rate_limit response from each worker.",
+          "version": "5.6.3"
+        },
+        "termination": {
+          "value": "Terminate the worker process",
+          "note": "With the prefork pool, revoke with terminate targets the child process, which might already run another task.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/workers.rst#L501-L543",
+          "evidence": "The revoke section lists supported pools and warns administrators that the signal targets the process rather than a specific task.",
+          "version": "5.6.3"
+        },
+        "handler-versioning": {
+          "value": "Task name registry",
+          "note": "The worker uses the task name to select code from its local registry.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/tasks.rst#L1843-L1849",
+          "evidence": "Messages identify the task by name. The worker resolves it against locally installed code.",
+          "version": "5.6.3"
+        },
+        "checkpoint-fork": {
+          "value": "Copy a task signature",
+          "note": "Signature.clone copies the task description and can merge new arguments and options.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/celery/canvas.py#L444-L468",
+          "evidence": "Signature.clone builds a signature from the task, args, kwargs and a deep copy of the options.",
+          "version": "5.6.3"
+        },
+        "replay-testing": {
+          "value": "Direct calls with mocks",
+          "note": "The testing guide calls the task directly and replaces application operations with mocks.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/testing.rst#L71-L99",
+          "evidence": "The send_order tests patch Product.order and, for the failure case, send_order.retry.",
+          "version": "5.6.3"
+        },
+        "child-cancellation": {
+          "value": "Revoke group members",
+          "note": "GroupResult.revoke sends a revoke request for the task IDs in the group.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/workers.rst#L580-L595",
+          "evidence": "The worker guide identifies GroupResult.revoke as a caller of the list form of revoke.",
+          "version": "5.6.3"
+        },
+        "groups": {
+          "value": "Chord callback",
+          "note": "A chord can pass the results of a group to a callback after the group finishes.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/docs/userguide/canvas.rst#L397-L414",
+          "evidence": "The chord example passes the list of results from the add tasks to tsum.",
+          "version": "5.6.3"
+        },
+        "continuation": {
+          "value": "Replace the current task",
+          "note": "Task.replace ends the current task and gives its ID to the replacement.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/celery/app/task.py#L949-L965",
+          "evidence": "Task.replace takes a signature and ends the original task without running subsequent statements.",
+          "version": "5.6.3"
+        },
+        "inbox": {
+          "value": "Abort request in the database",
+          "note": "With a database result backend, an AbortableTask can check for an abort request from the producer.",
+          "source": "https://github.com/celery/celery/blob/v5.6.3/celery/contrib/abortable.py#L10-L79",
+          "evidence": "AbortableAsyncResult.abort requests a stop. The task polls is_aborted through the database backend.",
+          "version": "5.6.3"
         },
         "dashboard": {
           "status": "Supported",
@@ -2715,6 +3761,91 @@
           "version": "8.1.7",
           "evidence": "perform_in(interval, *args) schedules a job before it starts. Read lib/sidekiq/job.rb, lib/sidekiq/job/iterable.rb, and Changes.md: no API suspends a running job until a timer or a signal."
         },
+        "checkpoint-retry": {
+          "value": "Iterable job cursor",
+          "note": "If an iteration raises an exception, Sidekiq saves the cursor before it raises the exception again.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/job/iterable.rb#L209-L234",
+          "evidence": "iterate_with_enumerator sets the cursor before each_iteration. The rescue block calls flush_state and raises again.",
+          "version": "8.1.7"
+        },
+        "compensation": {
+          "value": "Hook after retries end",
+          "note": "When retries end, Sidekiq can call a job-specific block with the job message and exception.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/job_retry.rb#L250-L262",
+          "evidence": "JobRetry.retries_exhausted reads sidekiq_retries_exhausted_block and calls it with msg and exception.",
+          "version": "8.1.7"
+        },
+        "published-state": {
+          "value": "Iterable job state",
+          "note": "IterableJobQuery reads the saved cursor, execution count and run time from Redis by job ID.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/api.rb#L1406-L1462",
+          "evidence": "IterableJobQuery.bulk_fetch reads the iteration hashes. State exposes cursor, executions and runtime.",
+          "version": "8.1.7"
+        },
+        "acknowledged-updates": {
+          "value": "Cancellation marker receipt",
+          "note": "For an iterable job, Client.cancel! returns the Redis marker timestamp, not confirmation that the job stopped.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/client.rb#L61-L74",
+          "evidence": "Client.cancel! uses HSETNX and HGET for the cancelled field and returns its integer value.",
+          "version": "8.1.7"
+        },
+        "termination": {
+          "value": "Cooperative iteration check",
+          "note": "An iterable job checks for cancellation before iteration and during state saves between items.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/job/iterable.rb#L198-L231",
+          "evidence": "iterate_with_enumerator calls on_cancel if is_cancelled? or flush_state reports cancellation.",
+          "version": "8.1.7"
+        },
+        "handler-versioning": {
+          "value": "Ruby class lookup",
+          "note": "The processor loads the class named in the job message and creates an instance of that class.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/processor.rb#L141-L154",
+          "evidence": "Processor uses Object.const_get on the class field of job_hash, then calls new.",
+          "version": "8.1.7"
+        },
+        "checkpoint-fork": {
+          "value": "Requeue a retry entry",
+          "note": "SortedEntry.retry removes the entry from the retry set and submits its job message again.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/api.rb#L642-L650",
+          "evidence": "SortedEntry.retry decodes the stored message, adjusts retry_count if present and calls Client.push.",
+          "version": "8.1.7"
+        },
+        "replay-testing": {
+          "value": "Inline job call",
+          "note": "perform_inline runs the job through middleware with arguments from a JSON round trip.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/job.rb#L213-L246",
+          "evidence": "Setter.perform_inline invokes client middleware, serializes and reads the payload, then calls perform through server middleware.",
+          "version": "8.1.7"
+        },
+        "child-cancellation": {
+          "value": "Delete a queued job",
+          "note": "Application code can delete an individual job from its queue before a worker takes it.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/api.rb#L529-L535",
+          "evidence": "JobRecord.delete uses LREM for one matching queue entry and reports whether it removed one.",
+          "version": "8.1.7"
+        },
+        "groups": {
+          "value": "Bulk enqueue and Pro batches",
+          "note": "The free edition offers perform_bulk, while Sidekiq Pro adds nested batches with success callbacks.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/job.rb#L323-L343",
+          "evidence": "The Sidekiq Pro example registers :success on parent and child batches. The free API is in lib/sidekiq/job.rb:323-343.",
+          "version": "8.1.7",
+          "additionalSource": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/docs/Pro-2.0-Upgrade.md#L21-L45"
+        },
+        "continuation": {
+          "value": "Resume the iterable job",
+          "note": "On shutdown, an iterable job saves its cursor in Redis and returns to the queue to resume later.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/iterable_job.rb#L22-L29",
+          "evidence": "After a shutdown check, the job resumes through build_enumerator with the saved cursor.",
+          "version": "8.1.7"
+        },
+        "inbox": {
+          "value": "Process control signals",
+          "note": "Sidekiq sends control signals to a Redis list for a worker process, not to an individual job.",
+          "source": "https://github.com/sidekiq/sidekiq/blob/v8.1.7/lib/sidekiq/api.rb#L1196-L1233",
+          "evidence": "Process.stop! requests TERM. Process.signal pushes the signal to a list keyed by process identity and sets an expiry.",
+          "version": "8.1.7"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "The free Web UI ships in the open source gem.",
@@ -2931,6 +4062,90 @@
           "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/errors.py#L77-L89",
           "version": "2.2.1",
           "evidence": "\"Actors may raise this error when they should be retried.\" \"If the ``delay`` argument is provided, then the message will be retried after at least that amount of time (in milliseconds).\" The guide and the cookbook have no API to suspend a running actor or to wait for an external signal."
+        },
+        "checkpoint-retry": {
+          "value": "Retry the actor message",
+          "note": "The retry middleware enqueues the message again after an explicit delay or a delay that it calculates.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/middleware/retries.py#L139-L148",
+          "evidence": "Retries uses Retry.delay or compute_backoff and calls broker.enqueue with the message and delay.",
+          "version": "2.2.1"
+        },
+        "compensation": {
+          "value": "Actor after retries end",
+          "note": "When retries end, the on_retry_exhausted actor can receive the failed message and retry counts.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/middleware/retries.py#L114-L137",
+          "evidence": "Retries marks the message as failed and sends its fields, retries and max_retries to the configured actor.",
+          "version": "2.2.1"
+        },
+        "published-state": {
+          "value": "Stored actor result",
+          "note": "With result storage enabled, the Results middleware saves the return value after the actor succeeds.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/results/middleware.py#L85-L98",
+          "evidence": "Results.after_process_message checks store_results and the exception before it calls backend.store_result.",
+          "version": "2.2.1"
+        },
+        "acknowledged-updates": {
+          "value": "Outcome callbacks",
+          "note": "Callback actors can receive the original message with the result or details of the exception.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/middleware/callbacks.py#L41-L59",
+          "evidence": "Callbacks selects on_success or on_failure and sends the message data and outcome to another actor.",
+          "version": "2.2.1"
+        },
+        "termination": {
+          "value": "Actor time limit",
+          "note": "A time limit can raise TimeLimitExceeded in the actor but cannot interrupt a system call.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/docs/source/guide.rst#L275-L308",
+          "evidence": "The guide shows the time_limit option, explains the CPython restrictions and shows how to catch TimeLimitExceeded.",
+          "version": "2.2.1"
+        },
+        "handler-versioning": {
+          "value": "Actor name lookup",
+          "note": "The worker selects an actor by the name in the message and passes it the message arguments.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/worker.py#L555-L561",
+          "evidence": "The worker calls broker.get_actor(message.actor_name) before it invokes the actor.",
+          "version": "2.2.1"
+        },
+        "checkpoint-fork": {
+          "value": "Copy a message",
+          "note": "Message.copy creates a message from the original fields, with replacement attributes and merged options.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/message.py#L125-L128",
+          "evidence": "Message.copy calls dataclasses.replace with supplied attributes and merges the options dictionaries.",
+          "version": "2.2.1"
+        },
+        "replay-testing": {
+          "value": "Test broker",
+          "note": "Tests can use StubBroker instead of a running RabbitMQ or Redis service.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/docs/source/guide.rst#L434-L455",
+          "evidence": "The unit test example selects StubBroker for tests and RabbitmqBroker otherwise.",
+          "version": "2.2.1"
+        },
+        "child-cancellation": {
+          "value": "Abort by message ID",
+          "note": "The cookbook uses the separate dramatiq-abort package to request a stop for one running actor by message ID.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/docs/source/cookbook.rst#L563-L589",
+          "evidence": "The example installs Abortable middleware and calls abort with the ID of the message that the actor received.",
+          "version": "2.2.1"
+        },
+        "groups": {
+          "value": "Group completion callbacks",
+          "note": "With the optional GroupCallbacks middleware, a group can start callbacks after all its messages succeed.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/composition.py#L203-L216",
+          "evidence": "group.add_completion_callback adds message data to the callback list and requires GroupCallbacks.",
+          "version": "2.2.1"
+        },
+        "continuation": {
+          "value": "Next pipeline message",
+          "note": "After success, the pipeline middleware can append the result to the next message and enqueue it.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/middleware/pipelines.py#L47-L58",
+          "evidence": "Pipelines reads pipe_target, checks pipe_ignore and sends the next message through the broker.",
+          "version": "2.2.1"
+        },
+        "inbox": {
+          "value": "New message to an actor",
+          "note": "Actor.send sends arguments in a new message to the queue for that actor.",
+          "source": "https://github.com/Bogdanp/dramatiq/blob/v2.2.1/dramatiq/actor.py#L132-L179",
+          "evidence": "The actor constructs a Message with queue_name, actor_name, args and kwargs. send_with_options calls broker.enqueue.",
+          "version": "2.2.1"
         },
         "dashboard": {
           "status": "Not supported",
@@ -3165,6 +4380,90 @@
           "version": "0.26.0",
           "evidence": "type Handler interface { ProcessTask(context.Context, *Task) error }. The handler returns an error, SkipRetry, or RevokeTask; no return value or API suspends a running task. ProcessAt and ProcessIn (client.go#L176-L195) delay a task before it starts."
         },
+        "checkpoint-retry": {
+          "value": "Retry the task handler",
+          "note": "After an ordinary error or panic, Asynq retries the task after a delay if retries remain.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/server.go#L624-L640",
+          "evidence": "The Handler contract describes ProcessTask retries and the SkipRetry and RevokeTask exceptions.",
+          "version": "0.26.0"
+        },
+        "compensation": {
+          "value": "Handler error hook",
+          "note": "An ErrorHandler can compare the retry count with the limit when a task handler returns an error.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/server.go#L161-L176",
+          "evidence": "The Config.ErrorHandler example checks GetRetryCount and GetMaxRetry before it reports an error.",
+          "version": "0.26.0"
+        },
+        "published-state": {
+          "value": "Result bytes in Redis",
+          "note": "A handler can use ResultWriter to write result data for its task to Redis.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/asynq.go#L555-L572",
+          "evidence": "ResultWriter.Write checks the task context and calls WriteResult with the queue, task ID and bytes.",
+          "version": "0.26.0"
+        },
+        "acknowledged-updates": {
+          "value": "Scheduled payload edit",
+          "note": "Inspector.UpdateTaskPayload changes a scheduled task and returns an error if the task has another state.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/inspector.go#L586-L606",
+          "evidence": "UpdateTaskPayload requires the scheduled state and returns the result of the storage operation as an error or nil.",
+          "version": "0.26.0"
+        },
+        "termination": {
+          "value": "Cooperative context cancellation",
+          "note": "CancelProcessing reports whether it sent the cancellation signal, not whether the handler stopped.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/inspector.go#L760-L766",
+          "evidence": "CancelProcessing returns PublishCancelation(id). See subscriber.go:82-86 and processor.go:205-235 for cancellation of the handler context.",
+          "version": "0.26.0"
+        },
+        "handler-versioning": {
+          "value": "Task type routing",
+          "note": "ServeMux selects the handler with the longest registered prefix that matches the task type.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/servemux.go#L19-L28",
+          "evidence": "The images:thumbnails pattern takes precedence over images for task types that match both.",
+          "version": "0.26.0"
+        },
+        "checkpoint-fork": {
+          "value": "Return to pending",
+          "note": "Inspector.RunTask moves a scheduled, retry or archived task to pending by queue and task ID.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/inspector.go#L674-L685",
+          "evidence": "RunTask changes the state of the specified task and rejects pending or active tasks.",
+          "version": "0.26.0"
+        },
+        "replay-testing": {
+          "value": "Direct handler test",
+          "note": "The routing test creates a task and calls ServeMux.ProcessTask directly with a background context.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/servemux_test.go#L38-L72",
+          "evidence": "TestServeMux registers fake handlers and checks which one receives each NewTask input.",
+          "version": "0.26.0"
+        },
+        "child-cancellation": {
+          "value": "Delete by queue and ID",
+          "note": "Inspector.DeleteTask can remove a pending or scheduled task by ID but rejects an active task.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/inspector.go#L610-L617",
+          "evidence": "DeleteTask accepts pending, scheduled, retry and archived states and returns an error for an active task.",
+          "version": "0.26.0"
+        },
+        "groups": {
+          "value": "Combine tasks before processing",
+          "note": "GroupAggregator combines tasks in a group into one new task for the same queue before the handler runs.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/server.go#L257-L266",
+          "evidence": "Aggregate takes a group name and a slice of tasks. Asynq ignores the queue option on the returned task.",
+          "version": "0.26.0"
+        },
+        "continuation": {
+          "value": "Enqueue a separate task",
+          "note": "Application code can call Client.Enqueue for the next task and receive its TaskInfo on success.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/client.go#L327-L341",
+          "evidence": "Client.Enqueue submits the supplied task through EnqueueContext and returns task information or an error.",
+          "version": "0.26.0"
+        },
+        "inbox": {
+          "value": "Cancellation channel",
+          "note": "The Redis subscriber uses the message payload to find and call the cancellation function for an active task.",
+          "source": "https://github.com/hibiken/asynq/blob/v0.26.0/subscriber.go#L52-L87",
+          "evidence": "The subscriber reads CancelationPubSub and invokes the function only if cancelations.Get finds a match.",
+          "version": "0.26.0"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Free. Asynqmon is a web UI in a separate repository.",
@@ -3398,6 +4697,90 @@
           "version": "1.32.1",
           "evidence": "Timers in Temporal are persisted ... Workers consume no additional resources while waiting for a Timer to fire"
         },
+        "checkpoint-retry": {
+          "value": "Retry policy per Activity",
+          "note": "A Workflow can set an attempt limit and backoff for an Activity call.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/develop/python/activities/timeouts.mdx#L60-L93",
+          "evidence": "The Python example passes RetryPolicy with maximum_attempts and backoff_coefficient to execute_activity.",
+          "version": "1.32.1"
+        },
+        "compensation": {
+          "value": "Java Saga helper",
+          "note": "Workflow code registers actions with the Saga helper and calls it to undo work on failure.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/design-patterns/saga-pattern.mdx#L208-L234",
+          "evidence": "The Java example calls saga.addCompensation before each Activity and saga.compensate in the error handler.",
+          "version": "1.32.1"
+        },
+        "published-state": {
+          "value": "Workflow Query",
+          "note": "A client reads Workflow state through a Query handler on an available Worker.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/develop/python/workflows/message-passing.mdx#L181-L195",
+          "evidence": "WorkflowHandle.query requests the languages from GreetingWorkflow. A Worker must poll the Task Queue to answer.",
+          "version": "1.32.1"
+        },
+        "acknowledged-updates": {
+          "value": "Workflow Update",
+          "note": "A client can wait for acceptance and then use the Update handle to get the result.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/develop/python/workflows/message-passing.mdx#L305-L321",
+          "evidence": "The Python example passes WorkflowUpdateStage.ACCEPTED to start_update and then awaits update_handle.result().",
+          "version": "1.32.1"
+        },
+        "termination": {
+          "value": "Immediate Workflow termination",
+          "note": "Termination closes the Workflow without cleanup. Cancellation asks the Workflow to stop and permits cleanup.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/cancellation-and-termination.mdx#L28-L31",
+          "evidence": "The command table distinguishes workflow terminate from workflow cancel by when the Workflow closes and whether cleanup runs.",
+          "version": "1.32.1"
+        },
+        "handler-versioning": {
+          "value": "Worker Deployment Versions",
+          "note": "A Workflow type can stay on one Worker Deployment Version or move when the current version changes.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workers/worker-versioning.mdx#L34-L46",
+          "evidence": "Pinned keeps a Workflow on one version. Auto-Upgrade follows the current version and requires replay-compatible code.",
+          "version": "1.32.1"
+        },
+        "checkpoint-fork": {
+          "value": "Reset to a history event",
+          "note": "Reset ends the active Run and starts a new Run from a selected point in its Event History.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/cancellation-and-termination.mdx#L120-L121",
+          "evidence": "Related controls describes Reset as termination of the current Run followed by a new Run from the selected history point.",
+          "version": "1.32.1"
+        },
+        "replay-testing": {
+          "value": "Offline Event History replay",
+          "note": "The Python Replayer checks Workflow code against a saved JSON history for changes that break replay.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/develop/python/best-practices/testing-suite.mdx#L189-L224",
+          "evidence": "The test guide checks deterministic compatibility with Replayer.replay_workflow and WorkflowHistory.from_json.",
+          "version": "1.32.1"
+        },
+        "child-cancellation": {
+          "value": "Parent Close Policy",
+          "note": "When the parent closes, the policy for each child can terminate it, request cancellation, or let it run.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/cancellation-and-termination.mdx#L103-L112",
+          "evidence": "Parent Close Policy defaults to Terminate. The other choices are Request Cancel and Abandon.",
+          "version": "1.32.1"
+        },
+        "groups": {
+          "value": "Parallel Child Workflows",
+          "note": "A parent Workflow can start a child for each batch and combine the results in its own code.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/design-patterns/fanout-child-workflows.mdx#L84-L103",
+          "evidence": "The TypeScript example collects executeChild promises, awaits Promise.all(children), and sums the results.",
+          "version": "1.32.1"
+        },
+        "continuation": {
+          "value": "Continue-As-New",
+          "note": "A Workflow passes state to a new Run with the same Workflow ID and a new Event History.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow/workflow-execution/continue-as-new.mdx#L23-L29",
+          "evidence": "Continue-As-New passes state as arguments. The new execution keeps the Workflow ID but has its own Run ID and history.",
+          "version": "1.32.1"
+        },
+        "inbox": {
+          "value": "Workflow Signals",
+          "note": "The Service records a Signal in Workflow history and acknowledges it without waiting for the handler.",
+          "source": "https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/develop/python/workflows/message-passing.mdx#L197-L212",
+          "evidence": "WorkflowHandle.signal returns on server acceptance. The recipient history contains a WorkflowExecutionSignaled event.",
+          "version": "1.32.1"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "The Temporal Web UI ships with each Temporal CLI release and with Temporal Cloud. Its repositories are open source.",
@@ -3506,10 +4889,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "Worker Versioning",
@@ -3630,6 +5013,90 @@
           "version": "1.46.0",
           "evidence": "SDK spec Sleep: \"informs the Inngest Server that the Run wishes to be called again after the given amount of time\". Wait for Event: \"informs the Inngest Server that the Run wishes to be called again once a given event has been received.\""
         },
+        "checkpoint-retry": {
+          "value": "Separate retry count for each step",
+          "note": "Each step.run() call uses the retry limit of the function and counts its own retries.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/reference/typescript/v4/functions/step-run.mdx#L91-L95",
+          "evidence": "The TypeScript reference applies retries independently to each step.run() call.",
+          "version": "1.46.0"
+        },
+        "compensation": {
+          "value": "Cleanup in a separate step",
+          "note": "After a step exhausts its retries, the function can catch the error and run a cleanup step with its own retries.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/guides-and-advanced/error-handling/rollbacks.mdx#L9-L48",
+          "evidence": "The catch block runs release-inventory after charge-order fails and then throws the error again.",
+          "version": "1.46.0"
+        },
+        "published-state": {
+          "value": "Run metadata in the trace",
+          "note": "A TypeScript function can attach key-value pairs to a run with step.metadata().update() for inspection in the trace.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/primitives/metadata.mdx#L8-L49",
+          "evidence": "The record-payment-info step adds payment details to the run in the trace view.",
+          "version": "1.46.0"
+        },
+        "acknowledged-updates": {
+          "value": "Signal match response",
+          "note": "The signal API returns the ID of the matching run, not a decision from the function about the data.",
+          "source": "https://github.com/inngest/inngest/blob/v1.46.0/pkg/api/apiv1/signals.go#L18-L58",
+          "evidence": "receiveSignal calls ResumeSignal and writes ReceiveSignalResponse with only run_id on a match.",
+          "version": "1.46.0"
+        },
+        "termination": {
+          "value": "Cancellation between steps",
+          "note": "Cancellation prevents later steps from starting but lets a step that already started finish.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/features/inngest-functions/cancellation.mdx#L35-L41",
+          "evidence": "Anatomy of a cancellation distinguishes stopping the run between steps from interrupting an active step.",
+          "version": "1.46.0"
+        },
+        "handler-versioning": {
+          "value": "Current code and stable step IDs",
+          "note": "When a run resumes, Inngest uses the current code and returns saved results for matching step IDs.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/guides-and-advanced/versioning.mdx#L9-L19",
+          "evidence": "The SDK returns the saved result for an existing ID and runs the step for a new ID.",
+          "version": "1.46.0"
+        },
+        "checkpoint-fork": {
+          "value": "New run from a selected step",
+          "note": "Inngest creates a run with earlier step results and executes the selected step and subsequent steps again.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/platform/manage/rerun-function-runs.mdx#L6-L20",
+          "evidence": "Rerun From Step reconstructs earlier results from the original run and uses the code available at the new start.",
+          "version": "1.46.0"
+        },
+        "replay-testing": {
+          "value": "Offline tests with mock step results",
+          "note": "InngestTestEngine runs a TypeScript function without a server and lets the test supply step outputs.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/reference/typescript/v4/testing/index.mdx#L4-L15",
+          "evidence": "The TypeScript testing reference describes isolated runs with mock inputs, function state and step results.",
+          "version": "1.46.0"
+        },
+        "child-cancellation": {
+          "value": "Independent run on invocation timeout",
+          "note": "If step.invoke() times out in the parent, the child keeps running. This describes a timeout, not a parent cancellation policy.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/primitives/step-invoke.mdx#L118-L122",
+          "evidence": "An invocation timeout raises NonRetriableError in the parent but does not cancel the child's work.",
+          "version": "1.46.0"
+        },
+        "groups": {
+          "value": "Parallel steps in one run",
+          "note": "A TypeScript function can use Promise.allSettled() to collect every step outcome, including failures.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/primitives/group-parallel.mdx#L10-L50",
+          "evidence": "The parallel steps example distinguishes waiting for successful results with Promise.all() from collecting all outcomes with Promise.allSettled().",
+          "version": "1.46.0"
+        },
+        "continuation": {
+          "value": "Deferred follow-up run (beta)",
+          "note": "A TypeScript function can use defer() to pass data to a separate function that starts when the parent run ends.",
+          "source": "https://github.com/inngest/website/blob/bb3a8f29705c6d2e11e665a1d42395655dbcd493/pages/docs/durable-execution/primitives/defer.mdx#L12-L64",
+          "evidence": "The parent registers follow-up work with defer and continues. The deferred function has its own steps and retries.",
+          "version": "1.46.0"
+        },
+        "inbox": {
+          "value": "Named signal for an active wait",
+          "note": "The signal API tries to resume a matching wait and returns HTTP 404 if it finds none.",
+          "source": "https://github.com/inngest/inngest/blob/v1.46.0/pkg/api/apiv1/signals.go#L30-L58",
+          "evidence": "receiveSignal passes the signal name and data to ResumeSignal and checks MatchedSignal before returning the run ID.",
+          "version": "1.46.0"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Free. The self-hosted server and the Dev Server include the dashboard.",
@@ -3741,10 +5208,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "Not pinned",
@@ -3869,6 +5336,90 @@
           "version": "3.3.0",
           "evidence": "def sleep(cls, seconds: float) -> None: \"Sleep for the specified time (in seconds). ... the DBOS sleep methods are durable and completed sleeps will be skipped during recovery.\" ... duration = record_sleep(_get_dbos_instance(), cur_ctx, seconds) time.sleep(duration)"
         },
+        "checkpoint-retry": {
+          "value": "Retry policy per step",
+          "note": "The Python step decorator can enable retries and set the attempt limit and backoff rate.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/step-tutorial.md#L33-L52",
+          "evidence": "DBOS.step takes retries_allowed, max_attempts, interval_seconds, backoff_rate, and should_retry.",
+          "version": "3.3.0"
+        },
+        "compensation": {
+          "value": "Application rollback step",
+          "note": "The Python checkout example runs a transaction step to return reserved inventory if payment fails.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/testing.md#L108-L129",
+          "evidence": "The unpaid branch calls ds.run_tx_step with undo_reserve_inventory and then marks the order CANCELLED.",
+          "version": "3.3.0"
+        },
+        "published-state": {
+          "value": "Workflow events by key",
+          "note": "A workflow publishes or replaces a value. A client reads it by workflow ID and key.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-communication.md#L82-L112",
+          "evidence": "DBOS.set_event updates a key. DBOS.get_event waits for publication if the key does not yet exist.",
+          "version": "3.3.0"
+        },
+        "acknowledged-updates": {
+          "value": "Message and separate reply event",
+          "note": "An application can send a message and wait for the workflow to publish a result under a separate event key.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-communication.md#L20-L112",
+          "evidence": "DBOS.send returns None. DBOS.recv consumes a message. The application can use set_event and get_event for a reply.",
+          "version": "3.3.0"
+        },
+        "termination": {
+          "value": "Cancellation at a step boundary",
+          "note": "Cancellation normally stops work before the next step. An async step can opt into cancellation while it runs.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-management.md#L58-L65",
+          "evidence": "DBOS.cancel_workflow interrupts a workflow at the next step. The preemptible option permits cancellation of an active async step.",
+          "version": "3.3.0"
+        },
+        "handler-versioning": {
+          "value": "Queue routing by application version",
+          "note": "A worker takes workflows for its application version. Workers on the latest version can also take unversioned workflows.",
+          "source": "https://github.com/dbos-inc/dbos-transact-py/blob/3.3.0/dbos/_sys_db.py#L4392-L4416",
+          "evidence": "The dequeue version_predicate compares application_version with app_version and allows NULL when is_latest_version is true.",
+          "version": "3.3.0"
+        },
+        "checkpoint-fork": {
+          "value": "Fork from a step",
+          "note": "A fork gets a new workflow ID and reuses the original inputs and the results of steps before the selected step.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-management.md#L74-L81",
+          "evidence": "DBOS.fork_workflow copies prior steps and starts the new workflow at the selected step.",
+          "version": "3.3.0"
+        },
+        "replay-testing": {
+          "value": "SDK test with a recorded error",
+          "note": "An internal Python test runs a workflow again by ID and checks that it follows the recorded error path.",
+          "source": "https://github.com/dbos-inc/dbos-transact-py/blob/3.3.0/tests/test_workflow_management.py#L719-L743",
+          "evidence": "test_fork_nonexistent_workflow_replays_recorded_error calls reexecute_workflow_by_id after the target exists and checks that no fork occurred.",
+          "version": "3.3.0"
+        },
+        "child-cancellation": {
+          "value": "Optional recursive cancellation",
+          "note": "A caller can cancel a workflow and all its descendants by setting cancel_children to true.",
+          "source": "https://github.com/dbos-inc/dbos-transact-py/blob/3.3.0/dbos/_dbos.py#L2099-L2125",
+          "evidence": "DBOS.cancel_workflow defaults cancel_children to False and passes the option to cancel_workflows for recursive cancellation.",
+          "version": "3.3.0"
+        },
+        "groups": {
+          "value": "Queue and workflow handles",
+          "note": "A workflow can enqueue several tasks and collect their results through the returned handles.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/queue-tutorial.md#L40-L60",
+          "evidence": "The example stores each DBOS.enqueue_workflow handle and calls get_result on each handle.",
+          "version": "3.3.0"
+        },
+        "continuation": {
+          "value": "Start a follow-up workflow",
+          "note": "The checkout workflow starts a separate dispatch workflow with the order ID after payment.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/testing.md#L108-L130",
+          "evidence": "The paid branch calls DBOS.start_workflow(dispatch_order_workflow, order_id) and the checkout workflow publishes its order ID.",
+          "version": "3.3.0"
+        },
+        "inbox": {
+          "value": "Message queue per workflow and topic",
+          "note": "Each receive call consumes the next message for the specified topic or returns None on timeout.",
+          "source": "https://github.com/dbos-inc/dbos-docs/blob/5c118aacd4b07a8988c63041cf3e61482299403a/docs/python/tutorials/workflow-communication.md#L20-L47",
+          "evidence": "DBOS.send addresses a workflow ID and an optional topic. DBOS.recv reads one message from that topic.",
+          "version": "3.3.0"
+        },
         "dashboard": {
           "status": "Partial",
           "paid": {
@@ -3981,10 +5532,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "Patching and versioning",
@@ -4105,6 +5656,90 @@
           "version": "1.8.0",
           "evidence": "\"const approved = await ctx.signal<boolean>(\\\"approval\\\")\" (L14-L16); awakeables: \"Wait for result - Your handler suspends until the external system responds\" (L58-L61). Durable sleep: develop/ts/durable-timers.mdx#L11-L16, await ctx.sleep({ seconds: 10 })."
         },
+        "checkpoint-retry": {
+          "value": "Retry policy per run block",
+          "note": "A TypeScript handler can set retry intervals, attempt limits, and a time limit for a ctx.run operation.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/develop/ts/durable-steps.mdx#L25-L41",
+          "evidence": "The ctx.run example passes initialRetryInterval, retryIntervalFactor, maxRetryInterval, maxRetryAttempts, and maxRetryDuration.",
+          "version": "1.8.0"
+        },
+        "compensation": {
+          "value": "Saga in handler code",
+          "note": "The TypeScript handler records compensation functions and runs them in reverse order on a terminal error.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/guides/sagas.mdx#L24-L55",
+          "evidence": "The booking example adds ctx.run calls to compensations and iterates over compensations.reverse() in the error handler.",
+          "version": "1.8.0"
+        },
+        "published-state": {
+          "value": "Shared handler for state reads",
+          "note": "A shared handler can read Workflow or Virtual Object state while the exclusive handler runs.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/foundations/handlers.mdx#L57-L63",
+          "evidence": "ObjectSharedContext and WorkflowSharedContext permit concurrent reads. The exclusive handler can write state.",
+          "version": "1.8.0"
+        },
+        "acknowledged-updates": {
+          "value": "Request and reply to a Workflow handler",
+          "note": "A caller can address a handler other than run by Workflow ID and wait for that handler's result.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/develop/ts/service-communication.mdx#L21-L43",
+          "evidence": "The TypeScript caller awaits workflowClient(myWorkflow, id).interactWithWorkflow() separately from run().",
+          "version": "1.8.0"
+        },
+        "termination": {
+          "value": "Kill an invocation tree",
+          "note": "Kill stops attached calls without compensation. Cancellation reaches handler code at the next await point.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/services/invocation/managing-invocations.mdx#L199-L216",
+          "evidence": "Call Graph Propagation describes the cancellation exception. Kill stops the tree but excludes detached one-way and delayed calls.",
+          "version": "1.8.0"
+        },
+        "handler-versioning": {
+          "value": "Invocation pinned to a deployment",
+          "note": "Restate sends retries to the same registered endpoint that started the invocation.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/services/versioning.mdx#L8-L12",
+          "evidence": "The immutable deployment model assigns each code version a separate endpoint and routes retries to the original endpoint.",
+          "version": "1.8.0"
+        },
+        "checkpoint-fork": {
+          "value": "Restart from a journal prefix",
+          "note": "A new invocation replays the selected part of the previous journal and continues from that point.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/services/invocation/managing-invocations.mdx#L355-L362",
+          "evidence": "Restart from Prefix shows how the UI creates an invocation that retains the first part of the previous journal.",
+          "version": "1.8.0"
+        },
+        "replay-testing": {
+          "value": "Replay at test suspensions",
+          "note": "The TypeScript test environment can force the test server to replay a handler at each suspension point.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/develop/ts/testing.mdx#L84-L105",
+          "evidence": "RestateTestEnvironment.start with alwaysReplay: true tests for changes in handler behavior on replay.",
+          "version": "1.8.0"
+        },
+        "child-cancellation": {
+          "value": "Cancellation through the call tree",
+          "note": "Cancellation reaches attached calls but leaves one-way and delayed calls running independently.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/services/invocation/managing-invocations.mdx#L75-L85",
+          "evidence": "The SDK delivers cancellation at an await point. The note identifies one-way and delayed calls as detached from the tree.",
+          "version": "1.8.0"
+        },
+        "groups": {
+          "value": "Wait for all outcomes",
+          "note": "The TypeScript handler can wait for concurrent operations to finish even if some fail.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/develop/ts/concurrent-tasks.mdx#L85-L99",
+          "evidence": "RestatePromise.allSettled combines a timer, a service call, and a ctx.run operation in the example.",
+          "version": "1.8.0"
+        },
+        "continuation": {
+          "value": "Delayed call to the same object",
+          "note": "The scheduling example starts the next invocation on the same Virtual Object key and saves its invocation ID.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/guides/cron.mdx#L113-L127",
+          "evidence": "The example uses ctx.objectSendClient with ctx.key and a delay, then stores next_execution_id in object state.",
+          "version": "1.8.0"
+        },
+        "inbox": {
+          "value": "Repeated named signals",
+          "note": "Restate stores each signal until the invocation receives it, even if the signal arrives before the wait.",
+          "source": "https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/develop/ts/external-events.mdx#L31-L50",
+          "evidence": "The example calls ctx.signal with the same name in a loop. Each call waits for the next resolution.",
+          "version": "1.8.0"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Free. The server serves the UI on its admin port by default.",
@@ -4212,10 +5847,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "Immutable deployments",
@@ -4339,6 +5974,90 @@
           "version": "4.7.4",
           "evidence": "\"some features are only available on Trigger.dev Cloud\": \"Checkpoints | Cloud ✅ | Self-hosted ❌ | Non-blocking waits, less resource usage\". snippets/paused-execution-free.mdx: \"the concurrency slot is only released once we've snapshotted the machine and shut it down. For wait.for and wait.until that happens 60 seconds into the wait\"."
         },
+        "checkpoint-retry": {
+          "value": "Retries for a block of code",
+          "note": "A task can use retry.onThrow() to retry a block with its own settings and catch the error after the last attempt.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/errors-retrying.mdx#L70-L102",
+          "evidence": "The retry.onThrow() example sets maxAttempts inside a task. The helper throws if all attempts fail.",
+          "version": "4.7.4"
+        },
+        "compensation": {
+          "value": "Failure and cancellation hooks",
+          "note": "A task can use onFailure after it exhausts retries and onCancel for cleanup if cancellation occurs during execution.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/tasks/overview.mdx#L441-L586",
+          "evidence": "onFailure excludes canceled runs. onCancel applies to active runs and skips queued or suspended runs.",
+          "version": "4.7.4"
+        },
+        "published-state": {
+          "value": "Run metadata and subscriptions",
+          "note": "A task can publish progress in run metadata for clients to read through the API or receive through subscriptions.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/runs/metadata.mdx#L4-L9",
+          "evidence": "Run metadata stores structured data such as progress and intermediate results and sends changes to subscribers.",
+          "version": "4.7.4"
+        },
+        "acknowledged-updates": {
+          "value": "Waitpoint completion response",
+          "note": "A caller supplies data to wait.completeToken() and receives confirmation of token completion, not a decision from the task.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/wait-for-token.mdx#L191-L211",
+          "evidence": "wait.completeToken accepts id and output. Its success field reports whether the token completed.",
+          "version": "4.7.4"
+        },
+        "termination": {
+          "value": "Process stop after a cleanup period",
+          "note": "If onCancel waits for the running task to finish, Trigger.dev stops the process after the 30-second limit.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/tasks/overview.mdx#L549-L586",
+          "evidence": "The active run receives an abort signal. The onCancel hook can wait for runPromise until the process cutoff.",
+          "version": "4.7.4"
+        },
+        "handler-versioning": {
+          "value": "Deployment version at trigger time",
+          "note": "A caller can select a deployment version for one run with the version option of trigger().",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/deployment/overview.mdx#L108-L119",
+          "evidence": "Version locking shows myTask.trigger(payload, { version: '20250228.1' }) and the global TRIGGER_VERSION setting.",
+          "version": "4.7.4"
+        },
+        "checkpoint-fork": {
+          "value": "New run from the original payload",
+          "note": "runs.replay() starts a new run with the original payload and metadata unless the caller supplies replacements.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/replaying.mdx#L50-L77",
+          "evidence": "The replay options include payload, metadata and version overrides for the new run.",
+          "version": "4.7.4"
+        },
+        "replay-testing": {
+          "value": "Offline tests with a mock task context",
+          "note": "A test can call task code with runInMockTaskContext(), send sample inputs and check output chunks offline.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/ai-chat/testing.mdx#L648-L672",
+          "evidence": "The non-chat task example calls myTask.fns.run with a mock context and checks outputs.chunks after inputs.send.",
+          "version": "4.7.4"
+        },
+        "child-cancellation": {
+          "value": "Cancellation of active child runs",
+          "note": "When a caller cancels a run, Trigger.dev also cancels its child runs that are in progress.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/runs.mdx#L136-L152",
+          "evidence": "Canceling runs lists cancellation of in-progress children as an effect of runs.cancel(runId).",
+          "version": "4.7.4"
+        },
+        "groups": {
+          "value": "Batch of runs with a result wait",
+          "note": "batchTriggerAndWait() starts multiple runs of a task in parallel and returns the results after all runs finish.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/triggering.mdx#L20-L24",
+          "evidence": "The trigger methods table distinguishes batchTriggerAndWait(), which waits for results, from batchTrigger().",
+          "version": "4.7.4"
+        },
+        "continuation": {
+          "value": "Separate run with a new payload",
+          "note": "A task can call another task's trigger() with a payload and receive a run handle without waiting for the result.",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/triggering.mdx#L201-L223",
+          "evidence": "Inside myTask.run, myOtherTask.trigger returns a handle that the caller can pass to runs.retrieve().",
+          "version": "4.7.4"
+        },
+        "inbox": {
+          "value": "Input stream for a running task",
+          "note": "A sender uses the run ID to send data, and the running task can read the latest buffered value with peek().",
+          "source": "https://github.com/triggerdotdev/trigger.dev/blob/v4.7.4/docs/tasks/streams.mdx#L621-L640",
+          "evidence": "The input stream accepts send(runId, data). peek() returns the latest value or undefined if none has arrived.",
+          "version": "4.7.4"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "The webapp includes the dashboard, in the self-hosted version and in Trigger.dev Cloud.",
@@ -4446,10 +6165,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "Version locking",
@@ -4569,6 +6288,90 @@
           "version": "0.110.8",
           "evidence": "Hatchet has the option to **evict** durable tasks from workers when they're in one of these waiting states, in order to free up slots on the worker. ... Only durable tasks can be evicted from and restored on workers, as opposed to non-durable tasks, which will hold slots throughout the entirety of their execution"
         },
+        "checkpoint-retry": {
+          "value": "Task retry with checkpoint replay",
+          "note": "When a durable task retries, Hatchet can reuse checkpoints for waits and child runs while it repeats the code between checkpoints.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/durable-tasks.mdx#L13-L33",
+          "evidence": "The event log records waits and child tasks. Replay rebuilds the path to a checkpoint without repeating completed operations.",
+          "version": "0.110.8"
+        },
+        "compensation": {
+          "value": "Workflow failure task",
+          "note": "If at least one task fails, Hatchet runs the workflow's on_failure_task as the final step.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/reference/python/runnables.mdx#L185-L187",
+          "evidence": "The Python workflow decorator on_failure_task defines the last task on the failure path.",
+          "version": "0.110.8"
+        },
+        "published-state": {
+          "value": "Live progress stream",
+          "note": "A task can stream progress with put_stream(), but a consumer misses events sent before it starts listening.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/streaming.mdx#L13-L81",
+          "evidence": "The streaming guide describes progress messages and warns that the stream drops events sent before consumer initialization.",
+          "version": "0.110.8"
+        },
+        "acknowledged-updates": {
+          "value": "Event wait and child result",
+          "note": "Hatchet recommends a task that waits for an event and a child task that applies the change and returns a result.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/from-temporal-to-hatchet.mdx#L786-L792",
+          "evidence": "The migration guide distinguishes this pattern from a synchronous update that validates and changes workflow state.",
+          "version": "0.110.8"
+        },
+        "termination": {
+          "value": "Cooperative cancellation",
+          "note": "Hatchet signals the running task, which checks the signal and decides how to stop.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/cancellation.mdx#L12-L14",
+          "evidence": "The cancellation guide describes task code that checks the signal, releases resources or stops a request.",
+          "version": "0.110.8"
+        },
+        "handler-versioning": {
+          "value": "Routing by required worker labels",
+          "note": "A task can require a worker label with a specific value and wait for a matching worker.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/advanced-assignment/worker-affinity.mdx#L44-L56",
+          "evidence": "desired_worker_labels accepts an EQUAL comparator and a required flag. A required match keeps the task pending until a worker qualifies.",
+          "version": "0.110.8"
+        },
+        "checkpoint-fork": {
+          "value": "Replay of a task and its descendants",
+          "note": "For a workflow graph, Hatchet selects the task and its descendants for replay and reuses the task ID and input.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/pkg/repository/task.go#L3754-L3993",
+          "evidence": "ReplayTasks calls ListTasksForReplay, groups children of replayed parents and builds ReplayTaskOpts with the existing TaskId, ExternalId and Input.",
+          "version": "0.110.8"
+        },
+        "replay-testing": {
+          "value": "Offline task tests with parent outputs",
+          "note": "Python tests can use mock_run() or aio_mock_run() to supply parent outputs and run a task without the engine.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/reference/python/runnables.mdx#L614-L655",
+          "evidence": "Both test methods accept parent_outputs so the task can read simulated results through ctx.task_output().",
+          "version": "0.110.8"
+        },
+        "child-cancellation": {
+          "value": "Cancellation of active graph children",
+          "note": "When a graph run is canceled, its operator requests cancellation of children that it triggered and that have not finished.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/pkg/operator/dagoperator/operator.go#L516-L545",
+          "evidence": "DAGOperator.handleRunCancellation collects IDs for triggered, incomplete children and calls CancelDAGChildren. It logs cancellation errors.",
+          "version": "0.110.8"
+        },
+        "groups": {
+          "value": "Workflow completion tasks",
+          "note": "A workflow can run a final task after all upstream tasks succeed or a different task if any task fails.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/reference/python/runnables.mdx#L55-L61",
+          "evidence": "The Python workflow defines on_success_task and on_failure_task as final steps with different conditions.",
+          "version": "0.110.8"
+        },
+        "continuation": {
+          "value": "New child run for each iteration",
+          "note": "A durable task can start a child run of itself with new input for the next iteration.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/child-spawning.mdx#L119-L121",
+          "evidence": "The agent loop example starts a separate child task with updated input until the loop reaches its stop condition.",
+          "version": "0.110.8"
+        },
+        "inbox": {
+          "value": "Event wait with a lookback window",
+          "note": "A wait can match a recent event that arrived before the wait if both specify the same scope.",
+          "source": "https://github.com/hatchet-dev/hatchet/blob/v0.110.8/frontend/docs/content/docs/v1/durable-event-waits.mdx#L73-L77",
+          "evidence": "Lookback Windows requires a scope on both the published event and the wait. The example also filters by user ID.",
+          "version": "0.110.8"
+        },
         "dashboard": {
           "status": "Supported",
           "note": "Free in the open source release. Hatchet Cloud includes it too.",
@@ -4676,10 +6479,10 @@
           "label": "Keep running work on the code that started it",
           "kind": "text",
           "workhorse": {
-            "value": "Application patterns",
-            "source": "docs/guides/132-handler-changes.md",
+            "value": "Exact handler version",
+            "source": "docs/features.md",
             "page": "/docs/handler-changes",
-            "note": "A version checkpoint, or one queue for each version."
+            "note": "Keep a worker for each pinned version until its tasks finish. The application manages compatible changes within a version."
           },
           "cell": {
             "value": "New task definition",

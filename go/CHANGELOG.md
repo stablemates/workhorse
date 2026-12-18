@@ -11,6 +11,22 @@ migrations, and inside a major line a migration only adds.
 
 ## Unreleased
 
+Workhorse 1.5 (unreleased) adds four features for the full tier. Workhorse 1.4.2 does not include them.
+Use read committed isolation for these writes. The first three features require a matching handler version.
+
+- **Checkpoint retries.** Workhorse counts each start before the operation. A timer releases the
+  lease between starts without a new task attempt. Do not combine retries with checkpoint permits.
+- **Compensation.** Register cleanup before the operation. If the task fails or ends canceled,
+  Workhorse records pending cleanup with the outcome. A later tick enqueues the cleanup task.
+- **Published state and task updates.** Publish state on each claim. Workhorse saves the decision,
+  result and any state change together. The update receipt stays with the task after the claim ends.
+- **Termination.** An operator can call `Admin.TerminateTask`
+  even if the task has no handler version. Workhorse ends the task as canceled and rejects later
+  writes from the claim. It does not stop the process. Cancellation of active work stays cooperative.
+
+See [ADR 0147](../docs/decisions/0147-keep-durable-operations-with-the-task.md) and
+[the required grants](../docs/upgrading.md#enable-the-new-task-operations).
+
 If a full window of ready tasks starts nothing, a claim can retry once without exhausted named
 budgets. This lets a worker claim unrelated tasks in the same queue without a priority change.
 The retry checks up to 100 candidates among the first 1,000 ready tasks with a compatible route.
@@ -18,8 +34,8 @@ The retry checks up to 100 candidates among the first 1,000 ready tasks with a c
 Set a task or recurring schedule priority from -100 through 100. The default stays 0.
 Workers claim higher priorities first. A steady supply of ready tasks at 0 can delay a task at -1 indefinitely.
 
-Requires **schema v142**. Run `workhorse-schema migrate` with the new CLI before deployment.
-Migrations 0141 through 0143 keep SQL protocol 5.
+Requires **schema v143**. Run `workhorse-schema migrate` with the new CLI before deployment.
+Migration 0144 installs schema 143 after migrations 0141 through 0143. SQL protocol 5 does not change.
 Upgrade all clients and dashboard hosts before using negative priorities. Older dashboards reject negative cursor values.
 
 ## 1.4.2 — 2026-12-15

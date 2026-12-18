@@ -1,0 +1,319 @@
+---
+title: Task updates
+description: Ask a handler to change its published state. Read the decision and result by request ID, even after the task finishes.
+---
+
+A [signal](/docs/signals) gives a handler information. It does not tell the sender what the
+handler decided. A task update asks the handler to change a value. A receipt records the decision
+and result, even if the caller loses the reply.
+
+Task updates are part of the unreleased Workhorse 1.5 preview, not Workhorse 1.4.2.
+Use [schema 143](/docs/compatibility) and read committed isolation for writes.
+
+## Request a change
+
+**Example.** An order contains two units. The buyer wants three. The order service checks the
+buyer's permission and validates the quantity before it sends the request.
+
+1. The handler publishes the initial quantity with `ctx.publishState(2)` in TypeScript.
+2. The order service saves a request ID, a UUID that identifies this change.
+3. The service calls `queue.requestTaskUpdate` with the new quantity.
+4. Workhorse returns `pending`. The handler has not yet made a decision.
+
+Use the [full tier](/docs/fast-tier), the default tier for a queue. Set a
+[handler version](/docs/handler-changes) when you enqueue the task. This name selects the code
+that can claim the task. Give the caller the exact version. Use the authenticated caller's identity
+as the actor. The actor does not give permission.
+
+The order service can read the receipt at any time after the request. An immediate read can
+still show `pending`. The read does not wait for a decision.
+
+<Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
+  <Tab value="TypeScript">
+    ```ts
+    const status = await queue.requestTaskUpdate(taskId, version, requestId, actor, 3);
+    const receipt = await queue.getTaskUpdate(taskId, requestId);
+    ```
+  </Tab>
+  <Tab value="Python">
+    ```python
+    status = queue.request_task_update(
+        task_id, 3, expected_handler_version=version, request_id=request_id, requested_by=actor
+    )
+    receipt = queue.get_task_update(task_id, request_id)
+    ```
+  </Tab>
+  <Tab value="Go">
+```go
+status, err := queue.RequestTaskUpdate(ctx, taskID, version, requestID, actor, 3)
+if err != nil {
+	return err
+}
+receipt, err := queue.GetTaskUpdate(ctx, taskID, requestID)
+if err != nil {
+	return err
+}
+fmt.Println(status, receipt)
+```
+  </Tab>
+  <Tab value="Rust">
+    ```rust
+    let status = queue.request_task_update(task_id, version, request_id, actor, &3).await?;
+    let receipt = queue.get_task_update(task_id, request_id).await?;
+    ```
+  </Tab>
+  <Tab value="Ruby">
+    ```ruby
+    status = queue.request_task_update(task_id, 3, expected_handler_version: version,
+      request_id: request_id, requested_by: actor)
+    receipt = queue.get_task_update(task_id, request_id)
+    ```
+  </Tab>
+  <Tab value="Java">
+    ```java
+    var status = queue.requestTaskUpdate(taskId, version, requestId, actor, 3);
+    var receipt = queue.getTaskUpdate(taskId, requestId);
+    ```
+  </Tab>
+  <Tab value="Kotlin">
+    ```kotlin
+    val status = queue.requestTaskUpdateSuspend(taskId, version, requestId, actor, 3)
+    val receipt = queue.getTaskUpdateSuspend(taskId, requestId)
+    ```
+  </Tab>
+  <Tab value="C#">
+    ```csharp
+    var status = await queue.RequestTaskUpdateAsync(taskId, version, requestId, actor, 3);
+    var receipt = await queue.GetTaskUpdateAsync(taskId, requestId);
+    ```
+  </Tab>
+</Tabs>
+
+The **published state** is the JSON value that the handler makes available, with a revision that
+counts applied changes. It is not [task progress](/docs/progress) or the task outcome. On each
+claim, publish the same initial value. Workhorse keeps the latest value and revision. A different
+initial value causes a conflict.
+
+The caller can read the state with `queue.getTaskState(taskId)` only during a live claim that
+published it. A wait, a lost lease, a cancellation request or a terminal outcome hides the state.
+If the handler waits for an update, the caller can still send one. Otherwise, a new request needs
+a live publication. Without either, the request can return `unavailable`. A version mismatch gives `stale`.
+
+## Receive and decide the request
+
+**Example.** The handler can still change the order. It accepts the quantity that the order service validated.
+
+1. The handler calls `ctx.receiveUpdate("quantity")`. The receive ID `quantity` identifies this call on replay.
+2. Workhorse returns `delivered` with the request ID, actor and input.
+3. The TypeScript handler reads the current revision with `ctx.getTaskState()`. In Java, Kotlin and
+   .NET, read the state from the queue with the task ID.
+4. The handler calls `ctx.acknowledgeUpdate` with the decision and result.
+5. Workhorse commits the new quantity, the next revision and the receipt in one transaction.
+
+<Diagram
+  name="task-update"
+  alt="The handler receives a request for three units. Workhorse saves the new quantity and the applied receipt together."
+/>
+
+Workhorse delivers updates through a private mailbox. Ordinary signals cannot send or receive
+updates. Use a different receive ID for each receive on the task, including ordinary signals.
+Use the request ID and actor from the delivery, never from fields in the input.
+The receipt stays `pending` after delivery until the handler decides or the request closes.
+
+If no request is ready, Workhorse [suspends the task](/docs/durable-execution) and releases the worker.
+When a request arrives, the handler starts again from its first line. Repeat the receive IDs in
+the same order. Decide only a `delivered` request. If the receive returns `applied` or `rejected`,
+skip that decision. Finish each decision before you receive the next request.
+
+<Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
+  <Tab value="TypeScript">
+    ```ts
+    await ctx.publishState(2);
+    const update = await ctx.receiveUpdate("quantity");
+    if (update.status === "delivered") {
+      const current = await ctx.getTaskState();
+      if (!current) throw new Error("No published state");
+      await ctx.acknowledgeUpdate("quantity", update.requestId, current.revision, {
+        decision: "applied",
+        state: update.input,
+        result: "quantity changed",
+      });
+    }
+    ```
+  </Tab>
+  <Tab value="Python">
+    ```python
+    context.publish_task_state(2)
+    update = context.receive_update("quantity")
+    if update.status == "delivered":
+        current = context.get_task_state()
+        if current is None:
+            raise RuntimeError("No published state")
+        context.acknowledge_update(
+            "quantity", update.request_id, revision=current.revision,
+            decision="applied", state=update.input, result="quantity changed",
+        )
+    ```
+  </Tab>
+  <Tab value="Go">
+```go
+if err := handler.PublishTaskState(2); err != nil {
+	return nil, err
+}
+update, err := handler.ReceiveUpdate("quantity")
+if err != nil {
+	return nil, err
+}
+if update.Status == workhorse.TaskUpdateDelivered {
+	current, err := handler.GetTaskState()
+	if err != nil {
+		return nil, err
+	}
+	if current == nil {
+		return nil, errors.New("no published state")
+	}
+	err = handler.AcknowledgeUpdate("quantity", update.RequestID, current.Revision,
+		workhorse.TaskUpdateApplied, update.Input, "quantity changed")
+	if err != nil {
+		return nil, err
+	}
+}
+```
+  </Tab>
+  <Tab value="Rust">
+    ```rust
+    context.publish_task_state(&2).await?;
+    let update = context.receive_update("quantity").await?;
+    if update.status == TaskUpdateDeliveryStatus::Delivered {
+        let current = context
+            .get_task_state()
+            .await?
+            .ok_or_else(|| HandlerError::new("No published state"))?;
+        context
+            .acknowledge_update(
+                "quantity",
+                update.request_id,
+                current.revision,
+                TaskUpdateDecision::Apply(update.input),
+                &"quantity changed",
+            )
+            .await?;
+    }
+    ```
+  </Tab>
+  <Tab value="Ruby">
+    ```ruby
+    context.publish_task_state(2)
+    update = context.receive_update("quantity")
+    if update.status == :delivered
+      current = context.get_task_state or raise "No published state"
+      context.acknowledge_update("quantity", request_id: update.request_id,
+        revision: current.revision, decision: :applied, state: update.input,
+        result: "quantity changed")
+    end
+    ```
+  </Tab>
+  <Tab value="Java">
+    ```java
+    context.publishTaskState(2);
+    var update = context.receiveUpdate("quantity");
+    if (update.status() == TaskUpdateDelivery.Status.DELIVERED) {
+      var current = queue.getTaskState(context.task().id()).orElseThrow();
+      context.acknowledgeUpdate(
+          "quantity",
+          update.requestId(),
+          current.revision(),
+          TaskUpdateDecision.APPLIED,
+          update.input(),
+          "quantity changed");
+    }
+    ```
+  </Tab>
+  <Tab value="Kotlin">
+    ```kotlin
+    ctx.publishTaskState(2)
+    val update = ctx.receiveUpdate("quantity")
+    if (update.status() == TaskUpdateDelivery.Status.DELIVERED) {
+      val current = checkNotNull(queue.getTaskStateSuspend(ctx.task.id()))
+      ctx.acknowledgeUpdate(
+        "quantity",
+        update.requestId(),
+        current.revision(),
+        TaskUpdateDecision.APPLIED,
+        update.input(),
+        "quantity changed",
+      )
+    }
+    ```
+  </Tab>
+  <Tab value="C#">
+    ```csharp
+    await context.PublishTaskStateAsync(2);
+    var update = await context.ReceiveUpdateAsync("quantity");
+    if (update.Status == TaskUpdateDeliveryStatus.Delivered)
+    {
+        var current = await queue.GetTaskStateAsync(context.Task.Id)
+            ?? throw new InvalidOperationException("No published state");
+        await context.AcknowledgeUpdateAsync("quantity", update.RequestId, current.Revision,
+            TaskUpdateDecision.Applied, update.Input, "quantity changed");
+    }
+    ```
+  </Tab>
+</Tabs>
+
+To reject a change, give a result without a replacement state. For example, in TypeScript use
+`{ decision: "rejected", result: "order shipped" }`. Rejection keeps the value and revision.
+For an applied change, JSON `null` replaces the value. An acknowledgement covers the Workhorse
+records, not a change in an external system.
+
+## Find the decision after a lost reply
+
+**Example.** The order service loses the reply to the request for three units.
+
+1. The handler applies the change and finishes the task.
+2. The service reads `queue.getTaskState(taskId)` and finds no published state.
+3. The service reads the receipt with `queue.getTaskUpdate(taskId, requestId)`.
+4. The receipt shows `applied` and the result `quantity changed`.
+
+Use the task ID and the original request ID to read the receipt. If you retry the request, keep
+the same IDs, version, actor and input. Workhorse returns the retained status. A different actor
+or input for the same request ID gives `conflict`.
+
+| Status     | Meaning                                                        |
+| ---------- | -------------------------------------------------------------- |
+| `pending`  | Workhorse has the request but no decision.                     |
+| `applied`  | The handler replaced the state and gave a result.              |
+| `rejected` | The handler kept the state and gave a result.                  |
+| `closed`   | No decision. The reason is `canceled`, `failed` or `finished`. |
+
+If cancellation or a terminal outcome prevents a decision, the receipt shows `closed` and a reason.
+A decision already on the receipt does not change. [Task removal](/docs/maintenance) removes the
+receipt. A missing receipt does not prove that the request failed. Do not send a new request on
+that evidence.
+
+<details>
+<summary>Reference: limits and conflicts</summary>
+
+- The actor and receive ID each take 1 to 200 characters without surrounding spaces.
+  State, input and result each have a limit of 65,536 bytes as PostgreSQL JSONB text.
+- The wait ends at the earlier of the task deadline and 7 days. Expiry fails the task.
+- A new receive before the previous decision gives `out_of_order`. A missing delivery on this
+  claim gives `not_delivered`. A wrong revision or a changed decision on replay gives `conflict`.
+- Each task can keep 64 receipts, including decisions. At the limit, a new request gives `full`.
+  Update reservations and deliveries share the limit of 1,000 inbox rows per task with ordinary
+  inbox signals. A new row above the limit gives `limit_exceeded`.
+
+More detail: [Lifecycle: Published state and task updates](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#published-state-and-task-updates) and [Data model: Signal inbox](https://github.com/stablemates/workhorse/blob/main/docs/architecture/data-model.md#signal-inbox).
+
+</details>
+
+## Next
+
+- [Signals](/docs/signals) for events that need no decision from a handler
+- [Durable waits](/docs/durable-execution) for replay after a suspension
+- [Handler changes](/docs/handler-changes) for tasks that need the same handler version on replay
+
+---
+
+Exact request, delivery and receipt rules:
+[architecture reference](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#published-state-and-task-updates).

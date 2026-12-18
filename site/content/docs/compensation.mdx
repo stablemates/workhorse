@@ -1,0 +1,158 @@
+---
+title: Compensation
+description: Register a cleanup task before an external operation so a failed or canceled outcome makes cleanup due.
+---
+
+A provider can accept a reservation just before the worker stops. The next worker might not
+know whether the reservation exists. A compensation is a cleanup task that you register before
+the operation, while you still have the information to reverse it.
+
+Workhorse 1.5 is not yet released. Workhorse 1.4.2 does not support compensation.
+
+## Register cleanup before the provider call
+
+**Example.** An order handler registers a `release` task on the `cleanup` queue. The `reserve`
+[checkpoint](/docs/durable-execution) saves the result of the reservation under that name.
+
+<Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
+  <Tab value="TypeScript">
+    ```ts
+    await ctx.registerCompensation("reserve", orderId, {
+      queue: "cleanup",
+      type: "release",
+      payload: orderId,
+    });
+    const reservation = await ctx.checkpoint(
+      "reserve",
+      () => stock.reserve(orderId, `reserve:${orderId}`),
+      { input: orderId },
+    );
+    ```
+  </Tab>
+  <Tab value="Python">
+    ```python
+    cleanup = CompensationRequest("cleanup", "release", order_id)
+    context.register_compensation("reserve", order_id, cleanup)
+    reservation = context.checkpoint(
+        "reserve", lambda: stock.reserve(order_id, f"reserve:{order_id}"), input=order_id
+    )
+    ```
+  </Tab>
+  <Tab value="Go">
+```go
+cleanup := workhorse.CompensationRequest{Queue: "cleanup", Type: "release", Payload: orderID}
+if _, err := handler.RegisterCompensation("reserve", orderID, cleanup); err != nil {
+	return nil, err
+}
+return handler.Checkpoint("reserve", func() (any, error) {
+	return stock.Reserve(orderID, "reserve:"+orderID)
+}, workhorse.CheckpointOptions{Input: orderID})
+```
+  </Tab>
+  <Tab value="Rust">
+    ```rust
+    let cleanup = CompensationTask::new("cleanup", "release", &order_id)?;
+    context.register_compensation("reserve", &order_id, &cleanup).await?;
+    let reservation = context
+        .checkpoint_with_input("reserve", &order_id, || {
+            stock::reserve(&order_id, format!("reserve:{order_id}"))
+        })
+        .await?;
+    ```
+  </Tab>
+  <Tab value="Ruby">
+    ```ruby
+    cleanup = Stablemates::Workhorse::CompensationRequest.new(
+      queue: "cleanup", task_type: "release", payload: order_id
+    )
+    context.register_compensation("reserve", input: order_id, cleanup: cleanup)
+    reservation = context.checkpoint("reserve", input: order_id) do
+      Stock.reserve(order_id, "reserve:#{order_id}")
+    end
+    ```
+  </Tab>
+  <Tab value="Java">
+    ```java
+    var cleanup = new TaskCompensation("cleanup", "release", orderId);
+    context.registerCompensation("reserve", orderId, cleanup);
+    String reservation =
+        context.checkpoint(
+            "reserve",
+            String.class,
+            CheckpointOptions.input(orderId),
+            () -> stock.reserve(orderId, "reserve:" + orderId));
+    ```
+  </Tab>
+  <Tab value="Kotlin">
+    ```kotlin
+    val cleanup = TaskCompensation("cleanup", "release", orderId)
+    context.registerCompensation("reserve", orderId, cleanup)
+    val reservation =
+      context.checkpoint<String>("reserve", CheckpointOptions.input(orderId)) {
+        stock.reserve(orderId, "reserve:$orderId")
+      }
+    ```
+  </Tab>
+  <Tab value="C#">
+    ```csharp
+    var cleanup = new CompensationRequest { Queue = "cleanup", TaskType = "release", Payload = orderId };
+    await context.RegisterCompensationAsync("reserve", orderId, cleanup);
+    var reservation = await context.CheckpointAsync(
+        "reserve", new CheckpointOptions { Input = orderId },
+        token => stock.ReserveAsync(orderId, $"reserve:{orderId}", token));
+    ```
+  </Tab>
+</Tabs>
+
+1. Workhorse saves the cleanup request with the order ID.
+2. The handler asks the provider to reserve the stock.
+3. The worker stops before it saves the reservation.
+4. On the next attempt, the same registration returns the original position.
+
+On each claim, wait for registration to succeed before you call the checkpoint.
+This also applies to the first start of a [checkpoint with retries](/docs/checkpoint-retries).
+Keep the cleanup request the same. Give both calls the same checkpoint name and input, even for JSON `null`.
+
+Use the [full tier](/docs/fast-tier), the default tier for a queue, for both tasks. Give the source task a
+[handler version](/docs/handler-changes), the name that selects the handler code.
+Use read committed isolation. A cleanup task cannot register another compensation.
+
+If the source hides sensitive payload values from operators, keep those values under the same
+top-level keys in the cleanup payload. The cleanup handler receives the full payload.
+
+## Make cleanup safe to repeat
+
+**Example.** The order fails after the provider accepts the reservation.
+
+1. Workhorse records pending cleanup in the same transaction as the failed outcome.
+2. A later [tick](/docs/durable-execution#expect-a-short-delay-after-the-wake-time), a regular maintenance call, enqueues `release`.
+3. A cleanup worker asks the provider to release the stock by order ID.
+
+<Diagram
+  name="compensation"
+  alt="Registration precedes the provider call. A failed or canceled outcome makes cleanup due for a later tick."
+/>
+
+Use separate [idempotency keys](/docs/concepts#give-the-provider-an-idempotency-key)
+for the reservation and its reversal. For example, use `reserve:42`
+and `release:42` for order 42. The provider might never receive the reservation. It can also finish
+the reservation after cleanup starts. Make the release safe in both cases. Workhorse cannot guarantee
+that the provider reverses the operation.
+
+Only a failed or canceled outcome makes cleanup due. Success, a task retry and a
+[cancellation request](/docs/cancellation) alone do not. Do not purge the source to request cleanup.
+Pending cleanup survives deletion of the source.
+
+Run ticks at read committed isolation. At higher isolation levels, a tick skips cleanup without an error.
+For each source, Workhorse enqueues cleanup tasks in reverse registration order.
+Workers can run them in a different order. If an enqueue fails, Workhorse retries it later without
+blocking the source outcome. Check the destination queue and the permissions of the tick role.
+
+## Next
+
+- [Checkpoint retries](/docs/checkpoint-retries) repeat an operation in the same task attempt.
+- [Cancellation](/docs/cancellation) explains when a request ends a task.
+
+---
+
+[Compensation protocol and limits](https://github.com/stablemates/workhorse/blob/main/docs/architecture/lifecycle.md#compensation).
