@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { Admin, Queue, Worker } from "../../core/src/index.js";
+import { Admin, migrateSchema, Queue, Worker } from "../../core/src/index.js";
 import { databaseName, localDatabaseUrl } from "../../core/src/local-database.js";
 import {
   PROTOCOL_VERSION,
@@ -98,6 +99,97 @@ describe.skipIf(!canCreateRoles)("local DevTools task inspection", () => {
   afterAll(async () => {
     await harness.teardown();
     await cluster.query(`DROP ROLE IF EXISTS ${user}`);
+  });
+
+  describe("Workhorse 1.4.2", () => {
+    const release = createDatabaseTestHarness(`${import.meta.url}#139`);
+    const name = databaseName(release.databaseUrl);
+    const owner = release.pool;
+
+    beforeAll(async () => {
+      await release.setup();
+      await owner.query("DROP SCHEMA workhorse CASCADE");
+      await owner.query(
+        await readFile(new URL("../../../sql/releases/0139.sql", import.meta.url), "utf8"),
+      );
+      await owner.query(`GRANT USAGE ON SCHEMA workhorse TO ${user}`);
+      await owner.query(`GRANT SELECT ON ALL TABLES IN SCHEMA workhorse TO ${user}`);
+      await owner.query(`ALTER DATABASE "${name}" SET workhorse.devtools_id = '${developmentId}'`);
+      await owner.query(
+        `ALTER DATABASE "${name}" SET workhorse.devtools_owners = '${JSON.stringify([scope, other])}'`,
+      );
+    });
+    afterAll(release.teardown);
+
+    it("reads scoped tasks and retained history before and after migration", async () => {
+      const {
+        rows: [identity],
+      } = await owner.query<{ oid: number }>(
+        "SELECT oid FROM pg_database WHERE datname = current_database()",
+      );
+      const reader = open({ database: name, oid: identity!.oid });
+      await owner.query("SELECT workhorse.set_queue_tier_v1('receipts', 'fast', 'test', 'test')");
+      await owner.query("SELECT workhorse.set_queue_history_v1('receipts', true, true)");
+      const {
+        rows: [tasks],
+      } = await owner.query<{ full: string; fast: string; hidden: string }>(`
+        SELECT workhorse.enqueue_v1('orders', 'order', '{"private":true}') AS full,
+               workhorse.enqueue_v1('receipts', 'receipt', '{}') AS fast,
+               workhorse.enqueue_v1('charges', 'charge', '{}') AS hidden`);
+      const { full, fast, hidden } = tasks!;
+      await owner.query(`SELECT workhorse.fail_v1(task_id, 'private', fence_token, '{"private":true}', 0)
+                           FROM workhorse.claim_one_v1('orders', 'private', 30000, false)`);
+      await owner.query(`SELECT workhorse.complete_v1(task_id, 'private', fence_token, '{"private":true}')
+                           FROM workhorse.claim_one_v1('receipts', 'private', 30000, false)`);
+      async function checkReads() {
+        const page = await reader.page();
+        expect(page.tasks.map(({ id }) => id).toSorted()).toEqual([full, fast].toSorted());
+        expect(JSON.stringify(page)).not.toContain("private");
+        await expect(reader.task(full)).resolves.toMatchObject({
+          queueTier: "full",
+          state: "ready",
+          attempt: 2,
+        });
+        await expect(reader.task(fast)).resolves.toMatchObject({
+          queueTier: "fast",
+          state: "succeeded",
+          recordAttempts: true,
+          recordClaims: true,
+        });
+        const attempts = await reader.attempts(full);
+        expect(attempts).toMatchObject({
+          attempts: [{ attempt: 1, outcome: "retry" }],
+        });
+        await expect(reader.attempts(fast)).resolves.toMatchObject({
+          attempts: [{ attempt: 1, outcome: "succeeded" }],
+        });
+        const history = await reader.events(full);
+        expect(history?.events[0]).toMatchObject({
+          type: "retry_scheduled",
+          retry: { delayMs: 0, source: "override" },
+        });
+        await expect(reader.events(fast)).resolves.toMatchObject({ events: [{ type: "claimed" }] });
+        expect(JSON.stringify({ attempts, history })).not.toContain("private");
+        await expect(reader.task(hidden)).resolves.toBeNull();
+        await expect(reader.attempts(hidden)).resolves.toBeNull();
+        await expect(reader.events(hidden)).resolves.toBeNull();
+      }
+      await checkReads();
+      async function setProtocol(versions: number[]) {
+        await owner.query("DELETE FROM workhorse.protocol_version");
+        await owner.query(
+          "INSERT INTO workhorse.protocol_version(version) SELECT unnest($1::int[])",
+          [versions],
+        );
+      }
+      for (const versions of [[], [4], [6], [5, 6]]) {
+        await setProtocol(versions);
+        await expect(reader.page()).rejects.toThrow("DevTools cannot read this local database");
+      }
+      await setProtocol([5]);
+      expect((await migrateSchema(owner)).finishedVersion).toBe(WORKHORSE_SCHEMA_VERSION);
+      await checkReads();
+    });
   });
 
   it("serves scoped metadata over HTTPS and revokes access if enrollment changes", async () => {

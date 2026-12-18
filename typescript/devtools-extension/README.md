@@ -2,6 +2,9 @@
 
 Use this development build to inspect task metadata from one local Workhorse application. It cannot change tasks. Request linking is optional.
 
+The [local server](../devtools/README.md) can inspect a Workhorse 1.4.2 development database without a migration.
+Build the server and the extension from the same checkout. You do not need to update the application SDK for task inspection.
+
 ## Load the extension
 
 1. In the repository root, run `pnpm install --frozen-lockfile` and `pnpm build:runtime`.
