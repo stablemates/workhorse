@@ -272,7 +272,7 @@ form.addEventListener("submit", async (event) => {
 });
 ```
 
-Select **Link with actions** in DevTools to enable this option. **Link requests** alone does not collect action labels.
+During a recording, open **Tracking** in DevTools and select **Actions and requests**. **Requests only** does not collect action labels.
 Use `click`, `submit` or a `keydown` for a specific keyboard command. Do not instrument text entry or all key presses.
 The helper installs no listeners. It checks that the browser trusts the event and is dispatching it.
 This does not prove that a person initiated the action. For example, a script can call `requestSubmit()`.

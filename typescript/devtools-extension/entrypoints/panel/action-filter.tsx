@@ -16,7 +16,7 @@ export function ActionFilter({
   );
   return (
     <label className="action-filter">
-      App action
+      <span className="sr-only">App action</span>
       <select
         value={selected ?? ""}
         disabled={disabled}

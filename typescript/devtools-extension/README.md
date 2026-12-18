@@ -47,7 +47,9 @@ To rebuild only the extension, run `pnpm --dir typescript/devtools-extension bui
 6. Select a task name to inspect the last sample. Select **Close** or press **Escape** to return to the list.
 7. Select **Read attempts** to compare closed attempts on one time scale. Expand an attempt to see its start, claim and finish times.
 8. Select **Read events** to check the order of events and the recorded retry delays.
-9. Select **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+9. Select the application name, then **Disconnect** before you close DevTools. This clears the view and requests revocation of the grant.
+
+Select **Help** for instructions in the panel. To see the task ID, exact times and queue settings, open a task and expand **Task ID, times and queue settings**.
 
 Task details show exact times in UTC, the attempt number and the queue settings at the last sample.
 For the fast tier, the settings show whether the queue records closed attempts and claims. They do not prove which records exist.
@@ -80,10 +82,10 @@ Connecting does not start a recording. The extension never starts one automatica
 
 1. Check the application and queues. Select **Record tasks** to replace the manual snapshot and start sampling.
 2. Keep DevTools open. Recording continues when you select a different panel. Recording alone does not link requests.
-3. To keep the recording during a reload, select **Keep on same-origin navigation**. Otherwise navigation stops and clears the recording. A different origin always ends the connection.
+3. To keep the recording during a reload, open **More options** (•••) and select **Keep on same-origin navigation**. Otherwise navigation stops and clears the recording. A different origin always ends the connection.
 4. Select **Pause** to close the stream and freeze the rows. If a task finishes later, its row does not change.
-5. To save rows, filter the paused view and select **Export visible JSON**. The extension checks access again before it starts the download.
-6. Select **Resume** to replace the rows with a new snapshot. The panel counts the pause as a gap. Select **Stop and clear** to discard the recording instead.
+5. Filter the list and select **Export JSON** (**Export** in a narrow panel). If recording is live, select **Pause and review**. Check the number of visible tasks. Select **Export visible JSON**. The extension checks access again before it starts the download. Recording stays paused.
+6. Select **Resume** to replace the rows with a new snapshot. The panel counts the pause as a gap. To discard the recording, open **More options** and select **Stop and clear**.
 
 The server samples task state at one-second intervals. The panel starts with up to 200 tasks. It keeps the last observed metadata for up to 1,000 task IDs in memory.
 At the limit, each new ID replaces the least recently updated row. A missing row does not imply completion or cancellation.
@@ -97,7 +99,7 @@ If the server refuses access or recovery fails, the panel clears the recording a
 Filters do not limit collection. The JSON file contains the matching rows, the gap count, the sampling indicator and the task limit flag.
 An export from **This tab** also marks request coverage as partial. Exports omit request IDs, enqueue outcomes and actions.
 The file includes task IDs, types and queue names. Check these fields before you share the file.
-The file does not include the filter, connection settings, credentials, or payloads.
+The file does not include the search text, connection settings, credentials, or payloads.
 Clearing, navigating, disconnecting or reaching the paused session deadline cancels a pending export. The extension cannot remove an existing download.
 
 ## Link requests from this tab
@@ -105,18 +107,18 @@ Clearing, navigating, disconnecting or reaching the paused session deadline canc
 Use a trusted local application. Configure the [application adapter and browser helper](../devtools/README.md#link-requests-to-committed-tasks) first.
 The server shows the option only if it has an adapter key. The page and the adapter must preserve the correct request ID.
 
-1. Start a task recording. Check the exact origin. Select **Link requests** to share temporary IDs with the page. Select **Link with actions** instead to also receive action labels from the app.
+1. Start a task recording. Open **Tracking** and check the exact origin. Select **Requests only** to share temporary IDs with the page. Select **Actions and requests** instead to also receive action labels from the app.
 2. Send requests through the browser helper. Only requests to the same origin that reject redirects can receive an ID.
 3. Select **This tab** for sampled tasks with a matching ID and an authorized report. Select **All tasks** to see the full sample.
-4. With **Link with actions**, select an **App action** in **This tab** to see tasks from its requests.
-5. Select **Stop and clear links** to discard the links without stopping the task recording.
+4. With **Actions and requests**, open **All actions** in **This tab**. Select an action to see tasks from its requests.
+5. To discard the links or change modes, open **Tracking** and select **Stop and clear links**. This does not stop the task recording.
 
 Each action count includes each matching task in the sample once, before the text filter. A task can match several actions.
-The row shows all verified request outcomes for that task. **Unknown action** includes requests without a confirmed label.
+The row shows one label and the number of other labels. Open the task to see all verified request outcomes. **Unknown action** includes requests without a confirmed label.
 If the last match disappears, the selected action stays at zero tasks. Select **All actions** to remove the filter.
 Pause keeps the filter. **All tasks**, navigation and new links clear it. An export includes only visible tasks, not the action label.
 
-Only `accepted` identifies a new task. A replay or replacement can link an existing task. **Link requests** shows distinct outcomes, not the number of requests.
+Only `accepted` identifies a new task. A replay or replacement can link an existing task. **Requests only** shows distinct outcomes, not the number of requests.
 Task metadata comes from the approved queues. Links do not add tasks to the sample. Missing links do not prove that a request created no tasks.
 The extension does not read the network log, URLs of application requests, request bodies or cookies.
 It exchanges IDs with the helper in the inspected document. It checks only IDs that it issued and the helper consumed.
@@ -131,7 +133,7 @@ The helper holds up to four IDs for 20 seconds. Without contact from DevTools, i
 If linking continues without a restart, the helper reports IDs and labels it already used. It discards unused IDs.
 The extension checks up to eight pending IDs each second. It tracks up to 48 issued IDs for 60 seconds and keeps matches for the last 64 linked requests.
 Slow reports, bursts of requests and the last 65 seconds of a session can limit coverage. The extension does not issue new IDs during that interval.
-Pause, stream recovery and session renewal stop linking. They keep verified matches. Select **Start new links** to replace them and give consent again.
+Pause, stream recovery and session renewal stop linking. They keep verified matches. While recording, open **Tracking** and select a mode to replace the matches and give consent again.
 Navigation clears all links even if you keep the task recording. Revocation, disconnect and **Stop and clear** clear both.
 
 ## Access and storage

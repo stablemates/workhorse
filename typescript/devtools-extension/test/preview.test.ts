@@ -66,6 +66,11 @@ it("packs the same Chrome extension in the store ZIP and the private preview", a
       expect(image.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
       expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([size, size]);
     }
+    for (const [name, width] of Object.entries({ mark: 96, wordmark: 400 })) {
+      const image = await readFile(path.join(extension, `icons/${name}.png`));
+      expect(image.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect(image.readUInt32BE(16)).toBe(width);
+    }
     const notices = await readFile(path.join(root, "chrome-mv3/third-party.md"), "utf8");
     for (const dependency of ["react", "react-dom", "scheduler", "zod"]) {
       expect(notices).toContain(dependency);
@@ -84,9 +89,11 @@ it("packs the same Chrome extension in the store ZIP and the private preview", a
     );
     for (const name of names) {
       expect(name).toMatch(
-        /^package\/(?:README\.md|LICENSE|NOTICE|package\.json|dist\/[\w-]+\.(?:js|d\.ts)|chrome-mv3\/(?:LICENSE|NOTICE|third-party\.md|manifest\.json|(?:devtools|panel)\.html|icons\/(?:16|32|48|128)\.png|assets\/[\w-]+\.css|chunks\/[\w-]+\.js))$/,
+        /^package\/(?:README\.md|LICENSE|NOTICE|package\.json|dist\/[\w-]+\.(?:js|d\.ts)|chrome-mv3\/(?:LICENSE|NOTICE|third-party\.md|manifest\.json|(?:devtools|panel)\.html|icons\/(?:16|32|48|128|mark|wordmark)\.png|assets\/[\w-]+\.css|chunks\/[\w-]+\.js))$/,
       );
-      expect(await readFile(path.join(directory, name), "utf8")).not.toContain("sourceMappingURL");
+      const contents = await readFile(path.join(directory, name), "utf8");
+      expect(contents).not.toContain("sourceMappingURL");
+      expect(contents).not.toContain("data:image/");
     }
     const zip = path.join(directory, `workhorse-devtools-${chrome.version}-chrome.zip`);
     const checksum = createHash("sha256")

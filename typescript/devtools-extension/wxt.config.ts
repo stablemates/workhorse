@@ -5,6 +5,7 @@ import { defineConfig } from "wxt";
 
 const sizes = [16, 32, 48, 128];
 const icons = Object.fromEntries(sizes.map((size) => [size, `icons/${size}.png`]));
+const brand = { mark: 96, wordmark: 400 };
 
 export default defineConfig({
   outDir: "dist",
@@ -22,6 +23,18 @@ export default defineConfig({
         "utf8",
       );
       await mkdir(path.join(outDir, "icons"), { recursive: true });
+      for (const [name, width] of Object.entries(brand)) {
+        const svg = await readFile(
+          path.join(repository, `dashboard/app/src/assets/workhorse-${name}.svg`),
+        );
+        const png = new Resvg(svg, {
+          fitTo: { mode: "width", value: width },
+          font: { loadSystemFonts: false },
+        })
+          .render()
+          .asPng();
+        await writeFile(path.join(outDir, `icons/${name}.png`), png);
+      }
       for (const size of sizes) {
         const padding = size === 128 ? 16 : 0;
         const width = size - 2 * padding;
@@ -43,6 +56,7 @@ export default defineConfig({
         "devtools.html",
         "panel.html",
         ...Object.values(icons),
+        ...Object.keys(brand).map((name) => `icons/${name}.png`),
       ]);
       for (const entry of await readdir(outDir, { recursive: true, withFileTypes: true })) {
         if (entry.isDirectory()) continue;

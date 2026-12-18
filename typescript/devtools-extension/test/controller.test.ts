@@ -956,6 +956,7 @@ describe("task recording", () => {
     await pending;
     panel.navigate(`${tabOrigin}/reload`);
     expect(updates.at(-1)).toMatchObject({
+      navigation: 1,
       recording: { status: "paused", preserve: true },
       snapshot: { tasks: [row] },
     });
