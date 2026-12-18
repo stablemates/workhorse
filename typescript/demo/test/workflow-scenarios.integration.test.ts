@@ -25,7 +25,12 @@ import { seedBudgetExamples } from "../src/budget-examples.js";
 import { DEMO_FEATURE_SHOWCASE_SEED_NAME } from "../src/feature-showcase.js";
 import { createDemoWorkerAdapter, createDemoWorkerDefinition } from "../src/worker-definition.js";
 import { registerWorkflowHandlers, workflowScenarios } from "../src/workflow-scenarios.js";
-import { enqueueWorkflowExample, seedWorkflows, workflowSchedules } from "../src/workflow-seeds.js";
+import {
+  enqueueWorkflowExample,
+  seedWorkflows,
+  workflowSchedules,
+  WORKFLOW_SEED_NAMES,
+} from "../src/workflow-seeds.js";
 import { createDemoIntegrationSuite } from "./support/demo-integration.js";
 
 const { database, pool, createTestApplication, dashboardClient } = createDemoIntegrationSuite(
@@ -62,11 +67,15 @@ const delivery = { requestedBy: "workflow-test", idempotencyKey: "customs-1" };
 const linkedTypes = new Set<string>(workflowScenarios.map(({ type }) => type));
 linkedTypes.add("demo.workflow.customs");
 linkedTypes.add("demo.workflow.label");
+linkedTypes.add("demo.workflow.release-reservation");
+linkedTypes.add("demo.workflow.obsolete-export");
 
+const originalMarkers = ["durable-workflows-v1", "durable-workflows-v2", "durable-workflows-v3"];
 const seedCases = [
-  { existing: [], added: 10 },
-  { existing: ["durable-workflows-v1"], added: 3 },
-  { existing: ["durable-workflows-v1", "durable-workflows-v2"], added: 1 },
+  { existing: [], added: 14 },
+  { existing: originalMarkers.slice(0, 1), added: 7 },
+  { existing: originalMarkers.slice(0, 2), added: 5 },
+  { existing: originalMarkers, added: 4 },
 ];
 
 describe("workflow examples", () => {
@@ -98,18 +107,31 @@ describe("workflow examples", () => {
       const pins = await pool.query(
         "SELECT task_type, handler_version FROM workhorse.task WHERE handler_version IS NOT NULL ORDER BY task_type",
       );
-      expect(pins.rows).toEqual([
-        ...(added > 1
-          ? [{ task_type: "demo.workflow.delivery", handler_version: "delivery-v1" }]
-          : []),
-        { task_type: "demo.workflow.payment-inbox", handler_version: "payment-inbox-v1" },
-      ]);
+      expect(pins.rows).toEqual(
+        expected
+          .filter((example) => "handlerVersion" in example)
+          .map(({ type, handlerVersion }) => ({ task_type: type, handler_version: handlerVersion }))
+          .toSorted((left, right) => left.task_type.localeCompare(right.task_type)),
+      );
       const markers = await pool.query("SELECT name FROM public.workhorse_demo_seed ORDER BY name");
-      expect(markers.rows.map(({ name }) => name)).toEqual([
-        "durable-workflows-v1",
-        "durable-workflows-v2",
-        "durable-workflows-v3",
+      expect(markers.rows.map(({ name }) => name)).toEqual(WORKFLOW_SEED_NAMES.toSorted());
+    },
+  );
+
+  it.each(["checkpoint-retry", "compensation", "task-update", "termination"])(
+    "adds only the missing %s scenario on an existing database",
+    async (scenario) => {
+      const missing = `workflow-${scenario}-v1`;
+      await pool.query("INSERT INTO public.workhorse_demo_seed (name) SELECT unnest($1::text[])", [
+        WORKFLOW_SEED_NAMES.filter((name) => name !== missing),
       ]);
+      const roots = await seedWorkflows(database);
+      expect(roots).toHaveLength(1);
+      expect(await admin.getTask(roots[0]!)).toMatchObject({
+        type: `demo.workflow.${scenario}`,
+        payload: { scenario, source: "workflow-seed" },
+      });
+      expect(await seedWorkflows(database)).toEqual([]);
     },
   );
 
@@ -157,7 +179,7 @@ describe("workflow examples", () => {
     expect(budgets).toHaveLength(7);
     const seeded = await seedDemoData(database);
     expect(seeded).toMatchObject({ seeded: true, historicalTaskCount: 0 });
-    expect(seeded.taskIds).toHaveLength(10);
+    expect(seeded.taskIds).toHaveLength(14);
     const roots = await pool.query(
       `SELECT task.id FROM workhorse.task task JOIN public.workhorse_demo_seed marker
          ON marker.xmin = task.xmin WHERE marker.name = $1 AND 'workflow' = ANY(task.tags)`,
@@ -178,7 +200,7 @@ describe("workflow examples", () => {
     expect(original.some(({ name }) => name.startsWith("workflow."))).toBe(false);
     await syncDemoSchedules(pool, true);
     const enabled = await schedules();
-    expect(enabled).toHaveLength(original.length + 10);
+    expect(enabled).toHaveLength(original.length + 14);
     expect(enabled).toEqual(expect.arrayContaining(original));
     const payment = enabled.find(({ name }) => name === "workflow.payment")!;
     const occurrence = new Date();
@@ -203,15 +225,18 @@ describe("workflow examples", () => {
     const namespace = "workflow-test";
     const definitions = workflowSchedules(true);
     expect(definitions.map(({ schedule }) => schedule)).toEqual(
-      [3, 11, 19, 27, 35, 43, 51, 55, 59, 7].map((minute) => `${minute} * * * *`),
+      [3, 11, 19, 27, 35, 43, 51, 55, 59, 7, 15, 23, 31, 39].map((minute) => `${minute} * * * *`),
     );
-    expect(definitions.map(({ task }) => task.type)).not.toContain("demo.workflow.delivery");
-    expect(definitions.map(({ task }) => task.type)).not.toContain("demo.workflow.payment-inbox");
+    const scheduledTypes = definitions.map(({ task }) => task.type);
+    for (const example of workflowScenarios.filter((entry) => "handlerVersion" in entry)) {
+      expect(scheduledTypes).toContain(example.scheduleType);
+      expect(scheduledTypes).not.toContain(example.type);
+    }
     expect(definitions.every(({ catchupPolicy }) => catchupPolicy === "skip")).toBe(true);
     await queue.syncSchedules(namespace, definitions);
     await queue.syncSchedules(namespace, definitions);
     const schedules = await queue.schedules([namespace]);
-    expect(schedules).toHaveLength(10);
+    expect(schedules).toHaveLength(14);
     const occurrence = new Date();
     occurrence.setUTCHours(occurrence.getUTCHours() + 3, 0, 0, 0);
     const minutes = definitions.map(({ schedule }) => Number.parseInt(schedule));
@@ -221,7 +246,7 @@ describe("workflow examples", () => {
       await queue.fireDueSchedules([namespace], occurrence, 10, 1_000);
     }
     const { items } = await admin.listTasks();
-    expect(items).toHaveLength(10);
+    expect(items).toHaveLength(14);
     for (const { id } of items) {
       expect(await admin.getTask(id)).toMatchObject({
         payload: { source: "workflow-recurring", scenario: expect.any(String) },
@@ -323,6 +348,9 @@ describe("workflow examples", () => {
   it.each([
     { key: "delivery", resultField: "deliveryTaskId", total: 11 },
     { key: "payment-inbox", resultField: "inboxTaskId", total: 5 },
+    { key: "checkpoint-retry", resultField: "taskId", total: 5 },
+    { key: "compensation", resultField: "taskId", total: 7 },
+    { key: "task-update", resultField: "taskId", total: 5 },
   ])(
     "starts one pinned $key per occurrence and rejects a copied starter payload",
     async ({ key, resultField, total }) => {
@@ -378,6 +406,8 @@ describe("workflow examples", () => {
       }
       if (key === "delivery") {
         await run(createWorker(), 12);
+      } else if (key === "task-update") {
+        await run(createWorker(), 2);
       } else {
         await run(createWorker(), 2);
         await sleep(200);
@@ -387,7 +417,7 @@ describe("workflow examples", () => {
       expect((await admin.listTasks()).items).toHaveLength(total);
       for (const { id } of pins.rows) {
         expect(await admin.getTask(id)).toMatchObject({
-          state: "succeeded",
+          state: key === "compensation" ? "failed" : "succeeded",
           payload: { source: "workflow-recurring" },
         });
       }
@@ -623,6 +653,164 @@ describe("workflow examples", () => {
     },
   );
 
+  it("retries only the quote after a worker restart on the same attempt", async () => {
+    const { taskId } = await enqueueWorkflowExample(queue, "checkpoint-retry", "quote-request");
+    await run(createWorker());
+    expect(await admin.getTask(taskId)).toMatchObject({ state: "scheduled", currentAttempt: 1 });
+    const prepared = await admin.getCheckpoint(taskId, "prepare-quote");
+    expect(prepared).toMatchObject({ value: { shipment: taskId } });
+    expect(await admin.getCheckpoint(taskId, "quote")).toBeNull();
+    expect(await admin.listWaits(taskId)).toMatchObject([{ attempt: 1, durationMs: 150 }]);
+    await sleep(200);
+    await queue.tick();
+    await run(createWorker());
+    expect(await admin.getCheckpoint(taskId, "prepare-quote")).toEqual(prepared);
+    const retry = await pool.query(
+      "SELECT checkpoint_name, starts, max_starts FROM workhorse.task_checkpoint_retry WHERE task_id = $1",
+      [taskId],
+    );
+    expect(retry.rows).toEqual([{ checkpoint_name: "quote", starts: 2, max_starts: 2 }]);
+    const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+    const saved = await admin.getCheckpoint(taskId, "quote");
+    expect(saved!.fenceToken).not.toBe(prepared!.fenceToken);
+    expect((await dashboard.taskDetail({ id: taskId })).current.outcome?.result).toEqual({
+      shipment: taskId,
+      quote: { carrier: "rail", cost: 12 },
+      attempt: 1,
+      firstFence: prepared!.fenceToken.toString(),
+      resumedFence: saved!.fenceToken.toString(),
+    });
+  });
+
+  it("releases stock once on a later tick after the reservation task fails", async () => {
+    const { taskId } = await enqueueWorkflowExample(queue, "compensation", "reserve-1");
+    const input = { sourceTaskId: taskId, reservation: `stock:${taskId}` };
+    await run(createWorker());
+    expect(await admin.getTask(taskId)).toMatchObject({
+      state: "failed",
+      maxAttempts: 1,
+      error: { message: "Payment declined after stock reservation" },
+      childTaskIds: [],
+    });
+    const checkpoint = await admin.getCheckpoint(taskId, "reserve-stock");
+    expect(checkpoint).toMatchObject({ value: { ...input, status: "reserved" } });
+    expect((await admin.listTasks()).items).toHaveLength(1);
+
+    await queue.tick();
+    const { rows } = await pool.query<{ cleanup_task_id: string }>(
+      `SELECT checkpoint_name, input_fingerprint, cleanup_task_id
+       FROM workhorse.task_compensation WHERE task_id = $1`,
+      [taskId],
+    );
+    expect(rows).toEqual([
+      {
+        checkpoint_name: "reserve-stock",
+        input_fingerprint: checkpoint!.inputFingerprint,
+        cleanup_task_id: expect.any(String),
+      },
+    ]);
+    await run(createWorker());
+    await queue.tick();
+    expect((await admin.listTasks()).items).toHaveLength(2);
+    expect(await admin.getTask(rows[0]!.cleanup_task_id)).toMatchObject({
+      type: "demo.workflow.release-reservation",
+      parentTaskId: null,
+      state: "succeeded",
+      result: { ...input, status: "released" },
+    });
+    const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+    const release = await dashboard.taskDetail({ id: rows[0]!.cleanup_task_id });
+    expect(release.current.outcome?.result).toEqual({ ...input, status: "released" });
+  });
+
+  it("applies a quantity update in one claim and keeps the receipt after completion", async () => {
+    const { taskId } = await enqueueWorkflowExample(queue, "task-update", "quantity-request");
+    await run(createWorker());
+    const receipt = {
+      status: "applied",
+      result: { before: { quantity: 1 }, after: { quantity: 2 } },
+      reason: null,
+    };
+    expect(await admin.getTask(taskId)).toMatchObject({
+      state: "succeeded",
+      currentAttempt: 1,
+      maxAttempts: 1,
+    });
+    const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+    expect((await dashboard.taskDetail({ id: taskId })).current.outcome?.result).toEqual({
+      update: {
+        requestId: taskId,
+        actor: "demo.workflow.task-update",
+        input: { quantity: 2 },
+        status: "delivered",
+      },
+      receipt,
+      published: { state: { quantity: 2 }, revision: 1 },
+    });
+    expect(await queue.getTaskState(taskId)).toBeNull();
+    expect(await queue.getTaskUpdate(taskId, taskId)).toEqual(receipt);
+    expect((await admin.listTasks()).items).toHaveLength(1);
+  });
+
+  it("terminates only the obsolete export and records the request once", async () => {
+    await queue.syncSchedules(DEMO_SCHEDULE_NAMESPACE, workflowSchedules(true));
+    const schedule = (await queue.schedules([DEMO_SCHEDULE_NAMESPACE])).find(
+      ({ name }) => name === "workflow.termination",
+    )!;
+    const occurrence = new Date();
+    occurrence.setUTCHours(occurrence.getUTCHours() - 1, 39, 0, 0);
+    const taskId = (await queue.fireSchedule(
+      DEMO_SCHEDULE_NAMESPACE,
+      schedule.name,
+      schedule.revision,
+      occurrence,
+    ))!;
+    const worker = createWorker();
+    await run(worker);
+    const { items } = await admin.listTasks();
+    expect(items).toHaveLength(2);
+    const target = items.find(({ type }) => type === "demo.workflow.obsolete-export")!;
+    expect(target).toMatchObject({
+      state: "canceled",
+      prerequisiteTaskIds: [taskId],
+      dependencyPolicy: { onSuccess: "cancel", onFailure: "cancel", onCancellation: "cancel" },
+    });
+    const actor = "demo.workflow.termination";
+    const reason = "A newer report replaced this export";
+    expect(await admin.getTask(taskId)).toMatchObject({
+      state: "succeeded",
+      maxAttempts: 1,
+      payload: { source: "workflow-recurring", scenario: "termination" },
+    });
+    const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
+    expect((await dashboard.taskDetail({ id: taskId })).current.outcome?.result).toEqual({
+      targetTaskId: target.id,
+      actor,
+      reason,
+      first: "terminated",
+      replay: "replayed",
+    });
+    const records = await pool.query(
+      "SELECT task_id, requested_by, reason FROM workhorse.task_termination",
+    );
+    expect(records.rows).toEqual([{ task_id: target.id, requested_by: actor, reason }]);
+    const exportDetail = await dashboard.taskDetail({ id: target.id });
+    expect(exportDetail.events.filter(({ type }) => type === "canceled")).toMatchObject([
+      { details: { source: "immediate", requested_by: actor, reason } },
+    ]);
+    const timeline = await admin.getTaskTimeline(target.id);
+    expect(timeline.items.filter(({ kind }) => kind === "attempt")).toEqual([]);
+    expect(
+      await admin.runTaskNow(target.id, {
+        actor: "workflow-test",
+        reason: "Check that the export cannot start",
+        requestId: "run-obsolete-export",
+      }),
+    ).toMatchObject({ status: "not_scheduled", state: "canceled" });
+    await queue.tick();
+    expect(await worker.runOnce()).toBe(false);
+  });
+
   it("leaves the receipt running only for its own canceled parent", async () => {
     const { taskId } = await enqueueWorkflowExample(queue, "canceled-order", "cancel-request");
     const worker = createWorker();
@@ -741,7 +929,7 @@ describe("workflow examples", () => {
     await seedWorkflows(database);
     const worker = createWorker(20);
     for (let pass = 0; pass < 2; pass += 1) {
-      for (let activation = 0; activation < 36; activation += 1) {
+      for (let activation = 0; activation < 44; activation += 1) {
         if (!(await worker.runOnce())) break;
       }
       await sleep(300);
@@ -749,7 +937,7 @@ describe("workflow examples", () => {
     }
     const { items } = await admin.listTasks({ limit: 30 });
     expect(items).toHaveLength(workflowScenarios.reduce((sum, example) => sum + example.tasks, 0));
-    expect(items).toHaveLength(23);
+    expect(items).toHaveLength(29);
     expect(items.every(({ state }) => ["failed", "succeeded", "canceled"].includes(state))).toBe(
       true,
     );
@@ -794,8 +982,8 @@ describe("workflow examples", () => {
       payload: { source: "workflow-recurring" },
     });
     expect(await admin.getCheckpoint(failed.id, "render")).toMatchObject({ value: "12,18,24" });
-    const retained = (await admin.listTasks({ limit: 30 })).items;
-    expect(retained).toHaveLength(25);
+    const retained = (await admin.listTasks({ limit: 40 })).items;
+    expect(retained).toHaveLength(31);
     const { dashboard } = dashboardClient(createTestApplication({ workers: false }).app);
     for (const taskType of linkedTypes) {
       const { tasks } = await dashboard.tasks({ filter: "all", taskType, page: 1, pageSize: 25 });

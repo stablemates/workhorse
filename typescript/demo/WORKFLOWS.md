@@ -3,7 +3,7 @@
 The examples show how Workhorse retains a task across retries, child joins and external decisions.
 Only the TypeScript worker runs these handlers. They do not contact a provider or change a real order, payment or account.
 
-The primary workspace seeds ten root tasks and repeats each example once an hour.
+The primary workspace seeds fourteen root tasks and repeats each example once an hour.
 Staging uses the same handlers but does not seed or schedule the examples. The enqueue menu does not list them.
 
 ## Find a task
@@ -88,7 +88,9 @@ The dashboard does not show the stored version. On a configured database, compar
 ```sql
 SELECT task_type, handler_version, state, tasks, matched, next_after_task_id
 FROM workhorse.handler_version_backlog_v1('demo',
-  '{"demo.workflow.delivery":["delivery-v1"],"demo.workflow.payment-inbox":["payment-inbox-v1"]}', NULL);
+  '{"demo.workflow.delivery":["delivery-v1"],"demo.workflow.payment-inbox":["payment-inbox-v1"],
+    "demo.workflow.checkpoint-retry":["checkpoint-retry-v1"],"demo.workflow.compensation":["compensation-v1"],
+    "demo.workflow.task-update":["task-update-v1"]}', NULL);
 ```
 
 Finished tasks do not appear. `matched` checks your list, not worker availability.
@@ -96,7 +98,7 @@ Keep a worker for each version until no live task needs it. See the [rollout rul
 
 ### 5. Inspect recurring billing
 
-- [ ] Follow linked billing generations through continue-as-new. No such operation is available. Schedule occurrences are independent tasks.
+- [ ] Follow linked billing generations through continue-as-new. The demo uses independent schedule occurrences instead.
 
 ### 6. Recover a failed publication
 
@@ -125,9 +127,28 @@ The label can start or finish before delivery. A request does not reverse a resu
 - [x] Open [`demo.workflow.onboarding`](https://demo.workhorse.run/production/tasks?type=demo.workflow.onboarding).
       Inspect `approve-workspace`, the human decision created by `waitForHuman`.
       If authorized, select **Approve**. `Queue.completeHumanWait` records the answer. The task returns `{"approved":true}`.
-- [ ] Query published state and acknowledge updates. The current API provides neither operation.
 
-### 9. Compare operator access
+### 9. Inspect the Workhorse 1.5 preview
+
+These examples need no operator input. The first three use versioned handlers. Each hourly starter returns the new `taskId`.
+
+- [x] Open a [checkpoint retry](https://demo.workhorse.run/production/tasks?type=demo.workflow.checkpoint-retry) or follow the [quote starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-checkpoint-retry).
+      The first quote request times out. `retryCheckpoint` releases the worker for 150 ms. The next claim reuses `prepare-quote` and saves `quote`.
+      Compare `firstFence` and `resumedFence` in the result. Two claims complete the quote on `attempt: 1`. An ordinary task retry would use a new attempt.
+- [x] Open a failed [reservation](https://demo.workhorse.run/production/tasks?type=demo.workflow.compensation) or follow the [reservation starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-compensation).
+      The handler calls `registerCompensation` before `reserve-stock`. Payment then fails on purpose. A maintenance tick enqueues an independent [release](https://demo.workhorse.run/production/tasks?type=demo.workflow.release-reservation).
+      Match `sourceTaskId` and `reservation` in the release result to the failed task and its checkpoint.
+      Unlike `declined-order`, the source stays failed. The release is not a child. A redrive creates a new reservation and a separate cleanup.
+- [x] Open a [task update](https://demo.workhorse.run/production/tasks?type=demo.workflow.task-update) or follow the [update starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-task-update).
+      The handler publishes quantity 1, requests quantity 2 and acknowledges its own request. The actor is the demo task type, not a signed-in user.
+      Compare `receipt.result.before`, `receipt.result.after` and `published` in the result. The receipt says `applied` and the revision is 1.
+      This is a saved copy. After completion, the receipt remains available but the live state does not.
+- [x] Open the [termination controller](https://demo.workhorse.run/production/tasks?type=demo.workflow.termination). In its result, compare `first: terminated` with `replay: replayed`, the actor and the reason.
+      Match `targetTaskId` to the [obsolete export](https://demo.workhorse.run/production/tasks?type=demo.workflow.obsolete-export). It depends on the controller and is canceled before its first attempt.
+      The export timeline shows an ordinary `canceled` event because the export never started. The dashboard does not show the audit record in `workhorse.task_termination`.
+      The controller uses `Admin.terminateTask` only on its own export. The dashboard does not offer termination. Termination cannot stop a process.
+
+### 10. Compare operator access
 
 - [ ] Verify read-only and administrator access to the same tasks with authenticated principals from the host.
       The host currently sets the operator mode per workspace. A read-only staging workspace does not prove access by role.
@@ -138,7 +159,7 @@ The label can start or finish before delivery. A request does not reverse a resu
 - [x] `registerDemoHandlers` gives `registerWorkflowHandlers` the queue and admin clients from the same worker adapter.
 - [x] `seedDemoData` calls `seedWorkflows` outside the older marker checks. It counts only the new task IDs.
 - [x] `syncDemoSchedules` includes `workflowSchedules` in `workhorse-demo` with the other definitions.
-      With `SEED_DEMO_DATA=false`, startup skips all seeds and removes only the ten `workflow.*` schedules.
+      With `SEED_DEMO_DATA=false`, startup skips all seeds and removes only the fourteen `workflow.*` schedules.
       Existing tasks and markers remain. The `budget-examples` schedule still runs every five minutes.
 - [x] The [demo README](README.md) and [coverage page](../../docs/demo-feature-coverage.md) link to this checklist.
 - [ ] Extend the closed dashboard menu contract after approval. Use `workflowScenarios` for the allowed keys and labels.
@@ -147,10 +168,11 @@ The label can start or finish before delivery. A request does not reverse a resu
 - [ ] Verify menu actions and access with desktop and mobile screenshots in an isolated fixture.
 
 The `durable-workflows-v1` marker covers the original seven roots. `durable-workflows-v2` adds only delivery and canceled delivery.
-`durable-workflows-v3` adds only the payment inbox. All new markers and their roots commit in one transaction.
+`durable-workflows-v3` adds only the payment inbox. The four preview markers are `workflow-checkpoint-retry-v1`, `workflow-compensation-v1`, `workflow-task-update-v1` and `workflow-termination-v1`.
+All new markers and their roots commit in one transaction.
 On failure, no new set remains. A restart tries only the missing sets.
 Each hourly schedule fires at a distinct minute. Missed hours do not create a backlog of examples.
-One seed creates at most 23 tasks with children. One hourly set adds two starters for a total of 25. Retries use the same IDs.
+One seed creates at most 29 tasks, including children, cleanup and the obsolete export. One hourly set adds five starters for a total of 34. Retries use the same IDs.
 External decisions expire after 10 minutes for scheduled examples and one day for seeded examples. Both inbox receives have a 10-minute timeout.
 After history retention removes an old schedule occurrence, the next occurrence creates a new task without a new seed marker.
 The test checks that the original failed task still has its `render` checkpoint.

@@ -358,11 +358,14 @@ five minutes even when `SEED_DEMO_DATA=false` skips the startup seed. Staging ge
 budgets nor this schedule.
 
 The primary workspace adds seven [workflow examples](WORKFLOWS.md) under `durable-workflows-v1` and two more under `durable-workflows-v2`.
-`durable-workflows-v3` adds the payment inbox. Existing databases need no reset. Startup adds ten hourly `workflow.*` schedules to `workhorse-demo`.
-With `SEED_DEMO_DATA=false`, startup skips the seed and removes only those ten schedules.
+`durable-workflows-v3` adds the payment inbox. The four [1.5 preview markers](WORKFLOWS.md#connect-the-examples-to-the-demo) each add one root on schema 143.
+Existing databases need no reset. Startup adds fourteen hourly `workflow.*` schedules to `workhorse-demo`.
+With `SEED_DEMO_DATA=false`, startup skips the seed and removes only those fourteen schedules.
 It keeps existing tasks and markers. Staging uses the same handlers but gets neither the seed nor the schedules.
 
 The TypeScript worker registers `delivery-v1` for `demo.workflow.delivery` and `payment-inbox-v1` for `demo.workflow.payment-inbox`.
+It also registers `checkpoint-retry-v1`, `compensation-v1` and `task-update-v1` for the corresponding preview tasks.
+Keep maintenance ticks at read committed isolation so they can enqueue the cleanup task.
 The seed and the hourly starter tasks select these versions. Keep a matching worker until no live task needs it. Before a redrive, check the version again.
 An older release removes schedules it does not define. It does not reset markers. Tasks that need a missing handler stay unclaimed until a matching worker returns.
 Before you return to a release without the canceled delivery example, let its receipts finish. The old receipt handler rejects a canceled delivery parent.
