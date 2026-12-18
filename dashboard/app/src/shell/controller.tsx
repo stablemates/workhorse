@@ -958,17 +958,20 @@ export function useDashboardController(
       runningDemoTask.start(kind);
       try {
         if (!demoTools) return;
-        const enqueued = await demoTools.enqueueTest({
-          kind,
-          ...(scenario ? { scenario } : {}),
-          ...(feature ? { feature } : {}),
-          priority: 0,
-          audit: {
-            actor: auditActor,
-            reason: `Demonstrate the ${feature ?? scenario ?? kind} execution path`,
-            requestId: randomUuid(),
+        const enqueued = await demoTools.enqueueTest(
+          {
+            kind,
+            ...(scenario ? { scenario } : {}),
+            ...(feature ? { feature } : {}),
+            priority: 0,
+            audit: {
+              actor: auditActor,
+              reason: `Demonstrate the ${feature ?? scenario ?? kind} execution path`,
+              requestId: randomUuid(),
+            },
           },
-        });
+          options.enqueueFetch ? { context: { enqueueFetch: options.enqueueFetch } } : undefined,
+        );
         // A keyed kind may replay to a task that predates this click, so the answer names what
         // happened and offers the task it resolved to rather than only refreshing the listing.
         // The listing stays where the operator is. The notification offers the new task, so a

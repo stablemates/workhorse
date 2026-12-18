@@ -37,6 +37,10 @@
       "entry": ["src/cli/benchmark.ts", "src/cli/reset-db.ts", "src/cli/workhorse.ts"],
       "ignoreDependencies": ["@stablemates/workhorse-dashboard"]
     },
+    "typescript/demo": {
+      "entry": ["devtools/main.ts"],
+      "ignoreBinaries": ["mkcert", "pg_config"]
+    },
     "typescript/devtools": {
       "ignoreBinaries": ["openssl"]
     },

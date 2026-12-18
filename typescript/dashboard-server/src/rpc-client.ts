@@ -20,10 +20,13 @@ export function createDashboardClient(
   const navigationPending = new Promise<Response>(() => {
     // Navigation leaves the page, so this request deliberately remains pending.
   });
-  const link = new RPCLink({
+  const link = new RPCLink<{ enqueueFetch?: (request: Request) => Promise<Response> }>({
     url: () => new URL(rpcUrl, window.location.origin),
-    fetch: async (request, init) => {
-      const response = await globalThis.fetch(request, init);
+    fetch: async (request, init, { context }, path) => {
+      const response =
+        context.enqueueFetch && path.join("/") === "dashboard/enqueueTest"
+          ? await context.enqueueFetch(new Request(request, { redirect: "error" }))
+          : await globalThis.fetch(request, init);
       if (response.status === 401 && options.unauthorizedRedirectUrl && !redirecting) {
         redirecting = true;
         window.location.replace(options.unauthorizedRedirectUrl);

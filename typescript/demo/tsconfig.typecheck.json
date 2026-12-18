@@ -9,7 +9,9 @@
     "rootDir": "../..",
     "tsBuildInfoFile": "../../.build/typecheck/demo.tsbuildinfo"
   },
+  "include": ["src/**/*.ts", "devtools/**/*.ts"],
   "references": [
+    { "path": "../devtools/tsconfig.typecheck.json" },
     { "path": "../core/tsconfig.source.json" },
     { "path": "../drizzle/tsconfig.typecheck.json" },
     { "path": "../dashboard/tsconfig.typecheck.json" }

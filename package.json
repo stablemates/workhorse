@@ -11,6 +11,7 @@
     "build:runtime:check-dashboard-bundle": "tsx scripts/build-runtime.ts --check-dashboard-bundle",
     "build:runtime:dev": "tsx scripts/build-runtime.ts --dev",
     "demo": "pnpm dev",
+    "demo:devtools": "node --import tsx scripts/with-env.ts node --import tsx --conditions=workhorse-source typescript/demo/devtools/main.ts",
     "demo:otel": "pnpm signoz:up && WORKHORSE_DEMO_TELEMETRY=true pnpm demo",
     "demo:app": "tsx scripts/with-env.ts node --import tsx scripts/dev.ts",
     "demo:production": "pnpm build && WORKHORSE_DEMO_MODE=production tsx scripts/with-env.ts node --import tsx scripts/dev.ts",

@@ -73,6 +73,7 @@ const TasksActivityChart = lazy(() => import("../charts/activity.js"));
 export interface DemoTaskOptions {
   scenario?: DurableDemoScenario;
   feature?: DashboardDemoFeature;
+  enqueueFetch?: (request: Request) => Promise<Response>;
 }
 // Opening a menu updates the shell's refresh state, but does not change this listing.
 export const TasksPage = memo(function TasksPage({
@@ -302,8 +303,16 @@ export const TasksPage = memo(function TasksPage({
         />
       </Group>
     );
-  const enqueueTestTask = (kind: DemoTaskKind, options?: DemoTaskOptions) =>
-    runDemoTask?.(kind, options);
+  const requestLinks = globalThis.window?.workhorseDashboard?.requestLinks;
+  const enqueueTestTask =
+    (kind: DemoTaskKind, options?: DemoTaskOptions) =>
+    ({ nativeEvent }: { nativeEvent: Event }) => {
+      const link =
+        requestLinks && kind !== "redrive" && kind !== "feature"
+          ? requestLinks.fromEvent(nativeEvent)
+          : undefined;
+      void runDemoTask?.(kind, link ? { ...options, enqueueFetch: link.fetch } : options);
+    };
 
   return (
     <Stack gap="xl">
@@ -425,66 +434,63 @@ export const TasksPage = memo(function TasksPage({
                     </Button>
                   </Menu.Target>
                   {/* The feature list makes this menu taller than small screens; it scrolls. */}
-                  <Menu.Dropdown style={{ maxHeight: "min(560px, 80vh)", overflowY: "auto" }}>
+                  <Menu.Dropdown
+                    style={{
+                      maxHeight: "min(560px, 80vh)",
+                      maxWidth: "calc(100vw - 16px)",
+                      overflowY: "auto",
+                    }}
+                  >
                     <Menu.Label>Test outcome</Menu.Label>
                     <Menu.Item
                       leftSection={<CheckCircle size={16} />}
-                      onClick={() => void enqueueTestTask("success")}
+                      onClick={enqueueTestTask("success")}
                     >
                       Succeed
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<ArrowCounterClockwise size={16} />}
-                      onClick={() => void enqueueTestTask("retry")}
+                      onClick={enqueueTestTask("retry")}
                     >
                       Fail once, then retry
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<ListChecks size={16} />}
-                      onClick={() =>
-                        void enqueueTestTask("durable", { scenario: "order-fulfillment" })
-                      }
+                      onClick={enqueueTestTask("durable", { scenario: "order-fulfillment" })}
                     >
                       Durable · order fulfillment · 4 steps
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<ListChecks size={16} />}
-                      onClick={() =>
-                        void enqueueTestTask("durable", { scenario: "customer-onboarding" })
-                      }
+                      onClick={enqueueTestTask("durable", { scenario: "customer-onboarding" })}
                     >
                       Durable · customer onboarding · 3 steps
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<ListChecks size={16} />}
-                      onClick={() =>
-                        void enqueueTestTask("durable", { scenario: "report-publication" })
-                      }
+                      onClick={enqueueTestTask("durable", { scenario: "report-publication" })}
                     >
                       Durable · report publication · 3 steps
                     </Menu.Item>
-                    <Menu.Item
-                      leftSection={<Clock size={16} />}
-                      onClick={() => void enqueueTestTask("timer")}
-                    >
+                    <Menu.Item leftSection={<Clock size={16} />} onClick={enqueueTestTask("timer")}>
                       Durable wait · named timer boundary
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<XCircle size={16} />}
                       color="red"
-                      onClick={() => void enqueueTestTask("failure")}
+                      onClick={enqueueTestTask("failure")}
                     >
                       Terminal failure
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<ArrowCounterClockwise size={16} />}
-                      onClick={() => void enqueueTestTask("redrive")}
+                      onClick={enqueueTestTask("redrive")}
                     >
                       Redrive newest dead letter
                     </Menu.Item>
                     <Menu.Item
                       leftSection={<Clock size={16} />}
-                      onClick={() => void enqueueTestTask("long-running")}
+                      onClick={enqueueTestTask("long-running")}
                     >
                       Long-running · 20s
                     </Menu.Item>
@@ -492,40 +498,44 @@ export const TasksPage = memo(function TasksPage({
                     <Menu.Label>Enqueue behavior</Menu.Label>
                     <Menu.Item
                       leftSection={<Lightning size={16} />}
-                      onClick={() => void enqueueTestTask("idempotent")}
+                      onClick={enqueueTestTask("idempotent")}
                     >
                       Idempotency · reuse one task for repeat requests
                     </Menu.Item>
-                    {dashboardDemoFeatureExamples
-                      .filter(
-                        ({ feature }) =>
-                          feature === "keyed-debounce" || feature === "keyed-throttle",
-                      )
-                      .map(({ feature, label }) => (
-                        <Menu.Item
-                          key={feature}
-                          leftSection={<Lightning size={16} />}
-                          onClick={() => void enqueueTestTask("feature", { feature })}
-                        >
-                          {label}
-                        </Menu.Item>
-                      ))}
-                    <Menu.Divider />
-                    <Menu.Label>Feature examples</Menu.Label>
-                    {dashboardDemoFeatureExamples
-                      .filter(
-                        ({ feature }) =>
-                          feature !== "keyed-debounce" && feature !== "keyed-throttle",
-                      )
-                      .map(({ feature, label }) => (
-                        <Menu.Item
-                          key={feature}
-                          leftSection={<Lightning size={16} />}
-                          onClick={() => void enqueueTestTask("feature", { feature })}
-                        >
-                          {label}
-                        </Menu.Item>
-                      ))}
+                    {!requestLinks && (
+                      <>
+                        {dashboardDemoFeatureExamples
+                          .filter(
+                            ({ feature }) =>
+                              feature === "keyed-debounce" || feature === "keyed-throttle",
+                          )
+                          .map(({ feature, label }) => (
+                            <Menu.Item
+                              key={feature}
+                              leftSection={<Lightning size={16} />}
+                              onClick={enqueueTestTask("feature", { feature })}
+                            >
+                              {label}
+                            </Menu.Item>
+                          ))}
+                        <Menu.Divider />
+                        <Menu.Label>Feature examples</Menu.Label>
+                        {dashboardDemoFeatureExamples
+                          .filter(
+                            ({ feature }) =>
+                              feature !== "keyed-debounce" && feature !== "keyed-throttle",
+                          )
+                          .map(({ feature, label }) => (
+                            <Menu.Item
+                              key={feature}
+                              leftSection={<Lightning size={16} />}
+                              onClick={enqueueTestTask("feature", { feature })}
+                            >
+                              {label}
+                            </Menu.Item>
+                          ))}
+                      </>
+                    )}
                   </Menu.Dropdown>
                 </Menu>
               ) : null}

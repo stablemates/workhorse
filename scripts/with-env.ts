@@ -56,7 +56,7 @@ if (!command) {
 // stops the wrapper before it starts the command. After the start, the wrapper forwards the signal.
 let child: ChildProcess | undefined;
 let receivedSignal: NodeJS.Signals | undefined;
-for (const signal of ["SIGINT", "SIGTERM"] as const) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   process.on(signal, () => {
     receivedSignal ??= signal;
     child?.kill(signal);
