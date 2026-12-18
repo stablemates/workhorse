@@ -73,7 +73,7 @@ The [workflow checklist](../typescript/demo/WORKFLOWS.md#check-each-feature) giv
       Only the label opts into cancellation. A tick delivers the request. The label can finish first.
 - [x] [Onboarding](https://demo.workhorse.run/production/tasks?type=demo.workflow.onboarding): inspect the human decision and the answer from **Approve**.
 
-The Workhorse 1.5 preview adds four examples:
+Workhorse 1.5 adds four examples:
 
 - [x] [Checkpoint retry](https://demo.workhorse.run/production/tasks?type=demo.workflow.checkpoint-retry): check that the quote succeeds after a timer on attempt 1.
       The [quote starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-checkpoint-retry) returns the task ID.

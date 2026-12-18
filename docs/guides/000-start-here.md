@@ -52,7 +52,7 @@ How a task operates while a worker runs it.
 | [175 Task groups](175-task-groups.md)                       | How to run one task after many tasks finish               |
 | [180 Agentic flow](180-agentic-flow.md)                     | How to build an agent loop that is safe to run again      |
 
-The operations marked 1.5 are unreleased. Ordinary cancellation is available in 1.4.2.
+Workhorse 1.5 adds the marked operations. For cancellation, only termination is new.
 
 ## Getting work in
 

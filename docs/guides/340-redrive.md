@@ -480,7 +480,7 @@ provider key across both task IDs. Do not fork if another operation can still ru
 handler omits the input. Redrive still copies no checkpoints. A redrive and a fork of the same
 source can both run. Never switch between them to retry a request after a lost reply.
 
-In the 1.5 preview, a compensation registration or a checkpoint retry start prevents a fork.
+In Workhorse 1.5, a compensation registration or a checkpoint retry start prevents a fork.
 An accepted update request counts as inbox history even before delivery.
 
 <details>

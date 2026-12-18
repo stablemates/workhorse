@@ -6,7 +6,7 @@ If a provider is temporarily unavailable, you can retry its call without using a
 [task attempt](110-retries.md). A checkpoint retry repeats the operation of a
 [checkpoint](130-durable-waits.md), a named part of the handler whose result Workhorse saves.
 
-Workhorse 1.5 is not yet released. Workhorse 1.4.2 does not support checkpoint retries.
+Workhorse 1.5 adds checkpoint retries for versioned tasks on the full tier.
 
 ## Retry a provider call after a delay
 

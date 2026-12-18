@@ -7,9 +7,9 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
-## Upgrade from 1.4.2 to the next release
+## Upgrade from 1.4.2 to 1.5.0
 
-Run `workhorse schema migrate` with the new build before you deploy its clients.
+Run `workhorse schema migrate` with 1.5.0 before you deploy its clients.
 The command applies migrations 0141 through 0145 and leaves the schema at version 144.
 The SDK schema floor rises from 134 to 143. SQL protocol 5 does not change.
 
@@ -59,6 +59,21 @@ Use a new handler version for [checkpoint retries](architecture/lifecycle.md#che
 before you enqueue those tasks. An older task can lack [the history that excludes a prior permit](architecture/data-model.md#checkpoint-retries-and-compensation).
 Keep a worker running ticks at read committed for cleanup dispatch.
 [Termination](architecture/lifecycle.md#termination) needs no version and does not stop the process.
+
+### Select the TypeScript handler and replay API
+
+Existing handlers can keep `worker.handle`, `HandlerContext` and `replayHandler`. The six original
+replay kinds do not change. To use the new operations on a full-tier task:
+
+1. If producers still enqueue tasks without a version, [give the old handler a version](guides/132-handler-changes.md#select-a-handler-version-when-you-enqueue-a-task) first.
+   Have producers select it. Wait for tasks without a version to finish. A versioned worker can also claim those tasks.
+2. Register a `VersionedHandler` with `worker.handleVersioned(type, version, handler)`.
+   Its `VersionedHandlerContext` adds checkpoint retries, compensation, published state and task updates.
+3. Test the handler with `replayVersionedHandler` and `VersionedDurableState`. Catch
+   `VersionedHandlerReplayError` separately from `HandlerReplayError`. The original `replayHandler`
+   rejects the new state fields. Test cleanup dispatch and update receipts with a live worker.
+4. Start the new worker. Keep the old worker for tasks that still select its version.
+5. Set `handlerVersion` to the new version when you enqueue new tasks.
 
 ## Upgrade from 1.4.1 to 1.4.2
 

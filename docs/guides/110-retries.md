@@ -8,7 +8,7 @@ attempts for a task. If attempts are left, Workhorse schedules another attempt. 
 left, Workhorse writes a failed outcome.
 
 This guide tells when the next attempt starts, who selects the delay, and what a retry keeps.
-In the unreleased Workhorse 1.5, a [checkpoint retry](112-checkpoint-retries.md) repeats one
+In Workhorse 1.5, a [checkpoint retry](112-checkpoint-retries.md) repeats one
 operation in the same attempt. [Compensation](115-compensation.md) requests cleanup after a failed
 or canceled outcome, not between attempts.
 

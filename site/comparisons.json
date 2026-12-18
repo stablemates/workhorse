@@ -266,7 +266,7 @@
           "row": "Checkpoint retries"
         },
         "page": "/docs/checkpoint-retries",
-        "note": "1.5 preview. A versioned full-tier task can wait and retry one checkpoint in the same attempt. The start limit persists across attempts."
+        "note": "A versioned full-tier task can wait and retry one checkpoint in the same attempt. The start limit persists across attempts."
       }
     },
     {
@@ -282,7 +282,7 @@
           "row": "Compensation"
         },
         "page": "/docs/compensation",
-        "note": "1.5 preview. Register cleanup on a versioned full-tier task. After failure or cancellation, cleanup tasks enter the queue in reverse registration order. They can run in any order."
+        "note": "Register cleanup on a versioned full-tier task. After failure or cancellation, cleanup tasks enter the queue in reverse registration order. They can run in any order."
       }
     },
     {
@@ -298,7 +298,7 @@
           "row": "Published state and task updates"
         },
         "page": "/docs/task-updates",
-        "note": "1.5 preview. A versioned full-tier handler publishes JSON and a revision on each claim. A caller can read them only during a live claim."
+        "note": "A versioned full-tier handler publishes JSON and a revision on each claim. A caller can read them only during a live claim."
       }
     },
     {
@@ -314,7 +314,7 @@
           "row": "Published state and task updates"
         },
         "page": "/docs/task-updates",
-        "note": "1.5 preview. A versioned full-tier handler decides a request. The receipt and any state change commit together. Read the receipt by request ID."
+        "note": "A versioned full-tier handler decides a request. The receipt and any state change commit together. Read the receipt by request ID."
       }
     },
     {
@@ -330,7 +330,7 @@
           "row": "Audited termination"
         },
         "page": "/docs/cancellation#terminate-an-active-task",
-        "note": "1.5 preview. Admin ends a full-tier task as canceled and fences late writes. It does not kill the process. The CLI and dashboard can only request cancellation."
+        "note": "Admin ends a full-tier task as canceled and fences late writes. It does not kill the process. The CLI and dashboard can only request cancellation."
       }
     },
     {

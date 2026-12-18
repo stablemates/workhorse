@@ -589,7 +589,7 @@ time. If the caller must read the final result from the first task, use a wait i
 Receive the expected inbox signals first. An unassigned signal prevents continuation. Do not
 retry a send on the new task. It has its own keys and can accept the same signal again.
 
-In the 1.5 preview, a [compensation](115-compensation.md) source or cleanup task cannot continue as new.
+In Workhorse 1.5, a [compensation](115-compensation.md) source or cleanup task cannot continue as new.
 Finish each [checkpoint retry](112-checkpoint-retries.md) and decide each [task update](137-task-updates.md) before continuation.
 The next task has no published state, receipts or checkpoint retry counts.
 

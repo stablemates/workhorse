@@ -9,10 +9,29 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
-## Unreleased
+## 1.5.0 — 2026-12-18
 
-Workhorse 1.5 (unreleased) adds four features for the full tier. Workhorse 1.4.2 does not include them.
-Use read committed isolation for these writes. The first three features require a matching handler version.
+The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET
+packages release from one source commit.
+
+Requires **schema v143** and Python **3.12** or newer.
+
+### Upgrade from 1.4.2 to 1.5.0
+
+If you restrict grants, pause affected callers before migration. Existing workers also use the new functions.
+
+1. Run `workhorse-schema migrate` with the new CLI before deployment.
+   Migrations 0141 through 0145 move the schema from version 139 to **144**. SQL protocol 5 does not change.
+   Migration 0144 raises the minimum to 143. Complete migration 0145 for the weighted budget fix.
+2. Verify [the required grants](../docs/upgrading.md#enable-the-new-task-operations) before you resume callers.
+   Keep termination permission separate from cancellation permission.
+3. Upgrade all workers, producers and dashboard hosts before you use negative priorities.
+   Reload open dashboards. Older hosts reject page cursors with negative priorities.
+
+### Task operations on the full tier
+
+Use read committed isolation for these writes. For the first three operations, use a new handler version.
+Start matching workers before you enqueue the tasks.
 
 - **Checkpoint retries.** Workhorse counts each start before the operation. A timer releases the
   lease between starts without a new task attempt. Do not combine retries with checkpoint permits.
@@ -24,19 +43,33 @@ Use read committed isolation for these writes. The first three features require 
   even if the task has no handler version. Workhorse ends the task as canceled and rejects later
   writes from the claim. It does not stop the process. Cancellation of active work stays cooperative.
 
-See [ADR 0147](../docs/decisions/0147-keep-durable-operations-with-the-task.md) and
-[the required grants](../docs/upgrading.md#enable-the-new-task-operations).
+Keep a worker running ticks at read committed to dispatch cleanup.
+See [ADR 0147](../docs/decisions/0147-keep-durable-operations-with-the-task.md).
 
-If a full window of ready tasks starts nothing, a claim can retry once without exhausted named
-budgets. This lets a worker claim unrelated tasks in the same queue without a priority change.
+### Claim past exhausted named budgets
+
+Migration 0141 lets a claim retry once without exhausted named budgets if a full window of ready tasks starts nothing.
+This lets a worker claim unrelated tasks in the same queue without a priority change.
 The retry checks up to 100 candidates among the first 1,000 ready tasks with a compatible route.
+
+If the first task costs more than the remaining tokens, it waits. With migration 0145, a later
+claim round no longer treats this wait as exhausted concurrency.
+
+### Set priorities below zero
 
 Set a task or recurring schedule priority from -100 through 100. The default stays 0.
 Workers claim higher priorities first. A steady supply of ready tasks at 0 can delay a task at -1 indefinitely.
+Migrations 0142 and 0143 widen and validate the priority checks.
 
-Requires **schema v143**. Run `workhorse-schema migrate` with the new CLI before deployment.
-Migration 0144 installs schema 143 after migrations 0141 through 0143. SQL protocol 5 does not change.
-Upgrade all clients and dashboard hosts before using negative priorities. Older dashboards reject negative cursor values.
+### Inspect task details in the dashboard
+
+The task drawer and task page distinguish **Reported progress** from **Saved checkpoints**.
+Each progress update replaces the previous one. Later attempts can reuse checkpoint results.
+The overview separates task settings from current queue limits.
+
+The execution tree uses compact rows for more than five children. For more than 20 children,
+search the available links by name, type or ID, or filter by recorded outcome.
+The join count still covers all children.
 
 ## 1.4.2 — 2026-12-15
 

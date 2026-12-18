@@ -59,7 +59,7 @@ Temporal is the better choice in these cases:
   such as a changed checkpoint input or a changed child request.
 - A client must run a query against workflow code. Temporal has
   [Queries and Updates](https://github.com/temporalio/documentation/blob/15a0f373952e1542d044fe094c9686a2abea182d/docs/encyclopedia/workflow-message-passing/workflow-message-passing.mdx#L18-L24)
-  for this. In the 1.5 preview, Workhorse exposes only the state that a handler publishes.
+  for this. Workhorse 1.5 exposes only the state that a handler publishes.
   For a change, send a [task update](/docs/task-updates) and read its receipt by request ID.
   An ordinary signal has no decision receipt.
 - Your services need a PHP worker. Both products have a .NET SDK.
@@ -94,12 +94,12 @@ procedure and the equivalent parts of a workflow platform.
 
 Some words have a different meaning in the two products:
 
-| Temporal                        | Workhorse                         | Difference                                                                                                                               |
-| ------------------------------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Workflow                        | Task with a handler               | A Workhorse handler runs again from its entry. Temporal replays the Workflow.                                                            |
-| Activity                        | `ctx.checkpoint`                  | A checkpoint runs in the handler. The 1.5 preview adds [checkpoint retries](/docs/checkpoint-retries), not a separate worker or timeout. |
-| Signal                          | `ctx.waitForSignal`, `sendSignal` | This pair needs an open wait. For early messages, use a [signal inbox](/docs/signals#receive-more-than-one-signal).                      |
-| Workflow Id and conflict policy | `idempotency` on `enqueue`        | Workhorse keeps the key for a time-to-live, 24 hours by default.                                                                         |
+| Temporal                        | Workhorse                         | Difference                                                                                                                             |
+| ------------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Workflow                        | Task with a handler               | A Workhorse handler runs again from its entry. Temporal replays the Workflow.                                                          |
+| Activity                        | `ctx.checkpoint`                  | A checkpoint runs in the handler. Workhorse 1.5 adds [checkpoint retries](/docs/checkpoint-retries), not a separate worker or timeout. |
+| Signal                          | `ctx.waitForSignal`, `sendSignal` | This pair needs an open wait. For early messages, use a [signal inbox](/docs/signals#receive-more-than-one-signal).                    |
+| Workflow Id and conflict policy | `idempotency` on `enqueue`        | Workhorse keeps the key for a time-to-live, 24 hours by default.                                                                       |
 
 **Example.** An order workflow charges a card, waits for an approval signal, and then ships the
 order.

@@ -69,12 +69,12 @@ Move one function at a time. Keep the Inngest functions running until their runs
 
 Some Inngest terms have a different meaning in Workhorse:
 
-| Inngest      | Workhorse  | Difference                                                                                                          |
-| ------------ | ---------- | ------------------------------------------------------------------------------------------------------------------- |
-| Event        | Enqueue    | One event can start many functions. One enqueue call creates one task of one task type.                             |
-| Function     | Handler    | The Inngest server calls a function. A Workhorse worker claims a task and calls its handler.                        |
-| Step         | Checkpoint | An Inngest step retries on its own. In the Workhorse 1.5 preview, use `retryCheckpoint` for a separate start limit. |
-| Function run | Task       | A run starts when an event arrives. A task starts when you enqueue it.                                              |
+| Inngest      | Workhorse  | Difference                                                                                              |
+| ------------ | ---------- | ------------------------------------------------------------------------------------------------------- |
+| Event        | Enqueue    | One event can start many functions. One enqueue call creates one task of one task type.                 |
+| Function     | Handler    | The Inngest server calls a function. A Workhorse worker claims a task and calls its handler.            |
+| Step         | Checkpoint | An Inngest step retries on its own. In Workhorse 1.5, use `retryCheckpoint` for a separate start limit. |
+| Function run | Task       | A run starts when an event arrives. A task starts when you enqueue it.                                  |
 
 **Example.** An application creates a user and starts a `user-signup` function. The function sends
 a welcome email, waits one day, and sends a follow-up email.
@@ -117,8 +117,8 @@ const worker = new Worker(queue).handle("user-signup", async (payload: { email: 
 
 This example uses Drizzle. `ctx.sleep` takes milliseconds. The wait releases the worker, as
 `step.sleep` does. A checkpoint result must be a JSON value. This example uses ordinary checkpoints.
-An uncaught error fails the attempt. The next attempt skips the completed checkpoints. In the
-1.5 preview, a [checkpoint retry](/docs/checkpoint-retries) can instead wait and resume the same attempt.
+An uncaught error fails the attempt. The next attempt skips the completed checkpoints. In Workhorse
+1.5, a [checkpoint retry](/docs/checkpoint-retries) can instead wait and resume the same attempt.
 
 ## Next
 

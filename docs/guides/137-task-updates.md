@@ -6,7 +6,7 @@ A [signal](135-signals.md) gives a handler information. It does not tell the sen
 handler decided. A task update asks the handler to change a value. A receipt records the decision
 and result, even if the caller loses the reply.
 
-Task updates are part of the unreleased Workhorse 1.5 preview, not Workhorse 1.4.2.
+Workhorse 1.5 adds task updates for versioned tasks on the full tier.
 
 ## Request a change
 
@@ -39,7 +39,7 @@ a live publication.
 <details>
 <summary>Reference: publication and request</summary>
 
-- Workhorse 1.5 (unreleased) requires schema 143. Use read committed isolation for writes.
+- Workhorse 1.5 requires schema 143 or later. Use read committed isolation for writes.
 - `publish_task_state_v1` starts at revision 0. A different initial value gives `conflict`.
   `get_task_state_v1` requires the current published fence.
 - `request_task_update_v1` checks the handler version before it checks the request UUID.
