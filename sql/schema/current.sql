@@ -13981,8 +13981,7 @@ BEGIN
       ), budget_room AS (
         -- A budget this claim never locked has no room, whether or not it exists.
         SELECT names.budget_name, CASE
-          WHEN NOT (names.budget_name = ANY(v_budget_names))
-            OR names.budget_name = ANY(v_waiting_budgets) THEN 0
+          WHEN NOT (names.budget_name = ANY(v_budget_names)) THEN 0
           WHEN budget.max_active IS NOT NULL THEN
             budget.max_active - (
               SELECT count(*)::integer
@@ -14019,6 +14018,7 @@ BEGIN
           LEFT JOIN key_room ON key_room.concurrency_key = ready.concurrency_key
           LEFT JOIN budget_room ON budget_room.budget_name = ready.budget_name
          WHERE COALESCE(key_room.room, 1) >= 1 AND COALESCE(budget_room.room, 1) >= 1
+           AND (ready.budget_name IS NULL OR NOT (ready.budget_name = ANY(v_waiting_budgets)))
            AND COALESCE(budget_room.tokens, 1) >= 1
            AND (budget_room.rate_burst IS NULL
              OR COALESCE(ready.budget_cost, 1) <= budget_room.rate_burst)
@@ -31311,7 +31311,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[143] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[144] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -32148,10 +32148,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (140, 'claim past exhausted named budgets'),
   (141, 'widen task priority checks'),
   (142, 'accept negative task priorities'),
-  (143, 'add durable task compensation, checkpoint retries, task updates and termination')
+  (143, 'add durable task compensation, checkpoint retries, task updates and termination'),
+  (144, 'keep weighted budget waits separate from exhausted concurrency')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (143) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (144) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

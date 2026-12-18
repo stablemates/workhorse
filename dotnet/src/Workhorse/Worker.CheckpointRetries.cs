@@ -86,9 +86,10 @@ public sealed partial class Worker
             {
                 value = await operation(CancellationToken).ConfigureAwait(false);
             }
-            catch (Exception error) when (error is not (OperationCanceledException or WorkhorseException)
-                && FailureEnvelope.ReplayConflict(error) is null
-                && !CancellationToken.IsCancellationRequested)
+            catch (Exception error) when (!CancellationToken.IsCancellationRequested
+                && error is not WorkhorseException
+                && (error is not OperationCanceledException || error is TaskCanceledException)
+                && FailureEnvelope.ReplayConflict(error) is null)
             {
                 var failure = await DecideAsync("fail").ConfigureAwait(false);
                 switch (failure.Text("status"))

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import Mock
 from uuid import uuid4
 
 import asyncpg
 import psycopg
 import pytest
 from psycopg_pool import ConnectionPool
+from test_batch_option_order import task
 
 from workhorse import (
     Admin,
@@ -17,9 +19,12 @@ from workhorse import (
     AsyncHandlerContext,
     AsyncQueue,
     AsyncWorker,
+    CancellationRequestedError,
+    CancellationToken,
     CompensationRegistration,
     CompensationRequest,
     EnqueueOptions,
+    FastTierUnsupportedError,
     HandlerContext,
     PublishedTaskState,
     Queue,
@@ -30,10 +35,24 @@ from workhorse import (
     Worker,
     checkpoint_input_fingerprint,
 )
+from workhorse.worker import _AttemptOutcomeArbiter, _HandlerDurability
 
 ORDER = EnqueueOptions(handler_version="v1", max_attempts=1)
 CLEANUP = CompensationRequest("cleanup", "refund", {"key": "refund-42"}, "undo-v1")
 AUDIT = AdminAudit("operator", "Stop this order", "stop-42")
+
+
+def test_state_read_rejects_fast_tier_and_cancelled_attempts_before_sql() -> None:
+    executor = Mock()
+    cancellation = CancellationToken()
+    arguments = (executor, task(), "worker", cancellation, _AttemptOutcomeArbiter())
+    with pytest.raises(FastTierUnsupportedError, match="task state"):
+        _HandlerDurability(*arguments, fast_tier=True).context().get_task_state()
+    handler = _HandlerDurability(*arguments).context()
+    cancellation._cancel(CancellationRequestedError(handler.task.id))
+    with pytest.raises(CancellationRequestedError):
+        handler.get_task_state()
+    executor.rows.assert_not_called()
 
 
 def test_nested_conflict_ends_the_task_without_a_retry(

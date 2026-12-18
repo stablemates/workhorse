@@ -163,6 +163,28 @@ describe("task compensation", () => {
     expect(await register(next, "late")).toMatchObject({ status: "stale" });
   });
 
+  it("keeps pending cleanup independent of a redrive of the failed task", async () => {
+    const original = await source();
+    await register(original, "stock", cleanup(original.id));
+    expect(await queue.fail(original, worker, new Error("cannot ship"))).toBe("failed");
+
+    const redrive = await admin.redrive(original.id, adminAudit("redrive"));
+    const next = (await queue.claim(worker, route))!;
+    expect(next.id).toBe(redrive.targetTaskId);
+    expect(next.id).not.toBe(original.id);
+    expect(await register(next, "stock", cleanup(next.id))).toEqual({
+      status: "registered",
+      position: 1,
+    });
+    expect(await dispatch()).toEqual({ dispatched: 1, deferred: 0 });
+    await runCleanup(original.id);
+
+    expect(await queue.fail(next, worker, new Error("cannot ship"))).toBe("failed");
+    expect(await dispatch()).toEqual({ dispatched: 1, deferred: 0 });
+    await runCleanup(next.id);
+    expect(await dispatch()).toEqual({ dispatched: 0, deferred: 0 });
+  });
+
   it("protects cleanup from source cancellation and waits for the final outcome", async () => {
     const task = await source();
     await register(task, "stock");
@@ -236,7 +258,7 @@ describe("task compensation", () => {
     expect(await dispatch()).toEqual({ dispatched: 0, deferred: 0 });
   });
 
-  it("replays the original route but defers dispatch while the target is fast", async () => {
+  it("defers cleanup on a fast queue without reporting a tick error", async () => {
     const task = await source();
     await register(task, "stock");
     await admin.setQueueTier("cleanup", "fast", adminAudit());
@@ -244,7 +266,15 @@ describe("task compensation", () => {
     const changed = { ...cleanup("stock"), handlerVersion: "blue" };
     expect(await register(task, "stock", changed)).toEqual({ status: "conflict", position: 1 });
     await queue.fail(task, worker, new Error("cannot ship"));
-    expect(await dispatch()).toEqual({ dispatched: 0, deferred: 1 });
+    expect(await queue.tick()).toMatchObject([{ error: null }, { error: null }]);
+    const pending = await pool.query(
+      `SELECT position, failures, last_error_code, queued_at IS NOT NULL AS scheduled
+         FROM workhorse.pending_task_compensation WHERE task_id = $1`,
+      [task.id],
+    );
+    expect(pending.rows).toEqual([
+      { position: 1, failures: 1, last_error_code: "P1007", scheduled: true },
+    ]);
     await admin.setQueueTier("cleanup", "full", adminAudit());
     expect(await dispatch()).toEqual({ dispatched: 0, deferred: 0 });
     await pool.query(

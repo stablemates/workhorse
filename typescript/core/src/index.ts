@@ -206,6 +206,8 @@ export type {
   Handler,
   HandlerContext,
   HandlerResult,
+  VersionedHandler,
+  VersionedHandlerContext,
   WorkerMaintenanceLoop,
   WorkerMaintenanceTelemetry,
   WorkerOptions,
@@ -214,7 +216,12 @@ export type {
   WorkerRuntimeState,
 } from "./worker.js";
 export { checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
-export { HandlerReplayError, replayHandler } from "./handler-replay.js";
+export {
+  HandlerReplayError,
+  replayHandler,
+  replayVersionedHandler,
+  VersionedHandlerReplayError,
+} from "./handler-replay.js";
 export type {
   DurableKind,
   DurableName,
@@ -228,6 +235,9 @@ export type {
   HandlerReplayProblem,
   HandlerReplayReport,
   ReplayHandlerOptions,
+  VersionedDurableKind,
+  VersionedDurableName,
+  VersionedDurableState,
 } from "./handler-replay.js";
 export {
   MAX_TASK_GROUP_DRIFT_LIMIT,

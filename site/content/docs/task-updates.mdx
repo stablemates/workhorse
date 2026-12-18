@@ -125,6 +125,11 @@ When a request arrives, the handler starts again from its first line. Repeat the
 the same order. Decide only a `delivered` request. If the receive returns `applied` or `rejected`,
 skip that decision. Finish each decision before you receive the next request.
 
+If the handler waits first, the timeline shows signal events for the private mailbox `workhorse.update`.
+After `signal_waiting`, delivery records `signal_received`. On replay, the same receive ID gives
+`signal_replayed`. An ordinary mailbox can have the same name. Check the receipt for the decision,
+not the signal events.
+
 <Tabs items={["TypeScript", "Python", "Go", "Rust", "Ruby", "Java", "Kotlin", "C#"]}>
   <Tab value="TypeScript">
     ```ts

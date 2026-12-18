@@ -57,6 +57,29 @@ describe("batch handlers", () => {
     );
   });
 
+  it("omits single-handler operations from versioned batch members", async () => {
+    const handlerVersion = "batch-v1";
+    const id = await queue.enqueue("versioned-batch", null, { handlerVersion });
+    const worker = new Worker(queue, { concurrency: 1 }).handleBatch(
+      "versioned-batch",
+      { maxSize: 1, lingerMs: 0, handlerVersion },
+      (items) =>
+        items.map(({ context }) => ({
+          status: "succeeded",
+          result: [
+            "registerCompensation",
+            "retryCheckpoint",
+            "publishState",
+            "getTaskState",
+            "receiveUpdate",
+            "acknowledgeUpdate",
+          ].filter((method) => method in context),
+        })),
+    );
+    await worker.runOnce();
+    expect(await admin.getTask(id)).toMatchObject({ state: "succeeded", result: [] });
+  });
+
   it("keeps suspension APIs out of batch-handler contexts", () => {
     type SuspensionMethod =
       | "sleep"

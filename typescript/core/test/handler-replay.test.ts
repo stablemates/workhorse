@@ -5,6 +5,9 @@ import {
   HandlerReplayError,
   replayHandler,
   type DurableState,
+  type VersionedDurableState,
+  VersionedHandlerReplayError,
+  replayVersionedHandler,
 } from "../src/index.js";
 import type { Json } from "../src/types.js";
 import type { Handler } from "../src/worker.js";
@@ -21,10 +24,42 @@ describe("replay of compensation, checkpoint retries and updates", () => {
     checkpoints: { charge: { inputFingerprint, value: null } },
   };
 
+  it("refuses versioned fixtures before a legacy replay can skip their records", async () => {
+    const handler = vi.fn<Handler<null, null>>(() => null);
+    await expect(replayHandler(handler, null, state)).rejects.toThrow(/replayVersionedHandler/);
+    expect(handler).not.toHaveBeenCalled();
+    await replayHandler(
+      (_, ctx) => {
+        expect(ctx).not.toHaveProperty("retryCheckpoint");
+      },
+      null,
+      {},
+    );
+    const versioned = await replayVersionedHandler(() => null, null, state);
+    expect(versioned.unused).toEqual([
+      { kind: "checkpoint", name: "charge" },
+      { kind: "checkpointRetry", name: "charge" },
+      { kind: "compensation", name: "charge" },
+    ]);
+  });
+
+  it("refuses overlapping retry starts before returning the stored result", async () => {
+    await expect(
+      replayVersionedHandler(
+        async (_, ctx) => {
+          const retry = () => ctx.retryCheckpoint("charge", 42, 3, 100, () => 1);
+          await Promise.all([retry(), retry()]);
+        },
+        null,
+        state,
+      ),
+    ).rejects.toMatchObject({ name: "DurableOperationError", status: "in_flight" });
+  });
+
   it("checks the registration and policy before returning the stored value", async () => {
     const operation = vi.fn<() => number>(() => 1);
-    const run = (fixture: DurableState) =>
-      replayHandler(
+    const run = (fixture: VersionedDurableState) =>
+      replayVersionedHandler(
         async (_, ctx) => {
           const position = await ctx.registerCompensation("charge", 42, cleanup);
           return [position, await ctx.retryCheckpoint("charge", 42, 3, 100, operation)];
@@ -38,7 +73,7 @@ describe("replay of compensation, checkpoint retries and updates", () => {
     });
     await expect(
       run({ ...state, checkpointRetries: { charge: { ...policy, maxStarts: 2 } } }),
-    ).rejects.toBeInstanceOf(HandlerReplayError);
+    ).rejects.toBeInstanceOf(VersionedHandlerReplayError);
     await expect(
       run({
         ...state,
@@ -46,7 +81,7 @@ describe("replay of compensation, checkpoint retries and updates", () => {
           charge: { inputFingerprint, position: 1, cleanup: { ...cleanup, type: "other" } },
         },
       }),
-    ).rejects.toBeInstanceOf(HandlerReplayError);
+    ).rejects.toBeInstanceOf(VersionedHandlerReplayError);
     await expect(
       run({
         compensations: state.compensations,
@@ -55,19 +90,19 @@ describe("replay of compensation, checkpoint retries and updates", () => {
     ).resolves.toMatchObject({
       outcome: { status: "suspended", at: { kind: "checkpointRetry", name: "charge" } },
     });
-    await expect(run({})).rejects.toBeInstanceOf(HandlerReplayError);
+    await expect(run({})).rejects.toBeInstanceOf(VersionedHandlerReplayError);
     expect(operation).not.toHaveBeenCalled();
   });
 
   it("keeps applied deliveries and state across publication without applying twice", async () => {
-    const fixture: DurableState = {
+    const fixture: VersionedDurableState = {
       taskState: { initial: 0, state: 3, revision: 1 },
       updates: {
         first: { status: "applied", requestId: "one", actor: "buyer", input: 3 },
         second: { status: "delivered", requestId: "two", actor: "seller", input: null },
       },
     };
-    const report = await replayHandler(
+    const report = await replayVersionedHandler(
       async (_, ctx) => {
         await ctx.publishState(0);
         const first = await ctx.receiveUpdate("first");
@@ -98,13 +133,47 @@ describe("replay of compensation, checkpoint retries and updates", () => {
     expect(fixture.updates?.second).toMatchObject({ status: "delivered" });
   });
 
+  it("does not let allowNew skip a stored delivery that still needs a decision", async () => {
+    const fixture: VersionedDurableState = {
+      taskState: { initial: 0, state: 3, revision: 1 },
+      updates: {
+        first: { status: "applied", requestId: "one", actor: "buyer", input: 3 },
+        second: { status: "delivered", requestId: "two", actor: "seller", input: null },
+      },
+    };
+    const run = (decide: boolean) =>
+      replayVersionedHandler(
+        async (_, ctx) => {
+          await ctx.publishState(0);
+          await ctx.receiveUpdate("first");
+          if (decide) {
+            const delivery = await ctx.receiveUpdate("second");
+            await ctx.acknowledgeUpdate("second", delivery.requestId, 1, {
+              decision: "rejected",
+              result: null,
+            });
+          }
+          await ctx.receiveUpdate("third");
+        },
+        null,
+        fixture,
+        { allowNew: ["third"] },
+      );
+    await expect(run(false)).rejects.toMatchObject({
+      problem: { reason: "conflict", at: { kind: "update", name: "third" } },
+    });
+    await expect(run(true)).resolves.toMatchObject({
+      outcome: { status: "suspended", at: { name: "third" } },
+    });
+  });
+
   it("stops at an update reservation and refuses a changed initial state", async () => {
-    const fixture: DurableState = {
+    const fixture: VersionedDurableState = {
       taskState: { initial: 0, state: null, revision: 1 },
       updates: { one: { pending: true } },
     };
     const run = (initial: number) =>
-      replayHandler(
+      replayVersionedHandler(
         async (_, ctx) => {
           await ctx.publishState(initial);
           await ctx.receiveUpdate("one");
@@ -115,7 +184,9 @@ describe("replay of compensation, checkpoint retries and updates", () => {
     await expect(run(0)).resolves.toMatchObject({
       outcome: { status: "suspended", at: { kind: "update", name: "one" } },
     });
-    await expect(run(1)).rejects.toBeInstanceOf(HandlerReplayError);
+    await expect(run(1)).rejects.toMatchObject({
+      problem: { at: { kind: "publication", name: "initial" } },
+    });
   });
 });
 

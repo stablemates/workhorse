@@ -982,6 +982,10 @@ A failure without a matching start returns `not_started`. Changes to the input o
 counts against the same 1,000 `task_wait` rows as ordinary timers. Either limit can give
 `limit_exceeded`. No refusal authorizes a start.
 
+The task timeline shows an ordinary timer wait. The `wait_scheduled` event uses a generated
+name, `checkpoint-retry:` followed by a UUID, not the checkpoint name. When promotion releases
+the task, `wait_elapsed` uses the same name. The next claim keeps the attempt number.
+
 ### Compensation
 
 A compensation requests cleanup if a full-tier task with a handler version fails or ends canceled.
@@ -1013,13 +1017,39 @@ in the outcome transaction. Success, a retry and a cancellation request alone do
 A [purge](data-model.md#queue-purge) that deletes a task writes no outcome. Cancel or terminate
 the source instead. Deletion of the source cannot discard cleanup that is already pending.
 
+Redrive creates a new task without waiting for cleanup of the failed task. Each task registers
+its own cleanup. The old cleanup can reverse a new operation that uses the same resource.
+Before redrive, confirm that the provider finished the reversal. If the operations must overlap,
+give each task a separate resource at the provider. Include the source task ID in the operation
+and reversal keys and in the cleanup payload. Keep both keys stable across attempts of that task.
+
 At read committed, `tick_v1` calls `dispatch_task_compensations_v1` independently of the source
 worker. Keep ticks running. Each tick tries up to 8 entries. The function accepts a limit of 1 to
 32 and uses a 50 ms lock timeout. It enqueues in reverse registration order for each source.
 It does not wait for a cleanup task to finish. Execution order can differ. If enqueue fails,
 Workhorse records the SQLSTATE and defers that source. The delay starts at 5 seconds and doubles
 after each failure up to 3,600 seconds. Other sources can proceed.
-Check the destination queue and the tick role's grants before the next dispatch.
+
+An enqueue failure that the dispatcher handles does not set a tick phase error. `tick_v1` ignores
+the `deferred` count. Only an error that escapes the dispatcher sets `compensationError` in the
+recorded phases. At higher isolation levels, the tick skips dispatch without an error.
+
+Inspect the next pending entry for each source. This read omits `request`, which can contain
+sensitive payload values. It shows up to 50 sources in dispatch order.
+
+```sql
+SELECT task_id, position, queued_at AS next_dispatch_at, failures, last_error_code
+FROM workhorse.pending_task_compensation
+WHERE queued_at IS NOT NULL
+ORDER BY queued_at, task_id
+LIMIT 50;
+```
+
+`queued_at` is the next eligible dispatch time, not the first failure time. A null value means
+that another entry for the same source must dispatch first. If due entries persist, check that
+workers run ticks at read committed. If `failures` increases, use `last_error_code` (SQLSTATE)
+to check the destination queue tier and the tick role's grants. A successful enqueue removes the
+pending row. It does not prove that the cleanup handler ran or that the provider reversed the effect.
 
 ### Permit suspension
 
@@ -1198,6 +1228,11 @@ in the application. The actor identifies a caller but does not give permission.
    replaces the state and increments the revision. JSON `null` is a value. For `rejected`, pass
    SQL NULL for the state. Rejection keeps the state and revision. Both decisions require a JSON
    result and commit with the receipt. A changed decision on replay or a wrong revision gives `conflict`.
+
+If the handler waits first, the task timeline shows `signal_waiting`, `signal_received` and,
+on replay, `signal_replayed`. These inbox events use `name = workhorse.update` and the receive ID.
+An application mailbox can have the same name. The `is_task_update` flag in `task_signal_inbox`
+separates the two. A signal event does not show the handler's decision.
 
 Read `get_task_update_v1` by task ID and request UUID, even after the claim ends. An undecided
 request is `pending` until cancellation or a terminal outcome. It then reads `closed` with reason
@@ -3532,13 +3567,16 @@ handler. No handler version is necessary. Authorize the operator first. At read 
 the task ID, actor (1 to 200 characters), reason (1 to 2,000 characters) and stable request ID
 (1 to 512 UTF-8 bytes).
 
-The function locks the runtime row. For inactive work it calls `cancel_v1`. For active work it
-removes the runtime, writes a `canceled` outcome, closes the attempt and records a `canceled`
-event with `source = termination`. Late writes from the former owner fail. The process can still
-run and make external calls. Termination does not undo them.
+The function locks the runtime row. For inactive work it calls `cancel_v1`. The timeline shows
+`canceled` with `source = immediate`, as for ordinary immediate cancellation. If the task never
+started, the event has no attempt number and Workhorse writes no attempt history.
+
+For active work, the function removes the runtime, writes a `canceled` outcome, closes the attempt
+and records a `canceled` event with `source = termination`. Late writes from the former owner fail.
+The process can still run and make external calls. Termination does not undo them.
 
 The outcome keeps the first cancellation time, actor and reason if a request was pending.
-`task_termination` records the operator's separate request. The first success returns `terminated`.
+In both cases, `task_termination` records the operator's separate request. The first success returns `terminated`.
 The same request returns `replayed`. A changed actor or reason with the same ID gives
 `request_conflict`. A different ID or another terminal outcome gives `already_terminal`.
 A fast-tier task gives `unsupported`. A missing task gives `not_found`.

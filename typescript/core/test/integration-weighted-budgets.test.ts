@@ -31,6 +31,22 @@ describe("weighted named budgets", () => {
     expect(await queue.claim("sender", { queue: "mail" })).toBeNull();
   });
 
+  it("does not count a weighted hold as exhausted concurrency in a later round", async () => {
+    await leaveTwoTokens();
+    await queue.syncConcurrencyPolicies("accounts", [
+      { queue: "mail", maxActive: 10, maxActivePerKey: 1 },
+    ]);
+    const head = await queue.enqueue("notify", null, { queue: "mail" });
+    await queue.enqueueMany(Array.from({ length: 100 }, () => send(3)));
+    await queue.enqueue("notify", null, { queue: "mail" });
+
+    const claimed = await queue.claimMany("sender", 3, { queue: "mail" });
+    expect(claimed.map((task) => task.id)).toEqual([head]);
+    expect(
+      (await pool.query("SELECT floor(tokens)::int AS left FROM workhorse.budget_bucket")).rows,
+    ).toEqual([{ left: 2 }]);
+  });
+
   it.each(["single", "batch"])(
     "leaves the key free during a %s claim that cannot pay the cost",
     async (path) => {

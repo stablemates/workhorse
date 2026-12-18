@@ -93,6 +93,9 @@ When a request arrives, the handler starts again from its first line. Repeat the
 the same order. Decide only a `delivered` request. If the receive returns `applied` or `rejected`,
 skip that decision. Finish each decision before you receive the next request.
 
+If the handler waits first, the timeline shows signal events for the private mailbox `workhorse.update`.
+An ordinary mailbox can have the same name. Check the receipt for the decision, not the signal events.
+
 To reject a change, give a result without a replacement state. For example, use
 `{ decision: "rejected", result: "order shipped" }`. Rejection keeps the value and revision.
 An acknowledgement covers the Workhorse records, not a change in an external system.
@@ -103,6 +106,8 @@ An acknowledgement covers the Workhorse records, not a change in an external sys
 - `receive_task_update_v1` takes a receive ID of 1 to 200 characters without surrounding spaces.
   A new receive before the previous decision gives `out_of_order`.
 - The wait ends at the earlier of the task deadline and 7 days. Expiry fails the task.
+- After `signal_waiting`, delivery records `signal_received`. The next receive with the same ID
+  records `signal_replayed` when the handler replays the delivery.
 - Update reservations and deliveries share the limit of 1,000 inbox rows per task with ordinary
   inbox signals. A new row above the limit gives `limit_exceeded`.
 - `acknowledge_task_update_v1` requires the receive ID, request ID and delivery on the current fence.

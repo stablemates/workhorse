@@ -380,11 +380,11 @@ A delayed row stays in `fast_task_runtime_ready_idx`. `run_at <= now` is an inde
 bound on the scan. Thus the claim reads past every delayed row whose priority is above the highest
 due row. If no row is due, the claim reads past the backlog of the whole queue.
 
-- On PostgreSQL 18, a btree skip scan makes one index descent for each such priority. Thus the 101
-  priorities bound the read.
+- On PostgreSQL 18, a btree skip scan makes one index descent for each such priority. The range from
+  -100 through 100 limits the scan to 201 priorities.
 - PostgreSQL 15 through 17 have no skip scan and read every such entry.
 
-`pnpm benchmark:fast-claim-backlog` measured a million delayed rows above the due work
+`pnpm benchmark:fast-claim-backlog` measured a million delayed rows above the due work with the earlier range of 0 through 100
 ([analysis](../benchmarks/2026-09-27-fast-claim-backlog-analysis.md)):
 
 | PostgreSQL | Claim cost                                  |

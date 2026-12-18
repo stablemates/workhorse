@@ -302,8 +302,8 @@ stop the exporters during the upgrade.
 ### Upgrade from 1.4.2 to the next release
 
 This section describes the unreleased 1.5 code on `main`. Run `workhorse schema migrate` with
-the new build before deployment. Migrations 0141 through 0144 install schema 143.
-All new SDKs require schema 143 and SQL protocol 5. Use a new handler version for checkpoint retries,
+the new build before deployment. Migrations 0141 through 0145 install schema 144.
+All new SDKs require at least schema 143 and SQL protocol 5. Use a new handler version for checkpoint retries,
 compensation and task updates. Keep ticks at read committed for cleanup. Termination fences writes
 but does not stop a process. Check [grants](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#enable-the-new-task-operations).
 Workers can [claim past exhausted budgets](/docs/concurrency-policies) without a priority change.

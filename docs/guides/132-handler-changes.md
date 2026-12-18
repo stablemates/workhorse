@@ -276,7 +276,7 @@ For a [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations), `re
 the stored input fingerprint as usual. It cannot charge a budget offline. It refuses to run a
 new permitted operation, even with `allowNew`.
 
-In the 1.5 preview, the test can also use stored compensation requests, checkpoint retry policies,
+In the 1.5 preview, use `replayVersionedHandler` with `VersionedDurableState` for stored compensation requests, checkpoint retry policies,
 published state and task updates. It cannot reserve a new checkpoint start or enqueue cleanup.
 Use a database test to check dispatch and the receipt that a caller reads.
 
@@ -298,6 +298,17 @@ human-decision result, or a child result, so write these values yourself.
 | `signals`            | `{ payload }` or `{ pending: true }`                                                      |
 | `humanWaits`         | `{ context, result }` or `{ context, pending: true }`                                     |
 | `children`           | `type`, `payload`, optional `options`, optional `set` (the join mode), optional `outcome` |
+
+`VersionedDurableState` adds four optional fields. A replay conflict raises `VersionedHandlerReplayError`.
+Catch that error separately from `HandlerReplayError`. The original `replayHandler` refuses
+these fields instead of ignoring them.
+
+| Field               | Contents                                                                                                    |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `checkpointRetries` | `inputFingerprint`, `maxStarts`, `delayMs` and optional `pending` by name. Put the result in `checkpoints`. |
+| `compensations`     | `inputFingerprint`, `cleanup` and `position` by name.                                                       |
+| `taskState`         | `initial`, `state` and `revision`.                                                                          |
+| `updates`           | A delivery or `{ pending: true }` by receive ID.                                                            |
 
 | `HandlerReplayError.problem.reason` | Cause                                                                                                                 |
 | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |

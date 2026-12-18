@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WORKHORSE_SCHEMA_VERSION } from "@stablemates/workhorse";
 import { describe, expect, it } from "vitest";
 import {
   composeDashboardOpenApi,
@@ -226,6 +227,18 @@ describe("dashboard/v1/openapi.json", () => {
           expect(collect(example.value, "$type")).toEqual([]);
         }
       }
+    }
+  });
+
+  it("uses the installed schema version in the shared stats export fixtures", () => {
+    const exports = conformance.scenarios
+      .flatMap((scenario) => scenario.exchanges ?? [])
+      .filter((exchange) => exchange.procedure === "statsExport" && exchange.expect.status === 200);
+    expect(exports.length).toBeGreaterThan(0);
+    for (const exchange of exports) {
+      expect(collect(exchange.expect.body, "schemaVersion")).toEqual([
+        String(WORKHORSE_SCHEMA_VERSION),
+      ]);
     }
   });
 

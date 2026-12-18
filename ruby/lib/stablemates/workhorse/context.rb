@@ -244,33 +244,35 @@ module Stablemates
         fingerprint = Workhorse.checkpoint_input_fingerprint(input)
         request = [name, fingerprint, max_starts, delay_ms]
         @gate.check!
-        row = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "start")
-        case row.fetch("status")
-        when "existing" then return Values.parse_json(row.fetch("checkpoint_value"))
-        when "input_conflict" then raise CheckpointInputConflictError.new(name, nil, fingerprint)
-        when "policy_conflict" then raise ConflictError.new(:retry_checkpoint, name)
-        end
-        expect(:retry_checkpoint, row, %w[execute], name)
-        @gate.check!
-        value = begin
-          operation.call
-        rescue => error
-          cause = error
-          16.times do
-            break unless cause
-            raise if cause.is_a?(Error)
+        once(:retry_checkpoint, name, scope: :checkpoint) do
+          row = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "start")
+          case row.fetch("status")
+          when "existing" then next Values.parse_json(row.fetch("checkpoint_value"))
+          when "input_conflict" then raise CheckpointInputConflictError.new(name, nil, fingerprint)
+          when "policy_conflict" then raise ConflictError.new(:retry_checkpoint, name)
+          end
+          expect(:retry_checkpoint, row, %w[execute], name)
+          @gate.check!
+          value = begin
+            operation.call
+          rescue => error
+            cause = error
+            16.times do
+              break unless cause
+              raise if cause.is_a?(Error)
 
-            cause = cause.cause
+              cause = cause.cause
+            end
+            @gate.check!
+            failure = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "fail")
+            raise if failure.fetch("status") == "exhausted"
+
+            expect(:retry_checkpoint, failure, %w[scheduled], name)
+            suspend(:suspended_for_wait)
           end
           @gate.check!
-          failure = write(SqlCatalogue::CHECKPOINT_RETRY_V1, *request, "fail")
-          raise if failure.fetch("status") == "exhausted"
-
-          expect(:retry_checkpoint, failure, %w[scheduled], name)
-          suspend(:suspended_for_wait)
+          save_checkpoint(name, fingerprint, value)
         end
-        @gate.check!
-        save_checkpoint(name, fingerprint, value)
       end
 
       # Suspends the attempt for +seconds+ under the durable timer +name+. Returns at once when the
@@ -330,7 +332,11 @@ module Stablemates
       end
 
       # Read the current state and revision without caching them between decisions.
-      def get_task_state = @queue.get_task_state(@task.id)
+      def get_task_state
+        durable!("task updates")
+        live!(:get_task_state)
+        @queue.get_task_state(@task.id)
+      end
 
       # Suspends until a request arrives. Reuse the same receive ID on replay. Do not apply
       # the update again if the TaskUpdateDelivery is already :applied or :rejected.
@@ -838,12 +844,16 @@ module Stablemates
           current = @calls[scope][name]
           if current.nil?
             future = Concurrent::Promises.resolvable_future
-            @calls[scope][name] = [request, permitted, future]
+            @calls[scope][name] = [kind, request, permitted, future]
             nil
           else
+            owner_kind, owner_request = current
+            if kind == :retry_checkpoint || owner_kind == :retry_checkpoint
+              raise OperationRefusedError.new(kind, name, :in_flight)
+            end
             if overlap
-              overlap.call(current[0])
-            elsif current[0] != request
+              overlap.call(owner_request)
+            elsif owner_request != request
               raise LimitExceededError.new(:run_children, "child set") if kind == :run_children && name == :set
 
               raise ConflictError.new(kind, conflict_name)
@@ -853,7 +863,7 @@ module Stablemates
           end
         end
         if running
-          _, owner_permitted, pending = running
+          _, _, owner_permitted, pending = running
           return @gate.join(pending) if permitted || owner_permitted
 
           return pending.value!

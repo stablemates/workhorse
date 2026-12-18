@@ -1,7 +1,7 @@
 [
   {
     "id": "current",
-    "installedSchemaVersion": 143,
+    "installedSchemaVersion": 144,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true
@@ -62,7 +62,7 @@
   },
   {
     "id": "schema-newer-inside-major-line",
-    "installedSchemaVersion": 144,
+    "installedSchemaVersion": 145,
     "clientProtocolVersion": 5,
     "servedProtocolVersions": [5],
     "compatible": true,

@@ -46,6 +46,55 @@ RSpec.describe W::HandlerContext do
   describe "retry_checkpoint" do
     let(:policy) { {input: nil, max_starts: 2, delay_ms: 500} }
 
+    it "refuses overlapping calls during the last start without asking PostgreSQL again" do
+      started = Concurrent::Event.new
+      release = Concurrent::Event.new
+      starts = 0
+      executor = FakeExecutor.new do |sql|
+        case sql
+        when W::SqlCatalogue::CHECKPOINT_RETRY_V1
+          starts += 1
+          [{"status" => (starts == 1) ? "execute" : "exhausted"}]
+        when W::SqlCatalogue::SAVE_CHECKPOINT_V3 then [checkpoint_row("saved", 5)]
+        else []
+        end
+      end
+      ctx = context(executor)
+      last_start = policy.merge(max_starts: 1)
+      first = Thread.new do
+        ctx.retry_checkpoint("send", **last_start) do
+          started.set
+          release.wait(5)
+          5
+        end
+      end
+      expect(started.wait(5)).to be(true)
+      expect { ctx.retry_checkpoint("send", **last_start) { raise "ran" } }
+        .to raise_error(W::OperationRefusedError) { |error| expect([error.operation, error.status]).to eq([:retry_checkpoint, :in_flight]) }
+      expect { ctx.checkpoint("send") { raise "ran" } }
+        .to raise_error(W::OperationRefusedError) { |error| expect([error.operation, error.status]).to eq([:checkpoint, :in_flight]) }
+      expect(executor.statements.map(&:first)).to eq([W::SqlCatalogue::CHECKPOINT_RETRY_V1])
+      release.set
+      expect(first.value).to eq(5)
+      expect(ctx.checkpoint("send") { raise "ran" }).to eq(5)
+    ensure
+      release.set
+      first&.join(5)
+    end
+
+    it "refuses a retry while an ordinary checkpoint with the same name runs" do
+      executor = FakeExecutor.new do |sql|
+        (sql == W::SqlCatalogue::SAVE_CHECKPOINT_V3) ? [checkpoint_row("saved", 5)] : []
+      end
+      ctx = context(executor)
+      ctx.checkpoint("send") do
+        expect { ctx.retry_checkpoint("send", **policy) { raise "ran" } }
+          .to raise_error(W::OperationRefusedError) { |error| expect(error.status).to eq(:in_flight) }
+        5
+      end
+      expect(executor.statements.map(&:first)).not_to include(W::SqlCatalogue::CHECKPOINT_RETRY_V1)
+    end
+
     it "validates both limits before it spends a start" do
       executor = RecordingExecutor.new
       ctx = context(executor)
@@ -304,13 +353,14 @@ RSpec.describe W::HandlerContext do
     expect(context(executor).wait_for_signal("s", timeout: 2)).to eq({"ok" => true})
   end
 
-  it "rejects every durable write on a fast-tier task before any statement runs" do
+  it "rejects durable operations on a fast-tier task before any statement runs" do
     executor = FakeExecutor.new { [] }
     fast = described_class.new(executor: executor, queue: W::Queue.new(executor), task: task, worker_id: "w",
       cancellation: token, arbiter: arbiter, fast_tier: true)
     child = W::ChildTaskRequest.new(name: "c", task_type: "t", payload: {})
     {
       "checkpoints" => -> { fast.checkpoint("c") { raise "the block must not run" } },
+      "task updates" => -> { fast.get_task_state },
       "progress" => -> { fast.set_progress(1) },
       "cooldown" => -> { fast.cooldown("account", 1) },
       "durable waits" => -> { fast.sleep("s", 1) },
@@ -782,6 +832,7 @@ RSpec.describe W::HandlerContext do
     executor = FakeExecutor.new
     expect { context(executor).set_progress(1) }
       .to raise_error(W::CancelledError)
+    expect { context(executor).get_task_state }.to raise_error(W::CancelledError)
     expect(executor.statements).to be_empty
   end
 
@@ -790,6 +841,7 @@ RSpec.describe W::HandlerContext do
     executor = FakeExecutor.new
     expect { context(executor).set_progress(1) }
       .to raise_error(W::LeaseLostError)
+    expect { context(executor).get_task_state }.to raise_error(W::LeaseLostError)
     expect(executor.statements).to be_empty
   end
 end

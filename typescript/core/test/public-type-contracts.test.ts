@@ -8,6 +8,8 @@ import type {
   ChildTaskOptions,
   ChildTaskRequest,
   ClaimedTask,
+  DurableKind,
+  DurableName,
   DurableState,
   Handler,
   HandlerContext,
@@ -20,8 +22,28 @@ import type {
   Queryable,
   Queue,
   TaskGroup,
+  VersionedHandler,
+  VersionedHandlerContext,
   Worker,
 } from "../src/index.js";
+
+it("accepts 1.4.2 handler contexts and exhaustive replay reports", () => {
+  type PreviousKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
+  type NewMethods = Exclude<keyof VersionedHandlerContext, keyof HandlerContext>;
+  expectTypeOf<DurableKind>().toEqualTypeOf<PreviousKind>();
+  expectTypeOf<keyof DurableName>().toEqualTypeOf<"kind" | "name" | "joinName">();
+  expectTypeOf<HandlerReplayReport["replayed"][number]["kind"]>().toEqualTypeOf<PreviousKind>();
+  expectTypeOf<NewMethods>().toEqualTypeOf<
+    | "registerCompensation"
+    | "retryCheckpoint"
+    | "publishState"
+    | "getTaskState"
+    | "receiveUpdate"
+    | "acknowledgeUpdate"
+  >();
+  expectTypeOf<Extract<keyof BatchHandlerContext, NewMethods>>().toBeNever();
+  expectTypeOf<Handler>().toMatchTypeOf<VersionedHandler>();
+});
 
 function assertNonJsonTypeArgumentsFail(queue: Queue, admin: Admin): void {
   // @ts-expect-error Date cannot be stored in a JSON payload column.

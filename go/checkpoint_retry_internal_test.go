@@ -64,6 +64,8 @@ func TestRetryCheckpointRefusalNeverRunsTheOperation(t *testing.T) {
 func TestRetryCheckpointDoesNotShareAnOrdinaryOrPermittedOperation(t *testing.T) {
 	executor := &scriptedExecutor{row: Row{"status": "execute", "starts": 1}}
 	handler := newCheckpointInputHandler(executor)
+	handler.context, handler.cancel = context.WithCancelCause(handler.context)
+	defer handler.cancel(nil)
 	_, err := handler.RetryCheckpoint("charge", nil, 2, time.Second, func() (any, error) {
 		_, ordinary := handler.Checkpoint("charge", refusedOperation(t))
 		_, permitted := handler.CheckpointWithPermit("charge", refusedOperation(t), CheckpointPermit{Budget: "cards"})
@@ -74,7 +76,8 @@ func TestRetryCheckpointDoesNotShareAnOrdinaryOrPermittedOperation(t *testing.T)
 				t.Fatalf("overlapping checkpoint = %v", err)
 			}
 		}
-		return nil, context.Canceled
+		handler.cancel(nil)
+		return nil, handler.context.Err()
 	})
 	if !errors.Is(err, context.Canceled) || len(executor.sent) != 1 {
 		t.Fatalf("err = %v, statements = %d", err, len(executor.sent))
@@ -92,7 +95,9 @@ func TestRetryCheckpointDoesNotRetryInterruptedOperationsOrUncertainWrites(t *te
 		{"start", nil, "start", []string{"start"}},
 		{"save", nil, "save", []string{"start", "operation", "save"}},
 		{"fail", nil, "fail", []string{"start", "operation", "fail"}},
-		{"cancel", context.Canceled, "", []string{"start", "operation"}},
+		{"cancel", ErrCancellationRequested, "", []string{"start", "operation"}},
+		{"deadline", ErrDeadlineExceeded, "", []string{"start", "operation"}},
+		{"timeout", ErrExecutionTimeout, "", []string{"start", "operation"}},
 		{"lease", ErrLeaseLost, "", []string{"start", "operation"}},
 		{"suspend", errDurableWaitSuspension, "", []string{"start", "operation"}},
 		{"child", errChildSuspension, "", []string{"start", "operation"}},
