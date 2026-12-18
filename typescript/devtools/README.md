@@ -3,7 +3,7 @@
 This private workspace package reads task metadata for one local application. You can use it directly or start an HTTPS server.
 Importing the package does not open a connection. The reader does not use the dashboard host or the application's connection pool.
 
-This reader supports Workhorse 1.4.2 (schema 139) and the development schemas (143 and 144). All three must report only SQL protocol 5.
+This reader supports Workhorse 1.5.0 (schema 144), schema 143 and Workhorse 1.4.2 (schema 139). All three must report only SQL protocol 5.
 You do not need to migrate a 1.4.2 database to inspect it. Build the server and extension from the same checkout.
 The server refuses other schema versions and databases that report more than one version.
 

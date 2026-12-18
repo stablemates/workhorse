@@ -6,8 +6,8 @@ Use `queue.cancel` when your app no longer needs a task. If no worker holds the 
 cancels it at once. If a handler runs, cancellation is cooperative. Workhorse asks the handler to
 stop. Neither cancellation nor termination stops the worker process.
 
-In Workhorse 1.5 (unreleased), an operator can [terminate the task](#terminate-an-active-task)
-without waiting for the handler. Workhorse 1.4.2 does not support termination.
+In Workhorse 1.5, an operator can [terminate the task](#terminate-an-active-task)
+without waiting for the handler.
 
 Open a [canceled task in the demo](https://demo.workhorse.run/production/tasks?type=demo.cancellation&filter=canceled).
 For a task that started, **Task history** shows **Cancellation requested** before **Canceled**.
@@ -181,7 +181,7 @@ operation of a checkpoint receives the token of the handler.
 Cancellation does not undo effects that the handler started. In the example, the parts that the
 handler uploaded before 20 s stay uploaded. These effects are
 [at-least-once](030-delivery-guarantees.md). Make each effect safe if it occurs more than one time.
-If you must reverse an effect, write the code that reverses it. In the 1.5 preview, you can
+If you must reverse an effect, write the code that reverses it. You can
 register [compensation](115-compensation.md), a cleanup task, before the operation.
 
 ## Terminate an active task

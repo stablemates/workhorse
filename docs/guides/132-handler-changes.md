@@ -276,7 +276,7 @@ For a [checkpoint permit](130-durable-waits.md#limit-checkpoint-operations), `re
 the stored input fingerprint as usual. It cannot charge a budget offline. It refuses to run a
 new permitted operation, even with `allowNew`.
 
-In the 1.5 preview, use `replayVersionedHandler` with `VersionedDurableState` for stored compensation requests, checkpoint retry policies,
+In Workhorse 1.5, use `replayVersionedHandler` with `VersionedDurableState` for stored compensation requests, checkpoint retry policies,
 published state and task updates. It cannot reserve a new checkpoint start or enqueue cleanup.
 Use a database test to check dispatch and the receipt that a caller reads.
 

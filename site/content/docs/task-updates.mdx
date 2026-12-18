@@ -7,8 +7,8 @@ A [signal](/docs/signals) gives a handler information. It does not tell the send
 handler decided. A task update asks the handler to change a value. A receipt records the decision
 and result, even if the caller loses the reply.
 
-Task updates are part of the unreleased Workhorse 1.5 preview, not Workhorse 1.4.2.
-Use [schema 143](/docs/compatibility) and read committed isolation for writes.
+Workhorse 1.5 adds task updates for versioned tasks on the full tier.
+Use [schema 143 or later](/docs/compatibility#upgrade-from-142-to-150) and read committed isolation for writes.
 
 ## Request a change
 

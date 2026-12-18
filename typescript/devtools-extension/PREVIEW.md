@@ -4,7 +4,7 @@ This archive contains a Chrome extension and its local HTTPS server. Use them to
 You do not need a Workhorse checkout or a database migration. This preview is not a Chrome Web Store release.
 
 Use a Linux or macOS terminal with Node.js 22 or later and npm. Installation downloads dependencies from the npm registry.
-Use Workhorse 1.4.2 (schema 139) or development schema 143 or 144 with SQL protocol 5.
+Use Workhorse 1.5.0 (schema 144), schema 143 or Workhorse 1.4.2 (schema 139). All require SQL protocol 5.
 Use your development certificate authority to issue a TLS certificate for the IP address `127.0.0.1`.
 Chrome must trust the certificate. Do not disable certificate checks.
 

@@ -177,7 +177,7 @@ See [ADR 0146](../decisions/0146-allow-negative-task-priorities.md).
 
 Migration 0144 installs the fork preview for schema 143 only. It keeps the signal functions for
 existing callers and separates ordinary signals from [task updates](lifecycle.md#published-state-and-task-updates).
-See the [upgrade notes](../upgrading.md#upgrade-from-142-to-the-next-release) for restricted roles.
+See the [upgrade notes](../upgrading.md#upgrade-from-142-to-150) for restricted roles.
 
 Migration 0145 keeps a weighted budget wait separate from exhausted concurrency. It installs the
 fork preview for schema 144 only. The SDK floor stays at 143.
@@ -5047,7 +5047,7 @@ it, the consumer type-checks it under the same strict settings.
 | `go`           | `go get github.com/stablemates/workhorse/go`                          |
 | `rust`         | `cargo add workhorse`                                                 |
 | `schema`       | `npm exec --no -- workhorse schema install`                           |
-| `schemaPinned` | `npx --package @stablemates/workhorse@1.4.2 workhorse schema install` |
+| `schemaPinned` | `npx --package @stablemates/workhorse@1.5.0 workhorse schema install` |
 
 The four language commands have no version. The two schema commands are the deployment tool, not an
 adoption step. Their version must be equal to the SDK that the application depends on:

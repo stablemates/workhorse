@@ -128,7 +128,7 @@ The label can start or finish before delivery. A request does not reverse a resu
       Inspect `approve-workspace`, the human decision created by `waitForHuman`.
       If authorized, select **Approve**. `Queue.completeHumanWait` records the answer. The task returns `{"approved":true}`.
 
-### 9. Inspect the Workhorse 1.5 preview
+### 9. Inspect the task operations in Workhorse 1.5
 
 These examples need no operator input. The first three use versioned handlers. Each hourly starter returns the new `taskId`.
 
@@ -168,7 +168,7 @@ These examples need no operator input. The first three use versioned handlers. E
 - [ ] Verify menu actions and access with desktop and mobile screenshots in an isolated fixture.
 
 The `durable-workflows-v1` marker covers the original seven roots. `durable-workflows-v2` adds only delivery and canceled delivery.
-`durable-workflows-v3` adds only the payment inbox. The four preview markers are `workflow-checkpoint-retry-v1`, `workflow-compensation-v1`, `workflow-task-update-v1` and `workflow-termination-v1`.
+`durable-workflows-v3` adds only the payment inbox. The four markers for 1.5 are `workflow-checkpoint-retry-v1`, `workflow-compensation-v1`, `workflow-task-update-v1` and `workflow-termination-v1`.
 All new markers and their roots commit in one transaction.
 On failure, no new set remains. A restart tries only the missing sets.
 Each hourly schedule fires at a distinct minute. Missed hours do not create a backlog of examples.

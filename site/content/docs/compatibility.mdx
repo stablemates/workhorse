@@ -288,7 +288,7 @@ clean installation of 1.0.0 installs schema version 106, the same schema as 0.16
 
 ## Release each package line from its own changelog
 
-The current release is `1.4.2`. Keep core and its integrations at the same version.
+The current release is `1.5.0`. Keep core and its integrations at the same version.
 All seven package lines release from one source commit to npm, PyPI, the Go module proxy,
 crates.io, RubyGems, Maven Central and nuget.org. [Releases](/docs/releases) lists versions,
 dates and support. Registries keep earlier 0.x versions. Maven Central starts at `0.9.0` and
@@ -299,14 +299,25 @@ for breaking changes and schema requirements. Ordered migrations upgrade the dat
 Within a major line, they only add to the schema. If you use [cold export](/docs/maintenance#export-history-before-retention-deletes-it),
 stop the exporters during the upgrade.
 
-### Upgrade from 1.4.2 to the next release
+### Upgrade from 1.4.2 to 1.5.0
 
-This section describes the unreleased 1.5 code on `main`. Run `workhorse schema migrate` with
-the new build before deployment. Migrations 0141 through 0145 install schema 144.
-All new SDKs require at least schema 143 and SQL protocol 5. Use a new handler version for checkpoint retries,
-compensation and task updates. Keep ticks at read committed for cleanup. Termination fences writes
-but does not stop a process. Check [grants](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#enable-the-new-task-operations).
+Check [grants](https://github.com/stablemates/workhorse/blob/main/docs/upgrading.md#enable-the-new-task-operations) before migration.
+Run `workhorse schema migrate` with 1.5.0 before deployment. Migrations 0141 through 0145 install schema 144.
+The SDKs require at least schema 143 and SQL protocol 5. Schema 143 lacks the fix for weighted budget waits.
+Keep ticks at read committed for cleanup. Termination fences writes but does not stop a process.
 Workers can [claim past exhausted budgets](/docs/concurrency-policies) without a priority change.
+
+Use a new [handler version](/docs/handler-changes#select-a-handler-version-when-you-enqueue-a-task) for checkpoint retries, compensation and task updates.
+In TypeScript, existing handlers can keep `worker.handle`, `HandlerContext` and `replayHandler`.
+To use the new operations on a full-tier task:
+
+1. If producers still enqueue tasks without a version, give the old handler a version first.
+   Have producers select it. Wait for tasks without a version to finish. A versioned worker can claim them too.
+2. Register a `VersionedHandler` with `worker.handleVersioned` to get a `VersionedHandlerContext`.
+3. Test with `replayVersionedHandler` and `VersionedDurableState`. Catch `VersionedHandlerReplayError` separately from `HandlerReplayError`.
+   The original `replayHandler` rejects the new state fields.
+4. Start the new worker. Keep the old worker for tasks that still select its version.
+5. Set `handlerVersion` to the new version when you enqueue new tasks.
 
 Keep priorities at 0 or higher until you upgrade all workers, producers and dashboard hosts and
 reload open dashboards. Older hosts reject negative priorities in page cursors.
@@ -390,7 +401,7 @@ server reads versioned views and functions that core owns. Thus, a core release 
 its migration keeps those contracts.
 
 With core 1.0.x through 1.3.x, the TypeScript dashboard checks that core's minimum schema version.
-Migrate with 1.4.2 before you deploy the dashboard. With an earlier core, a signal conflict or a task type
+Migrate with 1.5.0 before you deploy the dashboard. With an earlier core, a signal conflict or a task type
 that exceeds the size limit during redrive gives HTTP 500.
 
 The shared browser bundle carries no SDK version. The TypeScript, Python, Go, Rust, Ruby, JVM, or .NET

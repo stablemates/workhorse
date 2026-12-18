@@ -8,7 +8,7 @@ durable wait that ends when an application or an operator gives a JSON payload. 
 waits, no worker holds it. When the payload arrives, Workhorse resumes the task one time.
 
 A signal can give the handler a decision from another process. It does not record the handler's own decision.
-If the sender needs that decision and its result, see [task updates](/docs/task-updates) in the 1.5 preview.
+If the sender needs that decision and its result, see [task updates](/docs/task-updates).
 
 Open a [task that received a signal in the demo](https://demo.workhorse.run/production/tasks?type=demo.signal-wait&filter=completed).
 In **Task history**, look for **Waiting for signal** followed by **Signal received**.

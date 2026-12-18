@@ -130,7 +130,7 @@ In a [canceled delivery](https://demo.workhorse.run/production/tasks?type=demo.w
 In a [payment inbox](https://demo.workhorse.run/production/tasks?type=demo.workflow.payment-inbox), compare the early send statuses with the two updates in the result.
 The TypeScript worker runs these examples. The enqueue menu does not list them.
 
-Four examples show the Workhorse 1.5 preview. Each has a separate seed marker and repeats hourly.
+Four examples show the task operations in Workhorse 1.5. Each has a separate seed marker and repeats hourly.
 
 - [Checkpoint retry](https://demo.workhorse.run/production/tasks?type=demo.workflow.checkpoint-retry): the second quote request succeeds on task attempt 1.
 - [Compensation](https://demo.workhorse.run/production/tasks?type=demo.workflow.compensation): a separate task releases stock after payment fails.

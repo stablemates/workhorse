@@ -1,6 +1,6 @@
 {
   "name": "@stablemates/workhorse-otel",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Free OpenTelemetry adapter for Workhorse",
   "homepage": "https://workhorse.run",
   "bugs": {

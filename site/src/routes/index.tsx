@@ -109,8 +109,8 @@ const features: readonly Feature[] = [
     lede: (
       <>
         A named <code>checkpoint</code> returns its saved result when the handler runs again. Use a
-        provider key in case a charge succeeds before the worker saves the result. In the 1.5
-        preview, you can{" "}
+        provider key in case a charge succeeds before the worker saves the result. A versioned
+        handler can{" "}
         <a href="/docs/checkpoint-retries" className="wh-link-underline">
           retry one operation
         </a>{" "}
@@ -284,7 +284,7 @@ const features: readonly Feature[] = [
         <a href="/docs/signals#receive-more-than-one-signal" className="wh-link-underline">
           signal inbox
         </a>
-        . Need a decision? In the 1.5 preview, a handler can{" "}
+        . Need a decision? A versioned handler can{" "}
         <a href="/docs/task-updates" className="wh-link-underline">
           publish state and answer an update
         </a>
@@ -320,9 +320,9 @@ const features: readonly Feature[] = [
     title: "Cancel work that is already running.",
     lede: (
       <>
-        Ask the handler to stop at a safe point. In the 1.5 preview, an operator can also terminate
-        a full-tier task without waiting for the handler. Workhorse refuses later writes from that
-        handler. It cannot stop the process or undo an external call.
+        Ask the handler to stop at a safe point. An operator can also terminate a full-tier task
+        without waiting for the handler. Workhorse refuses later writes from that handler. It cannot
+        stop the process or undo an external call.
       </>
     ),
     file: "export.ts",

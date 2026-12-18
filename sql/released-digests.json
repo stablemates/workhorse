@@ -132,6 +132,11 @@
   "sql/migrations/0138-count-dashboard-outcomes.sql": "077b20ea80598f9a58588c3ef6aeae435e2799e3ecdd7bce55b98ae0df8824cc",
   "sql/migrations/0139-bound-dashboard-worker-activity.sql": "6f7906d4d5d7acf4aa342fb247a4e21cd0fb8250f82dbeb332cf7a798e2b1da6",
   "sql/migrations/0140-retry-task-group-callbacks.sql": "a64bb9c2711d15f9a9b9ea778e9a3c6a62f942d2c3108a8535c37fe64395d6bc",
+  "sql/migrations/0141-claim-past-exhausted-budgets.sql": "590ab4e86880aadf02d1ebc82c3d9484911b783eabfddc3c3186bc3dbaf0d296",
+  "sql/migrations/0142-widen-task-priority-checks.sql": "f81ff7e2b00a9e968a72ed2a16144ee6cbb947ba114cf5595afb3c85f2e9082a",
+  "sql/migrations/0143-accept-negative-task-priorities.sql": "b355287d456b450ecaaac3664926a81b4b5bdf192f3f23d5d1203224d49fd9c4",
+  "sql/migrations/0144-durable-task-lifecycle.sql": "b9573618fbe0b9949abefec9be1c0771a05092104ba3ffb749ad525cf6d0de20",
+  "sql/migrations/0145-weighted-budget-waits.sql": "1be509d09e14d483414f6c22b3c9d7b852ab7e5ed4c5e8be5a8fe8d9a2d01155",
   "sql/releases/0006.sql": "5f96a8e70b44c13dc74e8716c849da2bad4cea03510ebfb18181deaf7d6db91b",
   "sql/releases/0009.sql": "41de08c9a7126d243da21f93d2ad844098c515b643f809cf45f7a54099e4e5e4",
   "sql/releases/0023.sql": "338125155cba473f7bbc7638926fb93dfd53467e684a6495a7b0c6ef702ab229",
@@ -152,5 +157,6 @@
   "sql/releases/0112.sql": "7293200382b207bebc4690109a29332cc898f31d69e2377a68db71c8d938d499",
   "sql/releases/0137.sql": "166393eb4d87898ecf57be3e72f2af1cfd8b26103daf79947628a3585f30fae4",
   "sql/releases/0138.sql": "4863e8c5925e73afeba84d804e922aacacedf7ad1f44c461371c6513d7f0f241",
-  "sql/releases/0139.sql": "c91b97c7980fd58429fbf3534d3516820572d461b1a58e5d21a9fa438dca7ca8"
+  "sql/releases/0139.sql": "c91b97c7980fd58429fbf3534d3516820572d461b1a58e5d21a9fa438dca7ca8",
+  "sql/releases/0144.sql": "a06d0faca6dfc8238981dd9406379f83708069e4b7c4b685007fba83b4924ec9"
 }

@@ -191,14 +191,14 @@
       "description": "Refuse to install over a schema at another version, because installation is not a migration.",
       "actions": [
         {
-          "installRelease": "sql/releases/0138.sql"
+          "installRelease": "sql/releases/0139.sql"
         },
         {
           "run": "install",
           "error": "refusing to treat an existing non-v144 or mixed workhorse schema as a clean installation"
         },
         {
-          "expectVersion": 138
+          "expectVersion": 139
         }
       ]
     },
@@ -355,7 +355,7 @@
       "description": "Refuse to migrate an older schema with a plan of format 2, and send no query. The run applies no step. The support query of the plan advances a sequence and then fails, so a runner that sends it before the format check gives another error. The scenario detects only that query. A test of each runner with a recording connection shows that the runner sends no other query before the check. The TypeScript runner reads no plan, so the TypeScript conformance test runs this scenario only through its reference runner.",
       "actions": [
         {
-          "installRelease": "sql/releases/0138.sql"
+          "installRelease": "sql/releases/0139.sql"
         },
         {
           "sql": "CREATE SEQUENCE public.schema_runner_premature_query"
@@ -374,7 +374,7 @@
           ]
         },
         {
-          "expectVersion": 138
+          "expectVersion": 139
         }
       ]
     },
@@ -547,7 +547,7 @@
       "description": "Refuse to migrate an older schema when the server reports a PostgreSQL major below the floor. The run applies no step.",
       "actions": [
         {
-          "installRelease": "sql/releases/0138.sql"
+          "installRelease": "sql/releases/0139.sql"
         },
         {
           "run": "migrate",
@@ -555,7 +555,7 @@
           "error": "Workhorse requires PostgreSQL 15 or newer. This server reports 14.10."
         },
         {
-          "expectVersion": 138
+          "expectVersion": 139
         }
       ]
     },
@@ -1019,6 +1019,22 @@
         {
           "run": "migrate",
           "report": "Migrated Workhorse schema v139 to v144."
+        },
+        {
+          "expectVersion": 144
+        }
+      ]
+    },
+    {
+      "id": "migrate-from-release-0144",
+      "description": "Migrate the clean installation of sql/releases/0144.sql, which is current, and change nothing.",
+      "actions": [
+        {
+          "installRelease": "sql/releases/0144.sql"
+        },
+        {
+          "run": "migrate",
+          "report": "Workhorse schema v144 is already current."
         },
         {
           "expectVersion": 144

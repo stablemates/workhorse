@@ -24,7 +24,7 @@ differ in six areas:
   the same steps in the same order. A Workhorse handler finds each stored result by the name of its
   checkpoint, so the handler does not have to be deterministic.
 - **Retries.** A DBOS step has its own retry settings, and retries are off by default.
-  The Workhorse 1.5 preview adds [checkpoint retries](/docs/checkpoint-retries) with a fixed delay.
+  Workhorse 1.5 adds [checkpoint retries](/docs/checkpoint-retries) with a fixed delay.
   The start count for that checkpoint persists across task attempts.
 - **Recovery across processes.** A DBOS process recovers the workflows of its executor ID when
   that process starts again. For automatic recovery on another process, DBOS says that its
@@ -101,12 +101,12 @@ equivalent parts of a workflow platform.
 
 Some words have a different meaning in the two products:
 
-| DBOS                        | Workhorse                                                  | Difference                                                                                                                |
-| --------------------------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| Workflow                    | Task with a handler                                        | A Workhorse handler finds stored results by name. It does not have to be deterministic.                                   |
-| Step                        | `context.checkpoint`                                       | An ordinary checkpoint uses the task retry policy. In the 1.5 preview, use `retry_checkpoint` for a separate start limit. |
-| `DBOS.send` and `DBOS.recv` | [Signal inbox](/docs/signals#receive-more-than-one-signal) | Use an inbox for early messages. The direct signal in the example needs an open wait.                                     |
-| Deduplication ID            | `idempotency` on `enqueue`                                 | Workhorse keeps the key for a time-to-live, 24 hours by default, also after the task ends.                                |
+| DBOS                        | Workhorse                                                  | Difference                                                                                                              |
+| --------------------------- | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Workflow                    | Task with a handler                                        | A Workhorse handler finds stored results by name. It does not have to be deterministic.                                 |
+| Step                        | `context.checkpoint`                                       | An ordinary checkpoint uses the task retry policy. In Workhorse 1.5, use `retry_checkpoint` for a separate start limit. |
+| `DBOS.send` and `DBOS.recv` | [Signal inbox](/docs/signals#receive-more-than-one-signal) | Use an inbox for early messages. The direct signal in the example needs an open wait.                                   |
+| Deduplication ID            | `idempotency` on `enqueue`                                 | Workhorse keeps the key for a time-to-live, 24 hours by default, also after the task ends.                              |
 
 **Example.** An order workflow charges a card, waits for an approval message, and then ships the
 order.

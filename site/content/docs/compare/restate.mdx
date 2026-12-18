@@ -64,7 +64,7 @@ Restate is the better choice in these cases:
 - You need state for each key, and one writer at a time for that key. A Restate
   [Virtual Object](https://github.com/restatedev/docs-restate/blob/5d7f07f2d9e52961b133e9ad2eae0d615c5d47e7/docs/foundations/services.mdx#L11-L17)
   has key-value state and runs one exclusive handler at a time for each key. A Workhorse
-  concurrency policy can limit a key to one running task. In the 1.5 preview,
+  concurrency policy can limit a key to one running task. In Workhorse 1.5,
   [published state](/docs/task-updates) belongs to a task, not to an object shared across tasks.
 - One service calls another service and waits for the result. Restate journals the call, retries it,
   and returns the result to the caller. A client outside Restate can also call a handler over HTTP

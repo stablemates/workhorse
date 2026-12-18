@@ -1,6 +1,6 @@
 {
   "name": "@stablemates/workhorse-dashboard-server",
-  "version": "1.4.2",
+  "version": "1.5.0",
   "description": "Node.js backend for the Workhorse operator dashboard",
   "homepage": "https://workhorse.run",
   "bugs": {
