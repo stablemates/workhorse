@@ -5,15 +5,23 @@ Use this development build to inspect task metadata from one local Workhorse app
 The [local server](../devtools/README.md) can inspect a Workhorse 1.4.2 development database without a migration.
 Build the server and the extension from the same checkout. You do not need to update the application SDK for task inspection.
 
-## Prepare a preview for another developer
+## Prepare a private preview and a Chrome Web Store ZIP
 
 The [preview instructions](PREVIEW.md) let a developer install both parts without a checkout.
-This procedure creates a local archive. It does not publish to npm or the Chrome Web Store.
+This procedure builds the extension once and writes two local archives. It does not publish to npm or the Chrome Web Store.
 
 1. In a clean checkout of a trusted commit, run `pnpm install --frozen-lockfile` from the repository root.
 2. Run `pnpm exec tsx typescript/devtools-extension/pack-preview.ts`.
 3. Give the developer `.build/stablemates-workhorse-devtools-0.0.0-preview.tgz` and the preview instructions.
-4. Send the SHA-256 digest from the command through a separate trusted channel. Never include a profile or a private key.
+4. Send the SHA-256 digest for the `.tgz` file through a separate trusted channel. Never include a profile or a private key.
+
+The second archive, `.build/workhorse-devtools-0.1.0-chrome.zip`, contains only the extension, its icons and license notices.
+Run `unzip -t .build/workhorse-devtools-0.1.0-chrome.zip` to check it. Before a Store upload, compare the SHA-256 digest of the ZIP with the digest from step 2.
+Use the checked ZIP without changes. Do not upload the private preview.
+
+For each Store update, increase `manifest.version` in `wxt.config.ts` and update the expected version in `test/preview.test.ts`.
+The ZIP name uses this version, not the private package version. The Store copy has a different extension ID from an unpacked copy.
+Copy the new origin from the panel into `extensionOrigin` in the server profile.
 
 ## Load the extension
 
