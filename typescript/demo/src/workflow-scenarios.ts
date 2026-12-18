@@ -6,6 +6,9 @@ import {
   DEMO_SCHEDULE_NAMESPACE,
 } from "./constants.js";
 import type { DemoDatabase } from "./database.js";
+import { registerCompensationWorkflow } from "./workflow-compensation.js";
+import { registerTerminationWorkflow } from "./workflow-termination.js";
+import { registerUpdateWorkflow } from "./workflow-update.js";
 
 const originalScenarios = [
   {
@@ -90,12 +93,54 @@ const paymentInbox = {
   scheduleType: "demo.workflow.start-payment-inbox",
 } as const;
 
+const checkpointRetry = {
+  key: "checkpoint-retry",
+  type: "demo.workflow.checkpoint-retry",
+  label: "Retry a quote on the same task attempt",
+  tasks: 1,
+  minute: 15,
+  handlerVersion: "checkpoint-retry-v1",
+  scheduleType: "demo.workflow.start-checkpoint-retry",
+} as const;
+
+const compensation = {
+  key: "compensation",
+  type: "demo.workflow.compensation",
+  label: "Release a reservation after payment fails",
+  tasks: 2,
+  minute: 23,
+  handlerVersion: "compensation-v1",
+  scheduleType: "demo.workflow.start-compensation",
+} as const;
+
+const taskUpdate = {
+  key: "task-update",
+  type: "demo.workflow.task-update",
+  label: "Change the order quantity and check the receipt",
+  tasks: 1,
+  minute: 31,
+  handlerVersion: "task-update-v1",
+  scheduleType: "demo.workflow.start-task-update",
+} as const;
+
+const termination = {
+  key: "termination",
+  type: "demo.workflow.termination",
+  label: "Terminate an obsolete export and repeat the request",
+  tasks: 2,
+  minute: 39,
+} as const;
+
 export const workflowSeeds = {
   "durable-workflows-v1": originalScenarios,
   "durable-workflows-v2": deliveryScenarios,
   "durable-workflows-v3": [paymentInbox],
+  "workflow-checkpoint-retry-v1": [checkpointRetry],
+  "workflow-compensation-v1": [compensation],
+  "workflow-task-update-v1": [taskUpdate],
+  "workflow-termination-v1": [termination],
 };
-export const workflowScenarios = [...originalScenarios, ...deliveryScenarios, paymentInbox];
+export const workflowScenarios = Object.values(workflowSeeds).flat();
 
 type WorkflowPayload = {
   scenario: (typeof workflowScenarios)[number]["key"];
@@ -262,7 +307,8 @@ export function registerWorkflowHandlers(
     return { canceledOrder, receipt: context.task.id };
   });
 
-  for (const example of [delivery, paymentInbox]) {
+  for (const example of workflowScenarios) {
+    if (!("scheduleType" in example)) continue;
     worker.handle(example.scheduleType, async (_payload, context): Promise<Json> => {
       const taskId = await context.checkpoint(`start-${example.key}`, async () => {
         const occurrence = await database.execute(sql`
@@ -284,9 +330,32 @@ export function registerWorkflowHandlers(
           },
         );
       });
-      return example === delivery ? { deliveryTaskId: taskId } : { inboxTaskId: taskId };
+      if (example === delivery) return { deliveryTaskId: taskId };
+      if (example === paymentInbox) return { inboxTaskId: taskId };
+      return { taskId };
     });
   }
+  worker.handleVersioned(
+    checkpointRetry.type,
+    checkpointRetry.handlerVersion,
+    async (_, context) => {
+      const currentFence = context.task.fenceToken.toString();
+      const request = await context.checkpoint("prepare-quote", () => ({
+        shipment: context.task.id,
+        firstFence: currentFence,
+      }));
+      const quote = await context.retryCheckpoint("quote", request, 2, 150, () => {
+        if (request.firstFence === currentFence)
+          throw new Error("The first quote request timed out");
+        return { carrier: "rail", cost: 12 };
+      });
+      return { ...request, quote, resumedFence: currentFence, attempt: context.task.attempt };
+    },
+  );
+  registerCompensationWorkflow(worker);
+  registerUpdateWorkflow(worker, queue);
+  registerTerminationWorkflow(worker, queue, admin);
+
   worker.handleVersioned(delivery.type, delivery.handlerVersion, async (_payload, context) => {
     const quotes = await context.runChildrenAllIn<{ road: number; rail: number }>("quotes", [
       { name: "road", type: "demo.workflow.quote", payload: "road", options: childOptions },

@@ -55,7 +55,7 @@ and events to check. The short durable timer in `demo.durable-wait` does not cha
 
 ## Workflow examples
 
-The primary workspace adds ten root tasks separately from the seventeen families and the four budget examples.
+The primary workspace adds fourteen root tasks separately from the seventeen families and the four budget examples.
 In **All tasks**, select a **Task type** to find seeded and scheduled tasks. For orders, check `scenario` in **Input** for `order` or `declined-order`.
 The [workflow checklist](../typescript/demo/WORKFLOWS.md#check-each-feature) gives the inputs, CLI commands and limits for each example.
 
@@ -72,6 +72,17 @@ The [workflow checklist](../typescript/demo/WORKFLOWS.md#check-each-feature) giv
 - [x] [Canceled delivery](https://demo.workhorse.run/production/tasks?type=demo.workflow.canceled-delivery): compare the receipt with the [shipping label](https://demo.workhorse.run/production/tasks?type=demo.workflow.label).
       Only the label opts into cancellation. A tick delivers the request. The label can finish first.
 - [x] [Onboarding](https://demo.workhorse.run/production/tasks?type=demo.workflow.onboarding): inspect the human decision and the answer from **Approve**.
+
+The Workhorse 1.5 preview adds four examples:
+
+- [x] [Checkpoint retry](https://demo.workhorse.run/production/tasks?type=demo.workflow.checkpoint-retry): check that the quote succeeds after a timer on attempt 1.
+      The [quote starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-checkpoint-retry) returns the task ID.
+- [x] [Compensation](https://demo.workhorse.run/production/tasks?type=demo.workflow.compensation): match the failed reservation to its independent [release](https://demo.workhorse.run/production/tasks?type=demo.workflow.release-reservation) by `sourceTaskId`.
+      The [reservation starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-compensation) returns the source ID.
+- [x] [Task update](https://demo.workhorse.run/production/tasks?type=demo.workflow.task-update): compare the applied receipt with the saved quantity and revision.
+      The [update starter](https://demo.workhorse.run/production/tasks?type=demo.workflow.start-task-update) returns the task ID.
+- [x] [Termination](https://demo.workhorse.run/production/tasks?type=demo.workflow.termination): compare `terminated` and `replayed` in the controller result.
+      The [obsolete export](https://demo.workhorse.run/production/tasks?type=demo.workflow.obsolete-export) never starts, so its timeline shows an ordinary cancellation. The audit record is in `workhorse.task_termination`, not in the dashboard.
 
 `typescript/demo/test/workflow-scenarios.integration.test.ts` checks these results, upgrades, restarts and schedule retention.
 The TypeScript worker runs the handlers. `SEED_DEMO_DATA=false` skips the seed and removes the `workflow.*` schedules only.
