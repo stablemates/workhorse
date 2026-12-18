@@ -5,6 +5,9 @@ Use this development build to inspect task metadata from one local Workhorse app
 The [local server](../devtools/README.md) can inspect a Workhorse 1.4.2 development database without a migration.
 Build the server and the extension from the same checkout. You do not need to update the application SDK for task inspection.
 
+To test the extension with sample tasks and linked clicks, [run the local demo](../demo/README.md#try-the-chrome-extension-locally).
+It prepares a temporary database and the server profile for you.
+
 ## Prepare a private preview and a Chrome Web Store ZIP
 
 The [preview instructions](PREVIEW.md) let a developer install both parts without a checkout.

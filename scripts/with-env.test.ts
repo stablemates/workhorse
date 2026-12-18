@@ -120,22 +120,29 @@ describe("repository command environment", () => {
     },
   );
 
-  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
     it.skipIf(process.platform === "win32")(`forwards ${signal} to the command`, async () => {
       const directory = await mkdtemp(join(tmpdir(), "workhorse-with-env-signal-"));
       try {
         const ready = join(directory, "ready");
         const received = join(directory, "received");
         const command = `const { writeFileSync } = require("node:fs");
-for (const signal of ["SIGINT", "SIGTERM"]) {
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   process.on(signal, () => { writeFileSync(${JSON.stringify(received)}, signal); process.exit(0); });
 }
 writeFileSync(${JSON.stringify(ready)}, "");
 setInterval(() => {}, 1000);`;
         // Only the wrapper gets the signal, so the command can get it only by the forward.
         const wrapper = spawn(
-          resolve(repositoryRoot, "node_modules/.bin/tsx"),
-          [resolve(repositoryRoot, "scripts/with-env.ts"), process.execPath, "-e", command],
+          process.execPath,
+          [
+            "--import",
+            "tsx",
+            resolve(repositoryRoot, "scripts/with-env.ts"),
+            process.execPath,
+            "-e",
+            command,
+          ],
           { cwd: repositoryRoot, env: process.env, stdio: "ignore" },
         );
         const exited = new Promise<number | null>((resolveExit, reject) => {

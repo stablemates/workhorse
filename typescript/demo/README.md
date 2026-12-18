@@ -5,7 +5,45 @@ This is the end-to-end product demo for Workhorse. It lets you create test tasks
 The Hono application uses the Drizzle adapter to create an order and enqueue its task in one
 transaction. The TypeScript worker uses a root `pg.Pool` because checkpoint permits require it.
 
-**The demo runs each worker in a separate process.** The Hono server and TypeScript, Python, Go,
+## Try the Chrome extension locally
+
+Use `pnpm demo:devtools` on the same Mac or Linux computer as Chrome. This mode runs the dashboard,
+one TypeScript worker and the DevTools server in one process. It uses a temporary PostgreSQL cluster
+with a private socket, not the databases in `.env`. It does not load Google Analytics. Both servers
+listen only on `127.0.0.1`. The worker log is off so you can read the pairing prompt.
+Other users on the computer can reach the dashboard without a password.
+Use test data only.
+
+1. Install Node.js 22.9 or later, pnpm, PostgreSQL server tools and `mkcert`. Check that
+   `pg_config --bindir` names the directory that contains `initdb` and `pg_ctl`. Do not run as root.
+2. If you do not already trust a local `mkcert` certificate authority, review the change first.
+   `mkcert -install` adds a local authority to your trust store. Run it only if you accept that change.
+   Keep its private key on this computer. Restart Chrome after the change. The launcher does not change trust.
+3. From the repository root, run `pnpm install --frozen-lockfile`. In a new linked Git worktree,
+   run `pnpm worktree:setup` once. Then run `pnpm build:runtime`.
+4. Open `chrome://extensions`, enable **Developer mode**, select **Load unpacked** and choose
+   `typescript/devtools-extension/dist/chrome-mv3`. Copy the ID of **Workhorse DevTools**.
+5. Run `pnpm demo:devtools` and enter the extension ID. Open the **Open in Chrome** address in Chrome.
+   Open DevTools on that tab and select **Workhorse**. Paste the separate **Workhorse DevTools** HTTPS
+   address into the panel. Use the addresses from this run, not a network name or a proxy.
+6. Select **Review access**. If Chrome asks, allow access to `127.0.0.1`. Check the instance, the tab
+   origin, application `demo`, workspace `local` and queue `demo`. Select **Connect**. Check the same
+   details in the terminal before you enter the six digits from the panel.
+7. Select **Read snapshot** to see the three sample tasks. Then select **Record tasks** and
+   **Link with actions**. On the dashboard, select **Enqueue test task** and **Fail once, then retry**.
+   In the panel, select **This tab**. Check the click and the `accepted` outcome. Open the task and
+   select **Read attempts** or **Read events** after the retry.
+8. Select **Idempotency** twice from the same menu. The second request should show `replayed` for
+   the same task. Redrive does not report an enqueue. The feature examples need the full demo.
+9. Select **Disconnect**. Press Ctrl+C in the terminal to stop the worker and servers and remove the
+   temporary cluster. Let active tasks finish. A forced exit such as `SIGKILL` can leave PostgreSQL
+   running. Use the **Temporary cluster** path from this run to identify it. The next run starts fresh.
+
+See the [extension guide](../devtools-extension/README.md) for the limits of request links and exports.
+
+## Run the full demo
+
+**The full demo runs each worker in a separate process.** The Hono server and TypeScript, Python, Go,
 Rust, Ruby, JVM, and .NET workers share nothing but PostgreSQL. Workers announce themselves in
 `workhorse.worker_registry`, the dashboard reads the fleet from there, and operator pause travels
 through SQL. The browser refreshes on a bounded polling interval.

@@ -285,15 +285,14 @@ const GOOGLE_ANALYTICS_TAG = `<script async src="https://www.googletagmanager.co
  * gets the policy without a nonce.
  */
 export function demoContentSecurityPolicy(
-  mode: "development" | "production",
+  mode: "development" | "production" | "local",
   nonce?: string,
 ): string {
-  const connect = [
-    "'self'",
-    ...(mode === "development" ? ["ws:", "wss:"] : []),
-    "https://*.google-analytics.com",
-    "https://www.google-analytics.com",
-  ].join(" ");
+  const analytics =
+    mode === "local" ? [] : ["https://*.google-analytics.com", "https://www.google-analytics.com"];
+  const connect = ["'self'", ...(mode === "development" ? ["ws:", "wss:"] : []), ...analytics].join(
+    " ",
+  );
   return [
     "default-src 'self'",
     "base-uri 'self'",
@@ -303,10 +302,10 @@ export function demoContentSecurityPolicy(
     [
       "script-src 'self'",
       ...(nonce === undefined ? [] : [`'nonce-${nonce}'`]),
-      "https://www.googletagmanager.com",
+      ...(mode === "local" ? [] : ["https://www.googletagmanager.com"]),
     ].join(" "),
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https://*.google-analytics.com https://www.google-analytics.com",
+    ["img-src 'self' data:", ...analytics].join(" "),
     "font-src 'self'",
     `connect-src ${connect}`,
   ].join("; ");
@@ -329,6 +328,7 @@ interface DemoIdempotency {
 
 export interface CreateDemoApplicationOptions {
   dashboard?: boolean;
+  localRequestLinks?: string;
   /**
    * Serve the dashboard from source with hot reload instead of the packaged bundle.
    *
@@ -1737,7 +1737,11 @@ export function createDemoApplication(
     : undefined;
   // The development entry point is the only caller that supplies `dev`, and it is the only mode
   // that serves Vite's hot-reload WebSocket, so it alone widens `connect-src`.
-  const contentSecurityPolicyMode = options.dev ? "development" : "production";
+  const contentSecurityPolicyMode = options.localRequestLinks
+    ? "local"
+    : options.dev
+      ? "development"
+      : "production";
   const contentSecurityPolicy = demoContentSecurityPolicy(contentSecurityPolicyMode);
   const localControllers = createLocalOperatorControllers(database);
   // Worker pause state is durable and fleet-wide; it survives restarts and reaches remote workers.
@@ -1774,13 +1778,22 @@ export function createDemoApplication(
   // opened the HTTP listener. Keep the probe outside dashboard authentication and database reads.
   app.get("/up", (context) => context.json({ status: "ok" }));
 
-  // Every page loads this script, the login page too, so it stays outside dashboard authentication.
-  app.get(DEMO_ANALYTICS_SCRIPT_PATH, (context) =>
-    context.body(DEMO_ANALYTICS_SCRIPT, 200, {
-      "Content-Type": "text/javascript; charset=utf-8",
-      "Cache-Control": "public, max-age=3600",
-    }),
-  );
+  if (options.localRequestLinks) {
+    const source = options.localRequestLinks;
+    app.get("/demo-links.js", (context) =>
+      context.body(source, 200, {
+        "Content-Type": "text/javascript; charset=utf-8",
+        "Cache-Control": "no-store",
+      }),
+    );
+  } else {
+    app.get(DEMO_ANALYTICS_SCRIPT_PATH, (context) =>
+      context.body(DEMO_ANALYTICS_SCRIPT, 200, {
+        "Content-Type": "text/javascript; charset=utf-8",
+        "Cache-Control": "public, max-age=3600",
+      }),
+    );
+  }
 
   if (options.dashboard !== false) {
     const production = {
@@ -1834,6 +1847,7 @@ export function createDemoApplication(
       // Visitors can intentionally fail tasks, so task details must not reveal container paths.
       redactErrorStacks: true,
       auditActor: "local-demo",
+      browserModules: options.localRequestLinks ? ["/demo-links.js"] : [],
       contentSecurityPolicy: ({ nonce }) =>
         demoContentSecurityPolicy(contentSecurityPolicyMode, nonce),
       dev: options.dev,
@@ -1857,7 +1871,8 @@ export function createDemoApplication(
         dashboardRequest,
         incoming ? { clientAddress: demoClientAddress(incoming) } : undefined,
       );
-      return response ? addGoogleAnalytics(response) : context.notFound();
+      if (!response) return context.notFound();
+      return options.localRequestLinks ? response : addGoogleAnalytics(response);
     });
   }
 

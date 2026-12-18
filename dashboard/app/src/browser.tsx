@@ -26,6 +26,9 @@ export interface WorkhorseDashboardRuntimeConfig {
   workhorseRevision?: string;
   authentication: DashboardAuthenticationRoutes | null;
   demoTools?: boolean;
+  requestLinks?: {
+    fromEvent(event: Event): { fetch(request: Request): Promise<Response> };
+  };
   workspaces?: readonly DashboardWorkspaceLink[];
   workspace?: string | null;
 }
