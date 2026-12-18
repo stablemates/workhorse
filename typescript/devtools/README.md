@@ -69,6 +69,7 @@ The delay is not a measurement of the time before the next claim.
 The server accepts connections on `127.0.0.1` only. Use a certificate that the browser trusts for this IP address.
 The server does not install certificates. Do not disable certificate checks.
 This package is not published. It does not include the browser extension.
+To install both parts without a checkout, use the [private preview](../devtools-extension/PREVIEW.md) instead of the steps below.
 
 1. Run `pnpm --dir typescript/devtools build` from the repository root.
 2. Create a JSON file outside the checkout. On Unix, set its permissions to `0600` before you add credentials.
