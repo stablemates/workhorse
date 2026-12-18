@@ -5,6 +5,16 @@ Use this development build to inspect task metadata from one local Workhorse app
 The [local server](../devtools/README.md) can inspect a Workhorse 1.4.2 development database without a migration.
 Build the server and the extension from the same checkout. You do not need to update the application SDK for task inspection.
 
+## Prepare a preview for another developer
+
+The [preview instructions](PREVIEW.md) let a developer install both parts without a checkout.
+This procedure creates a local archive. It does not publish to npm or the Chrome Web Store.
+
+1. In a clean checkout of a trusted commit, run `pnpm install --frozen-lockfile` from the repository root.
+2. Run `pnpm exec tsx typescript/devtools-extension/pack-preview.ts`.
+3. Give the developer `.build/stablemates-workhorse-devtools-0.0.0-preview.tgz` and the preview instructions.
+4. Send the SHA-256 digest from the command through a separate trusted channel. Never include a profile or a private key.
+
 ## Load the extension
 
 1. In the repository root, run `pnpm install --frozen-lockfile` and `pnpm build:runtime`.

@@ -14,6 +14,7 @@
     "src/**/*",
     "test/**/*",
     "wxt.config.ts",
+    "pack-preview.ts",
     "../devtools/src/lifecycle.ts"
   ]
 }

@@ -41,7 +41,7 @@
       "ignoreBinaries": ["openssl"]
     },
     "typescript/devtools-extension": {
-      "entry": ["entrypoints/*/main.{ts,tsx}", "wxt.config.ts"]
+      "entry": ["entrypoints/*/main.{ts,tsx}", "wxt.config.ts", "pack-preview.ts"]
     },
     "typescript/dashboard": {
       "ignoreDependencies": [
