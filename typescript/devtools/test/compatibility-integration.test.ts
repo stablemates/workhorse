@@ -20,6 +20,14 @@ describe("DevTools database compatibility", () => {
     ["protocol_version", PROTOCOL_VERSION],
   ] as const) {
     it.each([
+      ...(table === "schema_version"
+        ? [
+            { name: "before the release", versions: [138] },
+            { name: "intermediate version 140", versions: [140] },
+            { name: "intermediate version 141", versions: [141] },
+            { name: "release and current", versions: [139, current] },
+          ]
+        : []),
       { name: "missing", versions: [] },
       { name: "older", versions: [current - 1] },
       { name: "newer", versions: [current + 1] },
