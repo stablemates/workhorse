@@ -4,7 +4,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promi
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { build } from "wxt";
+import { zip } from "wxt";
 
 const root = import.meta.dirname;
 const companion = path.resolve(root, "../devtools");
@@ -32,6 +32,7 @@ try {
       "chrome-mv3/panel.html",
       "chrome-mv3/chunks/*.js",
       "chrome-mv3/assets/*.css",
+      "chrome-mv3/icons/*.png",
     ],
     type: source.type,
     engines: source.engines,
@@ -61,32 +62,25 @@ try {
     ],
     { stdio: "inherit" },
   );
-  await build({
-    root,
-    browser: "chrome",
-    outDir: staging,
-    vite: () => ({ build: { license: { fileName: "third-party.md" } } }),
-  });
+  const [store] = await zip({ root, browser: "chrome", outDir: staging });
+  if (!store) throw new Error("Missing Chrome extension ZIP");
   for (const file of ["LICENSE", "NOTICE"]) {
     const original = path.resolve(root, "../..", file);
     await copyFile(original, path.join(staging, file));
-    await copyFile(original, path.join(staging, "chrome-mv3", file));
   }
   await mkdir(destination, { recursive: true });
-  const filename = execFileSync(
-    "npm",
-    ["pack", "--silent", "--ignore-scripts", "--pack-destination", destination],
-    {
-      cwd: staging,
-      encoding: "utf8",
-    },
-  ).trim();
-  const archive = path.join(destination, filename);
-  console.log(
-    `${createHash("sha256")
+  const filename = execFileSync("npm", ["pack", "--silent", "--ignore-scripts"], {
+    cwd: staging,
+    encoding: "utf8",
+  }).trim();
+  for (const file of [path.join(staging, filename), store]) {
+    const archive = path.join(destination, path.basename(file));
+    await copyFile(file, archive);
+    const digest = createHash("sha256")
       .update(await readFile(archive))
-      .digest("hex")}  ${archive}`,
-  );
+      .digest("hex");
+    console.log(`${digest}  ${archive}`);
+  }
 } finally {
   await rm(staging, { recursive: true, force: true });
 }

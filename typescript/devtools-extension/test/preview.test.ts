@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, it } from "vitest";
 
-it("packs the matching Chrome panel and private companion without workspace files", async () => {
+it("packs the same Chrome extension in the store ZIP and the private preview", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "workhorse-preview-test-"));
   try {
     const output = execFileSync(
@@ -47,13 +47,25 @@ it("packs the matching Chrome panel and private companion without workspace file
     expect(await readFile(path.join(root, "dist/cli.js"), "utf8")).toMatch(
       /^#!\/usr\/bin\/env node/,
     );
-    expect(
-      JSON.parse(await readFile(path.join(root, "chrome-mv3/manifest.json"), "utf8")),
-    ).toMatchObject({
+    const extension = path.join(root, "chrome-mv3");
+    const chrome = JSON.parse(await readFile(path.join(extension, "manifest.json"), "utf8"));
+    expect(chrome).toEqual({
       manifest_version: 3,
+      name: "Workhorse DevTools",
+      description: "Inspect task metadata from an approved local Workhorse server.",
+      version: "0.1.0",
+      icons: { 16: "icons/16.png", 32: "icons/32.png", 48: "icons/48.png", 128: "icons/128.png" },
       devtools_page: "devtools.html",
       optional_host_permissions: ["https://127.0.0.1/*"],
+      content_security_policy: {
+        extension_pages: "default-src 'self'; connect-src https://127.0.0.1:*; object-src 'none'",
+      },
     });
+    for (const size of [16, 32, 48, 128]) {
+      const image = await readFile(path.join(extension, chrome.icons[size]));
+      expect(image.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+      expect([image.readUInt32BE(16), image.readUInt32BE(20)]).toEqual([size, size]);
+    }
     const notices = await readFile(path.join(root, "chrome-mv3/third-party.md"), "utf8");
     for (const dependency of ["react", "react-dom", "scheduler", "zod"]) {
       expect(notices).toContain(dependency);
@@ -72,9 +84,24 @@ it("packs the matching Chrome panel and private companion without workspace file
     );
     for (const name of names) {
       expect(name).toMatch(
-        /^package\/(?:README\.md|LICENSE|NOTICE|package\.json|dist\/[\w-]+\.(?:js|d\.ts)|chrome-mv3\/(?:LICENSE|NOTICE|third-party\.md|manifest\.json|(?:devtools|panel)\.html|assets\/[\w-]+\.css|chunks\/[\w-]+\.js))$/,
+        /^package\/(?:README\.md|LICENSE|NOTICE|package\.json|dist\/[\w-]+\.(?:js|d\.ts)|chrome-mv3\/(?:LICENSE|NOTICE|third-party\.md|manifest\.json|(?:devtools|panel)\.html|icons\/(?:16|32|48|128)\.png|assets\/[\w-]+\.css|chunks\/[\w-]+\.js))$/,
       );
       expect(await readFile(path.join(directory, name), "utf8")).not.toContain("sourceMappingURL");
+    }
+    const zip = path.join(directory, `workhorse-devtools-${chrome.version}-chrome.zip`);
+    const checksum = createHash("sha256")
+      .update(await readFile(zip))
+      .digest("hex");
+    expect(output).toContain(`${checksum}  ${zip}`);
+    const entries = execFileSync("unzip", ["-Z1", zip], { encoding: "utf8" }).trim().split("\n");
+    const prefix = "package/chrome-mv3/";
+    const panelFiles = names
+      .filter((name) => name.startsWith(prefix))
+      .map((name) => name.slice(prefix.length));
+    expect(entries.toSorted()).toEqual(panelFiles.toSorted());
+    for (const name of entries) {
+      const content = execFileSync("unzip", ["-p", zip, name]);
+      expect(content.equals(await readFile(path.join(extension, name)))).toBe(true);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
