@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 143. It owns one question: which language can use which capability today. What each
+version 144. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -165,7 +165,8 @@ telemetry, and graceful shutdown.
 All seven SDKs support [named child joins](architecture/data-model.md#named-child-joins) on a
 single-task handler. This includes async Python and suspend Kotlin handlers. Each SDK uses its
 own argument errors and child errors. The error text can differ. All keep the same fields in
-`workhorse.task.child_processed`. Only TypeScript offers `replayHandler` and `Admin.getChildLineage`.
+`workhorse.task.child_processed`. Only TypeScript offers `replayHandler`, `replayVersionedHandler`
+and `Admin.getChildLineage`.
 Only TypeScript exposes the lower-level `Queue.createChildIn`, `Queue.createChildrenIn` and
 `Queue.createChildrenAllIn` methods.
 
@@ -289,6 +290,10 @@ Use a versioned full-tier handler. The operator can terminate an unversioned ful
 Use the native SDK, not an Active Job handler, to register cleanup, retry a checkpoint or receive
 an update. The dashboard and CLI can request cancellation but cannot terminate a task.
 
+In TypeScript, `handleVersioned` and `replayVersionedHandler` give the handler a `VersionedHandlerContext`.
+Use `VersionedHandler` for a handler that needs these operations. Existing `Handler` functions
+still work with both calls. The `HandlerContext` and `BatchHandlerContext` types do not change.
+
 | SDK        | Register cleanup            | Retry delay                        | Publish state           | General refusal                                                |
 | ---------- | --------------------------- | ---------------------------------- | ----------------------- | -------------------------------------------------------------- |
 | TypeScript | `registerCompensation`      | `retryCheckpoint`, milliseconds    | `publishState`          | `DurableOperationError`                                        |
@@ -307,6 +312,8 @@ For a checkpoint retry, Python, the JVM and .NET share matching calls in one han
 TypeScript, Go, Rust and Ruby refuse a second start with `in_flight` while the first runs.
 All SDKs count the start before calling the operation. They do not retry a failed checkpoint
 save as an operation failure. On the last start, an operation failure keeps its original error.
+Use the same retry method, input and policy for the name on every claim. The start limit counts
+only calls through that method. It cannot stop an ordinary checkpoint or a direct provider call.
 
 If a handler propagates `conflict` from registration, publication, delivery or acknowledgement,
 the worker fails the task without another attempt. The same rule applies to `input_conflict`,
@@ -316,6 +323,8 @@ TypeScript and Python keep the refusal error name. Go and Rust use a name for ea
 exhaustion. Ruby uses its conflict errors or `OperationRefusedError` for exhaustion. The JVM and
 .NET use their conflict or refusal exceptions.
 Go names a publication conflict `TaskUpdateConflictError`. Rust names it `TaskStateConflictError`.
+Go also checks each branch of a joined error. For portable handling, propagate the refusal
+directly or as the cause, not as one of several errors in an aggregate.
 
 On each claim, wait for registration to finish before you call the checkpoint. All seven handler
 contexts check the registered input before an ordinary checkpoint operation runs. A different or
@@ -326,10 +335,19 @@ checkpoint retry. Go recognizes typed refusals, replay conflicts and cancellatio
 errors, not all driver errors. The other SDKs exclude their base SDK errors. Rust also excludes
 panics and terminal handler errors. The JVM excludes `Error`. For wrapped errors other than
 replay conflicts, Go, Ruby and Rust can also recognize an SDK error in the cause chain. In Ruby the retry delay uses
-milliseconds, even though `sleep` uses seconds.
+milliseconds, even though `sleep` uses seconds. The JVM and .NET round delays to the nearest
+millisecond. Do not rely on rounding in other SDKs.
+
+A provider timeout can use another checkpoint start while the worker still owns the task.
+This includes `AbortError` in TypeScript, a deadline or cancellation on a separate Go context,
+and `TaskCanceledException` in .NET. An explicit `OperationCanceledException` that is not a
+`TaskCanceledException` still interrupts the .NET operation. The JVM treats `InterruptedException`
+and `CancellationException` as interruptions. Python does the same for
+`concurrent.futures.CancelledError`. Worker cancellation stops retries.
 
 Read published state and update receipts through the queue or client. In Java, Kotlin and .NET,
 handlers also use the queue to read state. The other SDKs offer a handler context method.
+Ruby returns `:published` when publication succeeds. Other handlers return no state or status.
 Python and Ruby take the input as the second argument of `request_task_update` and the actor
 as the `requested_by` keyword. .NET calls the actor `requestedBy`.
 

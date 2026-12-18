@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"log/slog"
 	pseudorand "math/rand/v2"
 	"os"
@@ -4754,8 +4755,58 @@ func (worker *Worker) callRetryDelay(task ClaimedTask) (delay *time.Duration, er
 	return worker.retryDelay(task.Attempt, task), nil
 }
 
+func handlerErrorsAs[Target any](err error) iter.Seq[Target] {
+	return func(yield func(Target) bool) {
+		const maxDepth = 256
+		remaining := 65536
+		var walk func(error, int) bool
+		walk = func(current error, depth int) bool {
+			if remaining == 0 {
+				return false
+			}
+			remaining--
+			if current == nil {
+				return true
+			}
+			if match, ok := current.(Target); ok {
+				if !yield(match) {
+					return false
+				}
+			} else if custom, ok := current.(interface{ As(any) bool }); ok {
+				var match Target
+				if custom.As(&match) && !yield(match) {
+					return false
+				}
+			}
+			if depth == maxDepth {
+				return true
+			}
+			switch wrapped := current.(type) {
+			case interface{ Unwrap() error }:
+				return walk(wrapped.Unwrap(), depth+1)
+			case interface{ Unwrap() []error }:
+				for _, child := range wrapped.Unwrap() {
+					if !walk(child, depth+1) {
+						return false
+					}
+				}
+			}
+			return true
+		}
+		walk(err, 0)
+	}
+}
+
+func handlerErrorAs[Target any](err error, target *Target) bool {
+	for match := range handlerErrorsAs[Target](err) {
+		*target = match
+		return true
+	}
+	return false
+}
+
 // durableReplayConflictName recognizes typed conflicts and the other terminal durable errors through
-// ordinary Go error wrapping. errors.As walks each wrapped error, also each error of a joined error.
+// ordinary Go error wrapping.
 // Each one ends the task with no retry. An oversized checkpoint value is terminal for the same
 // reason as a conflict: a retry runs the operation of the checkpoint again and still cannot store
 // its value (SM-1982). A child limit or child result limit error is terminal because a retry
@@ -4771,35 +4822,42 @@ func durableReplayConflictName(err error) string {
 	var childResultLimit *ChildResultLimitExceededError
 	var human *HumanWaitConflictError
 	var receive *SignalReceiveConflictError
-	var retry *CheckpointRetryError
-	var compensation *CompensationError
-	var update *TaskUpdateError
 	switch {
-	case errors.As(err, &checkpointValue):
+	case handlerErrorAs(err, &checkpointValue):
 		return checkpointValueSizeLimitErrorName
-	case errors.As(err, &checkpointInput):
+	case handlerErrorAs(err, &checkpointInput):
 		return checkpointInputConflictErrorName
-	case errors.As(err, &checkpointPermit):
+	case handlerErrorAs(err, &checkpointPermit):
 		return checkpointPermitConflictErrorName
-	case errors.As(err, &checkpoint):
+	case handlerErrorAs(err, &checkpoint):
 		return checkpointConflictErrorName
-	case errors.As(err, &wait):
+	case handlerErrorAs(err, &wait):
 		return waitConflictErrorName
-	case errors.As(err, &child):
+	case handlerErrorAs(err, &child):
 		return childConflictErrorName
-	case errors.As(err, &childLimit):
+	case handlerErrorAs(err, &childLimit):
 		return childLimitExceededErrorName
-	case errors.As(err, &childResultLimit):
+	case handlerErrorAs(err, &childResultLimit):
 		return childResultLimitExceededErrorName
-	case errors.As(err, &human):
+	case handlerErrorAs(err, &human):
 		return humanWaitConflictErrorName
-	case errors.As(err, &receive):
+	case handlerErrorAs(err, &receive):
 		return signalReceiveConflictErrorName
-	case errors.As(err, &compensation) && compensation.Status == durableConflictValue:
-		return compensationConflictErrorName
-	case errors.As(err, &update) && update.Status == TaskUpdateConflict:
-		return taskUpdateConflictErrorName
-	case errors.As(err, &retry):
+	}
+	for compensation := range handlerErrorsAs[*CompensationError](err) {
+		if compensation != nil && compensation.Status == durableConflictValue {
+			return compensationConflictErrorName
+		}
+	}
+	for update := range handlerErrorsAs[*TaskUpdateError](err) {
+		if update != nil && update.Status == TaskUpdateConflict {
+			return taskUpdateConflictErrorName
+		}
+	}
+	for retry := range handlerErrorsAs[*CheckpointRetryError](err) {
+		if retry == nil {
+			continue
+		}
 		switch retry.Status {
 		case durableInputConflictValue:
 			return checkpointInputConflictErrorName
@@ -4808,10 +4866,8 @@ func durableReplayConflictName(err error) string {
 		case retryExhaustedValue:
 			return checkpointRetryExhaustedErrorName
 		}
-		return emptyString
-	default:
-		return emptyString
 	}
+	return emptyString
 }
 
 // failAttempt settles a failed attempt through fail_v1 and returns the handler outcome of the
@@ -4885,7 +4941,7 @@ func (worker *Worker) failureDelay(task ClaimedTask, handlerError error) (any, e
 		return int64(-1), handlerError, nil
 	}
 	var configuration *CheckpointPermitConfigurationError
-	if errors.As(handlerError, &configuration) {
+	if handlerErrorAs(handlerError, &configuration) {
 		return nil, handlerError, nil
 	}
 	delay, err := worker.retryDelayOverride(task)
@@ -5108,7 +5164,7 @@ func handlerErrorName(err error) string {
 		return name
 	}
 	var namer ErrorNamer
-	if errors.As(err, &namer) && namer.ErrorName() != emptyString {
+	if handlerErrorAs(err, &namer) && namer.ErrorName() != emptyString {
 		return namer.ErrorName()
 	}
 	if name := exportedErrorTypeName(err); name != emptyString {

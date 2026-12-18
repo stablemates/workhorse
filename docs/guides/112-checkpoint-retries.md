@@ -36,6 +36,9 @@ Each later run returns the saved result without another start. Keep the name, in
 and fixed delay the same. Do not start the same checkpoint twice at the same time.
 Workhorse sets the timer for you.
 
+The timeline shows a timer wait, not a new task attempt. Look for a wait name that starts with
+`checkpoint-retry:` instead of the checkpoint name. The next claim keeps the same attempt number.
+
 Use the [full tier](305-fast-tier.md), the default tier for a queue. Set a matching
 [handler version](132-handler-changes.md), the name that selects the handler code.
 Use read committed isolation. Do not use a [batch handler](315-batch-handlers.md), which processes
@@ -44,6 +47,9 @@ applies to one start. Do not combine permits and retries on the same task, even 
 
 <details>
 <summary>Reference: checkpoint retry limits</summary>
+
+The `wait_scheduled` and `wait_elapsed` events use the same generated name for each timer.
+The name starts with `checkpoint-retry:` and ends with a UUID.
 
 | Setting                | Limit                            |
 | ---------------------- | -------------------------------- |
@@ -68,6 +74,8 @@ More detail: [Checkpoint retries](../architecture/lifecycle.md#checkpoint-retrie
 A crash can use a start even before the provider receives the call. A task retry does not reset
 the count. Use the same [provider idempotency key](030-delivery-guarantees.md#give-the-provider-an-idempotency-key)
 on every start. If the checkpoint write fails, do not repeat the call yourself.
+Do not switch to an ordinary checkpoint for the same name. The start limit applies only to
+the retry operation. It cannot stop an ordinary checkpoint or a direct call to the provider.
 
 If the last call returns an error, the handler gets that error. If no starts remain and no result
 exists, Workhorse refuses another start. Workhorse also refuses a change to the input or retry policy.

@@ -62,6 +62,50 @@ async function claim(workerId = "worker") {
 }
 
 describe("independent checkpoint retries", () => {
+  it("retries a provider AbortError in the same attempt", async () => {
+    const id = await queue.enqueue("send", null, options);
+    const send = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(new DOMException("timeout", "AbortError"))
+      .mockResolvedValue("sent");
+    const worker = new Worker(queue).handleVersioned("send", "blue", (_, context) =>
+      context.retryCheckpoint("send", input, policy.maxStarts, policy.delayMs, send),
+    );
+    expect(await worker.runOnce()).toBe(true);
+    expect(await admin.listWaits(id)).toMatchObject([{ attempt: 1, durationMs: policy.delayMs }]);
+    await promote(id);
+    expect(await worker.runOnce()).toBe(true);
+    expect(await admin.getTask(id)).toMatchObject({
+      state: "succeeded",
+      currentAttempt: 1,
+      result: "sent",
+    });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not request a retry after the handler signal aborts", async () => {
+    const id = await queue.enqueue("send", null, options);
+    const requests = vi.spyOn(queue, "checkpointRetry");
+    try {
+      const worker = new Worker(queue, { heartbeatMs: 100 }).handleVersioned(
+        "send",
+        "blue",
+        (_, context) =>
+          context.retryCheckpoint("send", input, policy.maxStarts, policy.delayMs, async () => {
+            await queue.cancel(id);
+            await waitForDatabaseCondition(async () => context.signal.aborted);
+            throw new DOMException("canceled", "AbortError");
+          }),
+      );
+      expect(await worker.runOnce()).toBe(true);
+      expect(requests.mock.calls.map((call) => call.at(-1))).toEqual(["start"]);
+      expect(await admin.getTask(id)).toMatchObject({ state: "canceled" });
+      expect(await admin.listWaits(id)).toEqual([]);
+    } finally {
+      requests.mockRestore();
+    }
+  });
+
   it("releases the slot and resumes two distinct checkpoints in one task attempt", async () => {
     const id = await queue.enqueue("send", null, { ...options, executionTimeoutMs: 30_000 });
     const prepare = vi

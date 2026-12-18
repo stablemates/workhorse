@@ -393,6 +393,12 @@ does not need a [handler version](/docs/handler-changes#select-a-handler-version
 Use read committed isolation. You do not need to request cancellation first.
 If no worker holds the task, Workhorse uses immediate cancellation.
 
+If no attempt is active, the timeline shows `canceled` with `source = immediate`.
+The event includes an attempt number if the task started before it went back to waiting.
+The event alone cannot distinguish termination from ordinary cancellation. For an active task,
+the timeline shows `canceled` with `source = termination` and the attempt number.
+Check `task_termination` for the operator's request in either case.
+
 If a request is pending, the outcome keeps the time, actor and reason of the first cancellation.
 Workhorse records the termination separately. If you lose the reply, repeat the call with the same
 task ID, actor, reason and request ID. The call returns `replayed` if the first call succeeded.

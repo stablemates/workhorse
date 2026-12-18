@@ -368,6 +368,12 @@ type TelemetrySpanKind
 type TerminateTaskStatus
 interface Throttle
 interface TraceContext
+type VersionedDurableKind
+interface VersionedDurableName
+interface VersionedDurableState
+type VersionedHandler
+interface VersionedHandlerContext
+class VersionedHandlerReplayError
 const WORKHORSE_SCHEMA_BASELINE_VERSION
 const WORKHORSE_SCHEMA_VERSION
 class WaitConflictError
@@ -423,6 +429,7 @@ function readWorkerClientProtocols
 function registerQueueMetrics
 function registerTelemetryProvider
 function replayHandler
+function replayVersionedHandler
 function rowsToQueryResult
 function runWorkerProcess
 function startWorkerProcess
@@ -1130,7 +1137,7 @@ interface BatchExecutionRecord {
 
 type BatchHandler<TPayload extends Json = Json, TResult extends Json = Json> = (items: readonly BatchHandlerItem<TPayload>[]) => Promise<readonly BatchHandlerOutcome<TResult>[]> | readonly BatchHandlerOutcome<TResult>[];
 
-type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "continueAsNew" | "retryCheckpoint" | "receiveUpdate" | "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
+type BatchHandlerContext<TPayload extends Json = Json> = Omit<HandlerContext<TPayload>, "continueAsNew" | "checkpoint" | "sleep" | "sleepUntil" | "waitForSignal" | "receiveSignal" | "waitForHuman" | "runChild" | "runChildren" | "runChildrenAll" | "runChildIn" | "runChildrenIn" | "runChildrenAllIn"> & {
   checkpoint<TValue extends Json>(name: string, operation: () => Promise<TValue> | TValue, options?: Pick<CheckpointOptions, "input">): Promise<TValue>;
   checkpoint(name: string, operation: () => Promise<void> | void, options?: Pick<CheckpointOptions, "input">): Promise<null>;
 };
@@ -3797,7 +3804,7 @@ interface DurableBoundaryDescription {
 
 type DurableBoundaryState = "saved" | "blocked" | "not-reached" | "pending";
 
-type DurableKind = "checkpoint" | "checkpointRetry" | "compensation" | "update" | "wait" | "signal" | "receive" | "humanWait" | "child";
+type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
 
 interface DurableName {
   kind: DurableKind;
@@ -3814,24 +3821,6 @@ class DurableOperationError extends WorkhorseError {
 
 interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
-  /** The policy of each retrying checkpoint. Put its saved result in `checkpoints`. */
-  checkpointRetries?: Record<string, {
-    inputFingerprint: string;
-    maxStarts: number;
-    delayMs: number;
-    pending?: boolean;
-  }>;
-  compensations?: Record<string, {
-    inputFingerprint: string;
-    cleanup: CompensationRequest;
-    position: number;
-  }>;
-  taskState?: PublishedTaskState & {
-    initial: Json;
-  };
-  updates?: Record<string, TaskUpdateDelivery | {
-    pending: true;
-  }>;
   waits?: Record<string, DurableStateWait>;
   signals?: Record<string, DurableStateSignal>;
   receives?: Record<string, DurableStateSignal & {
@@ -4074,26 +4063,6 @@ interface HandlerContext<TPayload extends Json = Json> {
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   continueAsNew(payload: TPayload): Promise<never>;
   /**
-  * Register before external work. Supply the same input and business key on every retry.
-  * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
-  * order. This does not guarantee execution order or exactly one external effect.
-  */
-  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
-  /**
-  * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
-  * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
-  */
-  retryCheckpoint<TValue extends Json>(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<TValue> | TValue): Promise<TValue>;
-  retryCheckpoint(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<void> | void): Promise<null>;
-  /** Publish the same initial state on each claim. A replay keeps the latest state. */
-  publishState(initial: Json): Promise<void>;
-  /** Read the current state and revision. Do not cache the revision across updates. */
-  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
-  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
-  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
-  /** Commit a decision and any state change together at the given revision. */
-  acknowledgeUpdate(receiveId: string, requestId: string, revision: number, decision: TaskUpdateDecision): Promise<"applied" | "rejected">;
-  /**
   * Return the persisted value when this name already exists. Otherwise run the operation and
   * immutably persist its JSON result under the current fenced lease.
   *
@@ -4136,21 +4105,21 @@ class HandlerReplayError extends WorkhorseError {
   constructor(problem: HandlerReplayProblem, names: HandlerReplayNames, detail: string);
 }
 
-interface HandlerReplayNames {
+interface HandlerReplayNames<TName = DurableName> {
   /** Stored names that the handler asked for. */
-  replayed: DurableName[];
+  replayed: TName[];
   /** Names that the state does not hold. */
-  new: DurableName[];
+  new: TName[];
   /** Stored names that the handler did not ask for. */
-  unused: DurableName[];
+  unused: TName[];
 }
 
-interface HandlerReplayProblem {
+interface HandlerReplayProblem<TName = DurableName> {
   reason: "new_before_stored" | "conflict";
-  at: DurableName;
+  at: TName;
 }
 
-interface HandlerReplayReport<TResult extends Json = Json> extends HandlerReplayNames {
+interface HandlerReplayReport<TResult extends Json = Json, TName = DurableName> extends HandlerReplayNames<TName> {
   /**
   * `completed` when the handler returned. `suspended` when it reached a stored pending boundary
   * or a new wait or child, where a live task suspends.
@@ -4163,7 +4132,7 @@ interface HandlerReplayReport<TResult extends Json = Json> extends HandlerReplay
     result: TResult;
   } | {
     status: "suspended";
-    at: DurableName;
+    at: TName;
   };
 }
 
@@ -4284,7 +4253,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 143;
+const MAXIMUM_SCHEMA_VERSION = 144;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -6376,9 +6345,67 @@ class TypeOrmQueryError extends QueryError {
   constructor(statement: string, cause: unknown);
 }
 
+type VersionedDurableKind = DurableKind | "checkpointRetry" | "compensation" | "update" | "publication";
+
+interface VersionedDurableName extends Omit<DurableName, "kind"> {
+  kind: VersionedDurableKind;
+}
+
+interface VersionedDurableState extends DurableState {
+  /** The policy of each retrying checkpoint. Put its saved result in `checkpoints`. */
+  checkpointRetries?: Record<string, {
+    inputFingerprint: string;
+    maxStarts: number;
+    delayMs: number;
+    pending?: boolean;
+  }>;
+  compensations?: Record<string, {
+    inputFingerprint: string;
+    cleanup: CompensationRequest;
+    position: number;
+  }>;
+  taskState?: PublishedTaskState & {
+    initial: Json;
+  };
+  updates?: Record<string, TaskUpdateDelivery | {
+    pending: true;
+  }>;
+}
+
+type VersionedHandler<TPayload extends Json = Json, TResult extends Json = Json> = (payload: TPayload, context: VersionedHandlerContext<TPayload>) => Promise<HandlerResult<TResult>> | HandlerResult<TResult>;
+
+interface VersionedHandlerContext<TPayload extends Json = Json> extends HandlerContext<TPayload> {
+  /**
+  * Register before external work. Supply the same input and business key on every retry.
+  * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
+  * order. This does not guarantee execution order or exactly one external effect.
+  */
+  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
+  /**
+  * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
+  * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
+  */
+  retryCheckpoint<TValue extends Json>(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<TValue> | TValue): Promise<TValue>;
+  retryCheckpoint(name: string, input: Json, maxStarts: number, delayMs: number, operation: () => Promise<void> | void): Promise<null>;
+  /** Publish the same initial state on each claim. A replay keeps the latest state. */
+  publishState(initial: Json): Promise<void>;
+  /** Read the current state and revision. Do not cache the revision across updates. */
+  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
+  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
+  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
+  /** Commit a decision and any state change together at the given revision. */
+  acknowledgeUpdate(receiveId: string, requestId: string, revision: number, decision: TaskUpdateDecision): Promise<"applied" | "rejected">;
+}
+
+class VersionedHandlerReplayError extends WorkhorseError {
+  readonly problem: HandlerReplayProblem<VersionedDurableName>;
+  readonly names: HandlerReplayNames<VersionedDurableName>;
+  constructor(problem: HandlerReplayProblem<VersionedDurableName>, names: HandlerReplayNames<VersionedDurableName>, detail: string);
+}
+
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 143;
+const WORKHORSE_SCHEMA_VERSION = 144;
 
 const WORKHORSE_VERSION = "1.4.2";
 
@@ -6432,7 +6459,7 @@ class Worker {
   constructor(queue: WorkerQueueApi | Queue, options?: WorkerOptions);
   handle<TPayload extends Json = Json, TResult extends Json = Json>(type: string, handler: Handler<TPayload, TResult>): this;
   /** Accept tasks without a version and tasks pinned to this exact version for the task type. */
-  handleVersioned<TPayload extends Json = Json, TResult extends Json = Json>(type: string, handlerVersion: string, handler: Handler<TPayload, TResult>): this;
+  handleVersioned<TPayload extends Json = Json, TResult extends Json = Json>(type: string, handlerVersion: string, handler: VersionedHandler<TPayload, TResult>): this;
   handleBatch<TPayload extends Json = Json, TResult extends Json = Json>(type: string, options: BatchHandlerOptions, handler: BatchHandler<TPayload, TResult>): this;
   /**
   * Stops the work of this worker: the worker claims no new task, and the active handlers finish.
@@ -7754,6 +7781,8 @@ function registerTelemetryProvider(provider: WorkhorseTelemetryProvider): () => 
 function renderDashboardHtml(template: string, options: RenderDashboardHtmlOptions): string;
 
 function replayHandler<TPayload extends Json, TResult extends Json>(handler: Handler<TPayload, TResult>, payload: TPayload, state: DurableState, options?: ReplayHandlerOptions): Promise<HandlerReplayReport<TResult>>;
+
+function replayVersionedHandler<TPayload extends Json, TResult extends Json>(handler: VersionedHandler<TPayload, TResult>, payload: TPayload, state: VersionedDurableState, options?: ReplayHandlerOptions): Promise<HandlerReplayReport<TResult, VersionedDurableName>>;
 
 function rowsToQueryResult<TRow extends QueryResultRow>(rows: readonly TRow[]): QueryResult<TRow>;
 

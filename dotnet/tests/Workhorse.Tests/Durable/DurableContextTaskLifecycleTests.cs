@@ -6,6 +6,53 @@ namespace Workhorse.Tests.Durable;
 public sealed partial class DurableContextTests
 {
     [Fact]
+    public async Task CheckpointRetryRetriesAProviderTimeoutInTheSameAttempt()
+    {
+        var taskId = await EnqueueAsync("timeout", null, new EnqueueOptions { HandlerVersion = "v1", MaxAttempts = 1 });
+        var starts = 0;
+        await using var worker = Worker();
+        worker.HandleVersioned<object?>("timeout", "v1", async (context, _) =>
+        {
+            var result = await context.RetryCheckpointAsync("pay", null, 2, TimeSpan.FromHours(1), token =>
+            {
+                token.ThrowIfCancellationRequested();
+                return ++starts == 1 ? Task.FromCanceled<int>(new CancellationToken(true)) : Task.FromResult(42);
+            });
+            Assert.Equal(42, result);
+        });
+
+        Assert.True(await worker.RunOnceAsync(Token));
+        Assert.Equal("scheduled", (await TaskAsync(DataSource, taskId)).Text("state"));
+        Assert.Single(await new Admin(DataSource).ListWaitsAsync(taskId, Token));
+        await WakeAsync(taskId);
+        var done = await DriveAsync(worker, taskId, "succeeded");
+        Assert.Equal(1, done.RequiredInteger("current_attempt"));
+        Assert.Equal(2, starts);
+    }
+
+    [Fact]
+    public async Task CheckpointRetryDoesNotRetryWhenTheHandlerTokenIsCancelled()
+    {
+        var taskId = await EnqueueAsync("cancel", null, new EnqueueOptions { HandlerVersion = "v1" });
+        await using var worker = Worker(configure: options => options.Heartbeat = TimeSpan.FromMilliseconds(100));
+        Exception? observed = null;
+        worker.HandleVersioned<object?>("cancel", "v1", async (context, _) =>
+        {
+            observed = await Record.ExceptionAsync(() => context.RetryCheckpointAsync<int>("pay", null, 2, TimeSpan.FromHours(1), async token =>
+            {
+                await new Queue(DataSource).CancelAsync(taskId, new CancelOptions(), Token);
+                await Task.Delay(Patience, token);
+                return 42;
+            }));
+        });
+
+        Assert.True(await worker.RunOnceAsync(Token));
+        Assert.IsType<TaskCanceledException>(observed);
+        Assert.Equal("canceled", (await TaskAsync(DataSource, taskId)).Text("state"));
+        Assert.Empty(await new Admin(DataSource).ListWaitsAsync(taskId, Token));
+    }
+
+    [Fact]
     public async Task CheckpointRetrySuspendsOnceAndReplaysTheSavedNull()
     {
         var taskId = await EnqueueAsync("charge", null, new EnqueueOptions { HandlerVersion = "v1" });

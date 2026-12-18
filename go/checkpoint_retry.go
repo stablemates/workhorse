@@ -121,8 +121,7 @@ func checkpointInterrupted(err error) bool {
 	var retry *CheckpointRetryError
 	var compensation *CompensationError
 	var update *TaskUpdateError
-	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.As(err, &retry) || errors.As(err, &compensation) || errors.As(err, &update) ||
+	return errors.As(err, &retry) || errors.As(err, &compensation) || errors.As(err, &update) ||
 		durableReplayConflictName(err) != emptyString ||
 		errors.Is(err, ErrLeaseLost) || errors.Is(err, ErrStaleLease) || errors.Is(err, ErrCancellationRequested) ||
 		errors.Is(err, ErrDeadlineExceeded) || errors.Is(err, ErrExecutionTimeout) ||

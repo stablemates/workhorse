@@ -35,7 +35,19 @@ import type {
   TaskProgress,
   TaskWait,
 } from "./types.js";
-import type { HandlerContext, WorkerQueueApi } from "./worker.js";
+import type { HandlerContext, VersionedHandlerContext, WorkerQueueApi } from "./worker.js";
+
+export function omitVersionedOperations(context: object): void {
+  for (const method of [
+    "registerCompensation",
+    "retryCheckpoint",
+    "publishState",
+    "getTaskState",
+    "receiveUpdate",
+    "acknowledgeUpdate",
+  ])
+    Reflect.deleteProperty(context, method);
+}
 
 const DECIMAL_TOKEN = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/;
 
@@ -132,7 +144,7 @@ export function createHandlerContext(
   attempt: TaskAttempt,
   fastTier: boolean | (() => Promise<boolean>) = false,
   batch = false,
-): HandlerContext {
+): VersionedHandlerContext {
   const context = createDurableHandlerContext(queue, workerId, task, attempt, fastTier, batch);
   if (fastTier === false) return context;
   const guard = <TOperation extends (...args: never[]) => Promise<unknown>>(
@@ -231,7 +243,7 @@ function createDurableHandlerContext(
   attempt: TaskAttempt,
   fastTier: boolean | (() => Promise<boolean>),
   batch: boolean,
-): HandlerContext {
+): VersionedHandlerContext {
   const checkpoints = new Map<string, TaskCheckpoint>();
   let checkpointsLoad: Promise<Map<string, TaskCheckpoint>> | undefined;
   const loadCheckpoints = (): Promise<Map<string, TaskCheckpoint>> => {
@@ -408,8 +420,7 @@ function createDurableHandlerContext(
         if (
           attempt.isSuspensionSignal(error) ||
           error instanceof WorkhorseError ||
-          terminalReplayError(error) !== undefined ||
-          (error instanceof Error && error.name === "AbortError")
+          terminalReplayError(error) !== undefined
         )
           throw error;
         attempt.requireLease();
@@ -648,7 +659,7 @@ function createDurableHandlerContext(
     getWait,
     getProgress,
     setProgress,
-    retryCheckpoint: retryCheckpoint as HandlerContext["retryCheckpoint"],
+    retryCheckpoint: retryCheckpoint as VersionedHandlerContext["retryCheckpoint"],
     async registerCompensation(name, input, cleanup) {
       attempt.requireLease();
       if (!queue.registerCompensation)

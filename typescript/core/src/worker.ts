@@ -123,7 +123,7 @@ import {
   reportWorkerFailure,
   reportWorkerStartup,
 } from "./worker-failure.js";
-import { createHandlerContext } from "./handler-context.js";
+import { createHandlerContext, omitVersionedOperations } from "./handler-context.js";
 import { TaskAttempt } from "./task-attempt.js";
 
 const DEFAULT_POLL_MS = 250;
@@ -237,43 +237,6 @@ export interface HandlerContext<TPayload extends Json = Json> {
   cooldown(budgetName: string, delayMs: number): Promise<Date | null>;
   continueAsNew(payload: TPayload): Promise<never>;
   /**
-   * Register before external work. Supply the same input and business key on every retry.
-   * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
-   * order. This does not guarantee execution order or exactly one external effect.
-   */
-  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
-  /**
-   * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
-   * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
-   */
-  retryCheckpoint<TValue extends Json>(
-    name: string,
-    input: Json,
-    maxStarts: number,
-    delayMs: number,
-    operation: () => Promise<TValue> | TValue,
-  ): Promise<TValue>;
-  retryCheckpoint(
-    name: string,
-    input: Json,
-    maxStarts: number,
-    delayMs: number,
-    operation: () => Promise<void> | void,
-  ): Promise<null>;
-  /** Publish the same initial state on each claim. A replay keeps the latest state. */
-  publishState(initial: Json): Promise<void>;
-  /** Read the current state and revision. Do not cache the revision across updates. */
-  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
-  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
-  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
-  /** Commit a decision and any state change together at the given revision. */
-  acknowledgeUpdate(
-    receiveId: string,
-    requestId: string,
-    revision: number,
-    decision: TaskUpdateDecision,
-  ): Promise<"applied" | "rejected">;
-  /**
    * Return the persisted value when this name already exists. Otherwise run the operation and
    * immutably persist its JSON result under the current fenced lease.
    *
@@ -354,6 +317,48 @@ export interface HandlerContext<TPayload extends Json = Json> {
   taskGroup: TaskGroupContext;
 }
 
+export interface VersionedHandlerContext<
+  TPayload extends Json = Json,
+> extends HandlerContext<TPayload> {
+  /**
+   * Register before external work. Supply the same input and business key on every retry.
+   * Use a distinct, idempotent reversal key. The tick enqueues cleanup in reverse registration
+   * order. This does not guarantee execution order or exactly one external effect.
+   */
+  registerCompensation(name: string, input: Json, cleanup: CompensationRequest): Promise<number>;
+  /**
+   * Retry an idempotent operation with a durable wait. The limit of 1 to 100 starts spans task
+   * attempts. Use a delay of 1 to 31536000000 ms. Do not combine with checkpoint permits.
+   */
+  retryCheckpoint<TValue extends Json>(
+    name: string,
+    input: Json,
+    maxStarts: number,
+    delayMs: number,
+    operation: () => Promise<TValue> | TValue,
+  ): Promise<TValue>;
+  retryCheckpoint(
+    name: string,
+    input: Json,
+    maxStarts: number,
+    delayMs: number,
+    operation: () => Promise<void> | void,
+  ): Promise<null>;
+  /** Publish the same initial state on each claim. A replay keeps the latest state. */
+  publishState(initial: Json): Promise<void>;
+  /** Read the current state and revision. Do not cache the revision across updates. */
+  getTaskState<TState extends Json = Json>(): Promise<PublishedTaskState<TState> | null>;
+  /** Suspend until delivery. Only a delivery with status `delivered` needs a decision. */
+  receiveUpdate<TInput extends Json = Json>(receiveId: string): Promise<TaskUpdateDelivery<TInput>>;
+  /** Commit a decision and any state change together at the given revision. */
+  acknowledgeUpdate(
+    receiveId: string,
+    requestId: string,
+    revision: number,
+    decision: TaskUpdateDecision,
+  ): Promise<"applied" | "rejected">;
+}
+
 /** Task group operations of one handler activation. */
 export interface TaskGroupContext {
   /**
@@ -386,12 +391,15 @@ export type Handler<TPayload extends Json = Json, TResult extends Json = Json> =
   context: HandlerContext<TPayload>,
 ) => Promise<HandlerResult<TResult>> | HandlerResult<TResult>;
 
+export type VersionedHandler<TPayload extends Json = Json, TResult extends Json = Json> = (
+  payload: TPayload,
+  context: VersionedHandlerContext<TPayload>,
+) => Promise<HandlerResult<TResult>> | HandlerResult<TResult>;
+
 /** Per-task batch context without APIs that suspend and replay an individual handler. */
 export type BatchHandlerContext<TPayload extends Json = Json> = Omit<
   HandlerContext<TPayload>,
   | "continueAsNew"
-  | "retryCheckpoint"
-  | "receiveUpdate"
   | "checkpoint"
   | "sleep"
   | "sleepUntil"
@@ -853,10 +861,10 @@ export class Worker {
   // Each worker record goes through this sink: to a registered telemetry provider, or to standard
   // output (ADR 0131).
   private readonly logSink: WorkerLogSink;
-  private readonly handlers = new Map<string, Handler>();
+  private readonly handlers = new Map<string, VersionedHandler>();
   readonly #workerId: string;
   private readonly workerName: string | null;
-  private readonly batchHandlers = new WeakSet<Handler>();
+  private readonly batchHandlers = new WeakSet<VersionedHandler>();
   private readonly handlerVersions = new Map<string, string>();
   private readonly queueNames: readonly string[];
   private nextQueueIndex = 0;
@@ -1433,13 +1441,17 @@ export class Worker {
   handleVersioned<TPayload extends Json = Json, TResult extends Json = Json>(
     type: string,
     handlerVersion: string,
-    handler: Handler<TPayload, TResult>,
+    handler: VersionedHandler<TPayload, TResult>,
   ): this {
     validateHandlerVersion(handlerVersion);
-    return this.registerHandler(type, handlerVersion, handler as unknown as Handler);
+    return this.registerHandler(type, handlerVersion, handler as unknown as VersionedHandler);
   }
 
-  private registerHandler(type: string, version: string | undefined, handler: Handler): this {
+  private registerHandler(
+    type: string,
+    version: string | undefined,
+    handler: VersionedHandler,
+  ): this {
     this.setHandler(type, version, handler);
     this.logSink.debug("workhorse.handler.registered", "Task handler registered", {
       "workhorse.task.type": type,
@@ -1448,7 +1460,7 @@ export class Worker {
     return this;
   }
 
-  private setHandler(type: string, version: string | undefined, handler: Handler): void {
+  private setHandler(type: string, version: string | undefined, handler: VersionedHandler): void {
     if (this.handlers.has(type) && this.handlerVersions.get(type) !== version) {
       throw new TypeError("Cannot change handlerVersion for a registered task type");
     }
@@ -1658,8 +1670,6 @@ export class Worker {
         }
         const queueName = context.task.queue;
         Reflect.deleteProperty(context, "continueAsNew");
-        Reflect.deleteProperty(context, "retryCheckpoint");
-        Reflect.deleteProperty(context, "receiveUpdate");
         const pending = pendingQueues.get(queueName) ?? { items: [], lingerTimer: undefined };
         pendingQueues.set(queueName, pending);
         const onAbort = (): void => {
@@ -2128,7 +2138,7 @@ export class Worker {
     if (this.shutdownAborted) attempt.abortForShutdown();
     try {
       let writeCompletion: (claim?: CompletionClaim) => Promise<CompletionClaimResult>;
-      let handler: Handler | undefined;
+      let handler: VersionedHandler | undefined;
       try {
         // afterClaim is outside the committed claim transaction. Throwing here leaves the lease
         // exactly as a killed process would, which allows deterministic expiry-recovery testing.
@@ -2170,6 +2180,8 @@ export class Worker {
           this.contextTier(task),
           this.batchHandlers.has(handler),
         );
+        if (!this.handlerVersions.has(task.type) || this.batchHandlers.has(handler))
+          omitVersionedOperations(context);
         handlerReturns.set(context, () => attempt.markHandlerReturned());
         let result: Json;
         try {

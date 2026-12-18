@@ -922,6 +922,10 @@ describe("schema installation", () => {
         description:
           "add durable task compensation, checkpoint retries, task updates and termination",
       },
+      {
+        version: 144,
+        description: "keep weighted budget waits separate from exhausted concurrency",
+      },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

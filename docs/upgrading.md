@@ -10,21 +10,25 @@ upgrade keeps. Each changelog states the full changes of its release.
 ## Upgrade from 1.4.2 to the next release
 
 Run `workhorse schema migrate` with the new build before you deploy its clients.
-The command applies migrations 0141 through 0144 and leaves the schema at version 143.
+The command applies migrations 0141 through 0145 and leaves the schema at version 144.
 The SDK schema floor rises from 134 to 143. SQL protocol 5 does not change.
 
-| Migration                                  | Schema | Change                                              |
-| ------------------------------------------ | ------ | --------------------------------------------------- |
-| `0141-claim-past-exhausted-budgets.sql`    | 140    | Retry without exhausted budgets.                    |
-| `0142-widen-task-priority-checks.sql`      | 141    | Widen four checks without scanning the tables.      |
-| `0143-accept-negative-task-priorities.sql` | 142    | Validate the checks and accept negative priorities. |
-| `0144-durable-task-lifecycle.sql`          | 143    | Add durable task operations and termination.        |
+| Migration                                  | Schema | Change                                               |
+| ------------------------------------------ | ------ | ---------------------------------------------------- |
+| `0141-claim-past-exhausted-budgets.sql`    | 140    | Retry without exhausted budgets.                     |
+| `0142-widen-task-priority-checks.sql`      | 141    | Widen four checks without scanning the tables.       |
+| `0143-accept-negative-task-priorities.sql` | 142    | Validate the checks and accept negative priorities.  |
+| `0144-durable-task-lifecycle.sql`          | 143    | Add durable task operations and termination.         |
+| `0145-weighted-budget-waits.sql`           | 144    | Keep weighted waits separate from exhausted budgets. |
 
 Migration 0141 lets existing workers [claim past exhausted budgets](architecture/lifecycle.md#key-limits-and-the-policy-window)
 without a new priority or queue. Migration 0142 briefly blocks reads and writes.
 Migration 0143 scans the tables while workers can read and write.
 Migration 0144 briefly locks `task`, `task_runtime` and `task_signal_inbox` to add columns.
-If the migration stops at schema 141 or 142, complete it before you start the new clients.
+Migration 0145 prevents a claim from skipping a budget in a later round only because the first
+task costs more than the available tokens. If migration stops at version 141 or 142, the new
+clients refuse writes. They accept version 143, but it lacks the weighted budget fix.
+Complete the migration before you start the new clients.
 
 Upgrade all workers, producers and dashboard hosts before you use a negative priority.
 Reload open dashboards. Older hosts reject a page cursor that contains a negative priority.

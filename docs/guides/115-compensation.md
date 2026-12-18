@@ -72,6 +72,7 @@ More detail: [Compensation](../architecture/lifecycle.md#compensation).
 
 Use separate [idempotency keys](030-delivery-guarantees.md#give-the-provider-an-idempotency-key)
 for the reservation and its reversal. For example, use `reserve:42` and `release:42` for order 42.
+Keep each key the same across all attempts of the task.
 The provider might never receive the reservation. It can also finish the reservation after cleanup
 starts. Make the release safe in both cases. Workhorse cannot guarantee that the provider reverses the operation.
 
@@ -82,7 +83,11 @@ Pending cleanup survives deletion of the source.
 Run ticks at read committed isolation. At higher isolation levels, a tick skips cleanup without an error.
 For each source, Workhorse enqueues cleanup tasks in reverse registration order.
 Workers can run them in a different order. If an enqueue fails, Workhorse retries it later without
-blocking the source outcome. Check the destination queue and the permissions of the tick role.
+blocking the source outcome. The tick can report no error even when the enqueue fails.
+
+Check pending cleanup with the query in the reference. If an entry stays due, check that workers
+run ticks at read committed. If failures increase, check the destination queue tier and the permissions
+of the tick role. An empty result does not prove that cleanup succeeded. Confirm the release with the provider.
 
 <details>
 <summary>Reference: cleanup dispatch</summary>
@@ -91,6 +96,40 @@ blocking the source outcome. Check the destination queue and the permissions of 
    Deletion of the source does not remove pending cleanup.
 2. `tick_v1` calls `dispatch_task_compensations_v1` for up to 8 entries. After an enqueue failure,
    the delay starts at 5 seconds and doubles up to 3,600 seconds.
+3. This read shows the next entry for each source, up to 50 sources. It omits the cleanup payload.
+   `queued_at` gives the next eligible dispatch time. `last_error_code` gives the last SQLSTATE.
+
+```sql
+SELECT task_id, position, queued_at AS next_dispatch_at, failures, last_error_code
+FROM workhorse.pending_task_compensation
+WHERE queued_at IS NOT NULL
+ORDER BY queued_at, task_id
+LIMIT 50;
+```
+
+More detail: [Compensation](../architecture/lifecycle.md#compensation).
+
+</details>
+
+## Check cleanup before redrive
+
+**Example.** An operator uses [redrive](340-redrive.md) to create a new task from the failed order.
+
+1. The new task reserves stock for the same order.
+2. Cleanup for the failed task runs later.
+3. If the provider identifies reservations only by order ID, the old cleanup can release the new reservation.
+
+Redrive does not wait for pending cleanup. The new task registers its own cleanup.
+With the order keys in this example, wait for the provider to confirm the release before redrive.
+If the tasks must overlap, give each task a separate reservation. Include the source task ID in both
+keys and in the cleanup payload. Use the new task ID after redrive, not an attempt number.
+Different keys alone cannot protect a shared reservation.
+
+<details>
+<summary>Reference: cleanup after redrive</summary>
+
+1. Redrive does not wait for pending cleanup or transfer it to the new task.
+2. The new task registers its own cleanup, even for the same checkpoint name.
 
 More detail: [Compensation](../architecture/lifecycle.md#compensation).
 

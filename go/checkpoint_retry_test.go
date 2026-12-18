@@ -81,6 +81,39 @@ func TestRetryCheckpointSuspendsOnceAndReplaysTheSavedValue(t *testing.T) {
 	}
 }
 
+func TestRetryCheckpointRetriesProviderContextErrors(t *testing.T) {
+	harness := newCheckpointInputHarness(t, "retry-provider")
+	taskID := harness.enqueueVersioned(t, "charge", 1)
+	starts := 0
+	harness.worker.HandleVersioned("charge", "blue", func(ctx context.Context, _ any, handler *workhorse.HandlerContext) (any, error) {
+		return handler.RetryCheckpoint("card", nil, 3, time.Hour, func() (any, error) {
+			starts++
+			switch starts {
+			case 1:
+				provider, cancel := context.WithTimeout(ctx, 0)
+				defer cancel()
+				return nil, fmt.Errorf("provider timeout: %w", provider.Err())
+			case 2:
+				provider, cancel := context.WithCancel(ctx)
+				cancel()
+				return nil, provider.Err()
+			default:
+				return "paid", nil
+			}
+		})
+	})
+	for range 2 {
+		harness.runOnce(t)
+		harness.requireState(t, taskID, workhorse.TaskScheduled)
+		harness.wake(t, taskID)
+	}
+	harness.runOnce(t)
+	task := harness.requireState(t, taskID, workhorse.TaskSucceeded)
+	if task.CurrentAttempt != 1 || starts != 3 || task.Result != "paid" {
+		t.Fatalf("starts = %d, task = %+v", starts, task)
+	}
+}
+
 func TestRetryCheckpointExhaustionSurvivesTaskRetry(t *testing.T) {
 	harness := newCheckpointInputHarness(t, "retry-exhausted")
 	taskID := harness.enqueueVersioned(t, "charge", 2)

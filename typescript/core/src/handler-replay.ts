@@ -1,7 +1,9 @@
 import { canonicalText, checkpointInputFingerprint } from "./checkpoint-fingerprint.js";
 import { checkedPermit } from "./checkpoint-permit.js";
 import { WorkhorseError } from "./errors.js";
+import { omitVersionedOperations } from "./handler-context.js";
 import {
+  DurableOperationError,
   validateCheckpointRetry,
   type CompensationRequest,
   type PublishedTaskState,
@@ -28,25 +30,27 @@ import type {
   TaskProgress,
   TaskWait,
 } from "./types.js";
-import type { Handler, HandlerContext } from "./worker.js";
+import type { Handler, VersionedHandler, VersionedHandlerContext } from "./worker.js";
 
 /** The kind of a named durable boundary. Each kind has its own names. */
-export type DurableKind =
-  | "checkpoint"
-  | "checkpointRetry"
-  | "compensation"
-  | "update"
-  | "wait"
-  | "signal"
-  | "receive"
-  | "humanWait"
-  | "child";
+export type DurableKind = "checkpoint" | "wait" | "signal" | "receive" | "humanWait" | "child";
 
 /** One named durable boundary of a task. */
 export interface DurableName {
   kind: DurableKind;
   name: string;
   joinName?: string;
+}
+
+export type VersionedDurableKind =
+  | DurableKind
+  | "checkpointRetry"
+  | "compensation"
+  | "update"
+  | "publication";
+
+export interface VersionedDurableName extends Omit<DurableName, "kind"> {
+  kind: VersionedDurableKind;
 }
 
 /**
@@ -94,6 +98,15 @@ export interface DurableStateChild {
  */
 export interface DurableState {
   checkpoints?: Record<string, DurableStateCheckpoint>;
+  waits?: Record<string, DurableStateWait>;
+  signals?: Record<string, DurableStateSignal>;
+  receives?: Record<string, DurableStateSignal & { mailbox: string }>;
+  humanWaits?: Record<string, DurableStateHumanWait>;
+  children?: Record<string, DurableStateChild>;
+  childJoins?: readonly { joinName: string; children: Record<string, DurableStateChild> }[];
+}
+
+export interface VersionedDurableState extends DurableState {
   /** The policy of each retrying checkpoint. Put its saved result in `checkpoints`. */
   checkpointRetries?: Record<
     string,
@@ -105,12 +118,6 @@ export interface DurableState {
   >;
   taskState?: PublishedTaskState & { initial: Json };
   updates?: Record<string, TaskUpdateDelivery | { pending: true }>;
-  waits?: Record<string, DurableStateWait>;
-  signals?: Record<string, DurableStateSignal>;
-  receives?: Record<string, DurableStateSignal & { mailbox: string }>;
-  humanWaits?: Record<string, DurableStateHumanWait>;
-  children?: Record<string, DurableStateChild>;
-  childJoins?: readonly { joinName: string; children: Record<string, DurableStateChild> }[];
 }
 
 export interface ReplayHandlerOptions {
@@ -124,17 +131,20 @@ export interface ReplayHandlerOptions {
 }
 
 /** The names that a replay saw, in the order the handler first asked for each one. */
-export interface HandlerReplayNames {
+export interface HandlerReplayNames<TName = DurableName> {
   /** Stored names that the handler asked for. */
-  replayed: DurableName[];
+  replayed: TName[];
   /** Names that the state does not hold. */
-  new: DurableName[];
+  new: TName[];
   /** Stored names that the handler did not ask for. */
-  unused: DurableName[];
+  unused: TName[];
 }
 
 /** The result of a replay that found no problem. */
-export interface HandlerReplayReport<TResult extends Json = Json> extends HandlerReplayNames {
+export interface HandlerReplayReport<
+  TResult extends Json = Json,
+  TName = DurableName,
+> extends HandlerReplayNames<TName> {
   /**
    * `completed` when the handler returned. `suspended` when it reached a stored pending boundary
    * or a new wait or child, where a live task suspends.
@@ -142,16 +152,16 @@ export interface HandlerReplayReport<TResult extends Json = Json> extends Handle
    * A handler that returns no value completes with the result `null`, as on a live worker
    * (ADR 0119).
    */
-  outcome: { status: "completed"; result: TResult } | { status: "suspended"; at: DurableName };
+  outcome: { status: "completed"; result: TResult } | { status: "suspended"; at: TName };
 }
 
 /**
  * Why a replay failed. `new_before_stored`: the handler asked for a new name while the state held
  * a name that it had not asked for. `conflict`: the request differs from the stored request.
  */
-export interface HandlerReplayProblem {
+export interface HandlerReplayProblem<TName = DurableName> {
   reason: "new_before_stored" | "conflict";
-  at: DurableName;
+  at: TName;
 }
 
 /** Raised when new handler code does not match the stored durable state of a task. */
@@ -168,11 +178,26 @@ export class HandlerReplayError extends WorkhorseError {
   }
 }
 
-class ReplaySuspension {
-  constructor(readonly at: DurableName) {}
+export class VersionedHandlerReplayError extends WorkhorseError {
+  constructor(
+    readonly problem: HandlerReplayProblem<VersionedDurableName>,
+    readonly names: HandlerReplayNames<VersionedDurableName>,
+    detail: string,
+  ) {
+    super(
+      `Handler replay failed at ${problem.at.kind} ${JSON.stringify(problem.at.name)}: ${detail}`,
+    );
+    this.name = "VersionedHandlerReplayError";
+  }
 }
 
-const KINDS: readonly DurableKind[] = [
+class ReplaySuspension {
+  constructor(readonly at: VersionedDurableName) {}
+}
+
+type ReplayKind = Exclude<VersionedDurableKind, "publication">;
+
+const KINDS: readonly ReplayKind[] = [
   "checkpoint",
   "checkpointRetry",
   "compensation",
@@ -193,24 +218,78 @@ const STATE_FIELDS = {
   receive: "receives",
   humanWait: "humanWaits",
   child: "children",
-} as const satisfies Record<DurableKind, keyof DurableState>;
+} as const satisfies Record<ReplayKind, keyof VersionedDurableState>;
 
-/**
- * Run a handler against the stored durable state of one task, without a database or a worker.
- *
- * The replay returns each stored value as a live worker does. It runs the operation of a new
- * ordinary checkpoint, and it stops where a live task suspends. A retrying checkpoint needs a
- * stored result or a pending retry. Replay cannot reserve a start. It fails with {@link HandlerReplayError}
- * when the handler asks for a new name before every stored name, or when a request conflicts
- * with the stored request. An error that the handler throws reaches the caller unchanged.
- */
+function originalName(at: VersionedDurableName): DurableName {
+  const { kind } = at;
+  if (
+    kind === "checkpointRetry" ||
+    kind === "compensation" ||
+    kind === "update" ||
+    kind === "publication"
+  )
+    throw new TypeError("Use replayVersionedHandler for versioned task operations");
+  return { ...at, kind };
+}
+
+function originalNames(names: HandlerReplayNames<VersionedDurableName>): HandlerReplayNames {
+  return {
+    replayed: names.replayed.map(originalName),
+    new: names.new.map(originalName),
+    unused: names.unused.map(originalName),
+  };
+}
+
 export async function replayHandler<TPayload extends Json, TResult extends Json>(
   handler: Handler<TPayload, TResult>,
   payload: TPayload,
   state: DurableState,
   options: ReplayHandlerOptions = {},
 ): Promise<HandlerReplayReport<TResult>> {
-  const replay = new Replay(state, options.allowNew ?? []);
+  if (
+    "checkpointRetries" in state ||
+    "compensations" in state ||
+    "taskState" in state ||
+    "updates" in state
+  )
+    throw new TypeError("Use replayVersionedHandler for versioned task operations");
+  const report = await runReplay(handler, payload, state, options, false);
+  const outcome = report.outcome;
+  return {
+    ...originalNames(report),
+    outcome:
+      outcome.status === "completed"
+        ? outcome
+        : { status: "suspended", at: originalName(outcome.at) },
+  };
+}
+
+/**
+ * Run a handler against the stored durable state of one task, without a database or a worker.
+ *
+ * The replay returns each stored value as a live worker does. It runs the operation of a new
+ * ordinary checkpoint, and it stops where a live task suspends. A retrying checkpoint needs a
+ * stored result or a pending retry. Replay cannot reserve a start. It fails with {@link VersionedHandlerReplayError}
+ * when the handler asks for a new name before every stored name, or when a request conflicts
+ * with the stored request. An error that the handler throws reaches the caller unchanged.
+ */
+export async function replayVersionedHandler<TPayload extends Json, TResult extends Json>(
+  handler: VersionedHandler<TPayload, TResult>,
+  payload: TPayload,
+  state: VersionedDurableState,
+  options: ReplayHandlerOptions = {},
+): Promise<HandlerReplayReport<TResult, VersionedDurableName>> {
+  return runReplay(handler, payload, state, options, true);
+}
+
+async function runReplay<TPayload extends Json, TResult extends Json>(
+  handler: VersionedHandler<TPayload, TResult>,
+  payload: TPayload,
+  state: VersionedDurableState,
+  options: ReplayHandlerOptions,
+  versioned: boolean,
+): Promise<HandlerReplayReport<TResult, VersionedDurableName>> {
+  const replay = new Replay(state, options.allowNew ?? [], versioned);
   const task: ClaimedTask<TPayload> = {
     id: "replay",
     queue: "default",
@@ -236,7 +315,9 @@ export async function replayHandler<TPayload extends Json, TResult extends Json>
   let failed = false;
   try {
     // A handler that returns no value completes with the result null, as on a live worker.
-    result = (await handler(payload, replay.context(task))) ?? null;
+    const context = replay.context(task);
+    if (!versioned) omitVersionedOperations(context);
+    result = (await handler(payload, context)) ?? null;
   } catch (error) {
     failed = true;
     thrown = error;
@@ -250,9 +331,11 @@ export async function replayHandler<TPayload extends Json, TResult extends Json>
 }
 
 class Replay {
-  private readonly seen = new Map<DurableKind, Set<string>>(KINDS.map((kind) => [kind, new Set()]));
-  private readonly replayed: DurableName[] = [];
-  private readonly added: DurableName[] = [];
+  private readonly seen = new Map<VersionedDurableKind, Set<string>>(
+    KINDS.map((kind) => [kind, new Set()]),
+  );
+  private readonly replayed: VersionedDurableName[] = [];
+  private readonly added: VersionedDurableName[] = [];
   private readonly newCheckpoints = new Map<string, { value: Json; fingerprint: string | null }>();
   // The first request for each name in this replay. A live handler compares an overlapping call
   // with the call in flight, in the same form as these values.
@@ -263,29 +346,32 @@ class Replay {
   private readonly humanContexts = new Map<string, string>();
   private readonly receiveMailboxes = new Map<string, string>();
   private progress: TaskProgress | null = null;
-  private problem: { problem: HandlerReplayProblem; detail: string } | undefined;
-  suspendedAt: DurableName | undefined;
+  private problem:
+    | { problem: HandlerReplayProblem<VersionedDurableName>; detail: string }
+    | undefined;
+  suspendedAt: VersionedDurableName | undefined;
 
   constructor(
-    private readonly state: DurableState,
+    private readonly state: VersionedDurableState,
     private readonly allowNew: readonly string[],
+    private readonly versioned: boolean,
   ) {}
 
-  private stored<TKind extends DurableKind>(
+  private stored<TKind extends ReplayKind>(
     kind: TKind,
     name: string,
     joinName?: string,
-  ): NonNullable<DurableState[(typeof STATE_FIELDS)[TKind]]>[string] | undefined {
+  ): NonNullable<VersionedDurableState[(typeof STATE_FIELDS)[TKind]]>[string] | undefined {
     const record =
       joinName === undefined
         ? this.state[STATE_FIELDS[kind]]
         : this.state.childJoins?.find((join) => join.joinName === joinName)?.children;
     if (record === undefined || !Object.hasOwn(record, name)) return undefined;
-    return record[name] as NonNullable<DurableState[(typeof STATE_FIELDS)[TKind]]>[string];
+    return record[name] as NonNullable<VersionedDurableState[(typeof STATE_FIELDS)[TKind]]>[string];
   }
 
-  private storedNames(): DurableName[] {
-    const names: DurableName[] = KINDS.flatMap((kind) =>
+  private storedNames(): VersionedDurableName[] {
+    const names: VersionedDurableName[] = KINDS.flatMap((kind) =>
       Object.keys(this.state[STATE_FIELDS[kind]] ?? {}).map((name) => ({ kind, name })),
     );
     for (const { joinName, children } of this.state.childJoins ?? []) {
@@ -294,7 +380,7 @@ class Replay {
     return names;
   }
 
-  names(): HandlerReplayNames {
+  names(): HandlerReplayNames<VersionedDurableName> {
     return {
       replayed: [...this.replayed],
       new: [...this.added],
@@ -307,18 +393,28 @@ class Replay {
   }
 
   private problemError(problem: {
-    problem: HandlerReplayProblem;
+    problem: HandlerReplayProblem<VersionedDurableName>;
     detail: string;
-  }): HandlerReplayError {
-    return new HandlerReplayError(problem.problem, this.names(), problem.detail);
+  }): HandlerReplayError | VersionedHandlerReplayError {
+    if (!this.versioned)
+      return new HandlerReplayError(
+        { reason: problem.problem.reason, at: originalName(problem.problem.at) },
+        originalNames(this.names()),
+        problem.detail,
+      );
+    return new VersionedHandlerReplayError(problem.problem, this.names(), problem.detail);
   }
 
-  private fail(reason: HandlerReplayProblem["reason"], at: DurableName, detail: string): never {
+  private fail(
+    reason: HandlerReplayProblem["reason"],
+    at: VersionedDurableName,
+    detail: string,
+  ): never {
     this.problem ??= { problem: { reason, at }, detail };
     throw this.problemError(this.problem);
   }
 
-  private suspend(at: DurableName): never {
+  private suspend(at: VersionedDurableName): never {
     this.suspendedAt ??= at;
     throw new ReplaySuspension(at);
   }
@@ -329,7 +425,7 @@ class Replay {
   }
 
   /** Record that the handler asked for a name, and return whether the state holds it. */
-  private ask(kind: DurableKind, name: string, joinName?: string): boolean {
+  private ask(kind: ReplayKind, name: string, joinName?: string): boolean {
     this.stop();
     const at = joinName === undefined ? { kind, name } : childName(name, joinName);
     const isStored = this.stored(kind, name, joinName) !== undefined;
@@ -365,7 +461,7 @@ class Replay {
     this.replayed.push({ kind, name });
   }
 
-  context<TPayload extends Json>(task: ClaimedTask<TPayload>): HandlerContext<TPayload> {
+  context<TPayload extends Json>(task: ClaimedTask<TPayload>): VersionedHandlerContext<TPayload> {
     const checkpointRow = <TValue extends Json>(
       name: string,
       value: Json,
@@ -380,6 +476,7 @@ class Replay {
       createdAt: new Date(0),
       inputFingerprint,
     });
+    const retrying = new Set<string>();
     const inFlightCheckpoints = new Map<
       string,
       { execution: Promise<Json>; fingerprint: string | null }
@@ -429,12 +526,17 @@ class Replay {
     let publication = this.state.taskState;
     let published = false;
     const deliveries = new Map<string, TaskUpdateDelivery>();
+    const undecided = new Set(
+      Object.entries(this.state.updates ?? {})
+        .filter(([, entry]) => "status" in entry && entry.status === "delivered")
+        .map(([name]) => name),
+    );
     const decisions = new Map<string, string>();
     return {
       task,
       registerCompensation: async (name, input, cleanup) => {
         this.ask("compensation", name);
-        const at: DurableName = { kind: "compensation", name };
+        const at: VersionedDurableName = { kind: "compensation", name };
         const inputFingerprint = checkpointInputFingerprint(input);
         const existing = compensations.get(name);
         if (existing) {
@@ -463,37 +565,45 @@ class Replay {
         this.stop();
         validateCheckpointRetry(maxStarts, delayMs);
         const fingerprint = checkpointInputFingerprint(input);
-        const at: DurableName = { kind: "checkpointRetry", name };
-        const policy = this.stored("checkpointRetry", name);
-        const compensation = compensations.get(name);
-        if (compensation && compensation.inputFingerprint !== fingerprint)
-          this.fail("conflict", at, "the compensation input differs");
-        if (policy) {
-          this.ask("checkpointRetry", name);
+        if (retrying.has(name) || inFlightCheckpoints.has(name))
+          throw new DurableOperationError(task.id, "retryCheckpoint", "in_flight");
+        retrying.add(name);
+        try {
+          await Promise.resolve();
+          const at: VersionedDurableName = { kind: "checkpointRetry", name };
+          const policy = this.stored("checkpointRetry", name);
+          const compensation = compensations.get(name);
+          if (compensation && compensation.inputFingerprint !== fingerprint)
+            this.fail("conflict", at, "the compensation input differs");
+          if (policy) {
+            this.ask("checkpointRetry", name);
+            if (
+              policy.inputFingerprint !== fingerprint ||
+              policy.maxStarts !== maxStarts ||
+              policy.delayMs !== delayMs
+            )
+              this.fail("conflict", at, "the retry input or policy differs");
+            if (policy.pending) return this.suspend(at);
+          }
+          this.ask("checkpoint", name);
+          const stored = this.stored("checkpoint", name) ?? this.newCheckpoints.get(name);
+          if (!stored)
+            this.fail("conflict", at, "an offline replay cannot reserve a checkpoint start");
           if (
-            policy.inputFingerprint !== fingerprint ||
-            policy.maxStarts !== maxStarts ||
-            policy.delayMs !== delayMs
+            ("fingerprint" in stored ? stored.fingerprint : stored.inputFingerprint) !== fingerprint
           )
-            this.fail("conflict", at, "the retry input or policy differs");
-          if (policy.pending) return this.suspend(at);
+            this.fail("conflict", at, "the stored checkpoint input differs");
+          return stored.value;
+        } finally {
+          retrying.delete(name);
         }
-        this.ask("checkpoint", name);
-        const stored = this.stored("checkpoint", name) ?? this.newCheckpoints.get(name);
-        if (!stored)
-          this.fail("conflict", at, "an offline replay cannot reserve a checkpoint start");
-        if (
-          ("fingerprint" in stored ? stored.fingerprint : stored.inputFingerprint) !== fingerprint
-        )
-          this.fail("conflict", at, "the stored checkpoint input differs");
-        return stored.value;
-      }) as HandlerContext["retryCheckpoint"],
+      }) as VersionedHandlerContext["retryCheckpoint"],
       publishState: async (initial) => {
         this.stop();
         if (publication && !sameJson(publication.initial, initial))
           this.fail(
             "conflict",
-            { kind: "update", name: "initial" },
+            { kind: "publication", name: "initial" },
             "the initial task state differs",
           );
         const copy = checkedCopy(initial, "Initial task state");
@@ -509,7 +619,7 @@ class Replay {
         };
       },
       receiveUpdate: async <TInput extends Json>(name: string) => {
-        const at: DurableName = { kind: "update", name };
+        const at: VersionedDurableName = { kind: "update", name };
         this.stop();
         if (!published || this.stored("receive", name) || this.receiveMailboxes.has(name))
           this.fail(
@@ -517,20 +627,17 @@ class Replay {
             at,
             "the task has no publication or the receive ID belongs to a signal",
           );
-        if (
-          !deliveries.has(name) &&
-          [...deliveries.values()].some((entry) => entry.status === "delivered")
-        )
+        const stored = deliveries.get(name) ?? this.stored("update", name);
+        if ((!stored || "pending" in stored) && undecided.size > 0)
           this.fail("conflict", at, "a previous update needs a decision");
         this.ask("update", name);
-        const stored = deliveries.get(name) ?? this.stored("update", name);
         if (!stored || "pending" in stored) return this.suspend(at);
         deliveries.set(name, stored);
         return checkedCopy(stored, "Task update") as TaskUpdateDelivery<TInput>;
       },
       acknowledgeUpdate: async (name, requestId, revision, decision) => {
         this.stop();
-        const at: DurableName = { kind: "update", name };
+        const at: VersionedDurableName = { kind: "update", name };
         const delivery = deliveries.get(name);
         if (!publication || !delivery || delivery.requestId !== requestId)
           this.fail("conflict", at, "the handler did not receive this update");
@@ -549,6 +656,7 @@ class Replay {
             revision: revision + 1,
           };
         decisions.set(name, key);
+        undecided.delete(name);
         deliveries.set(name, { ...delivery, status: decision.decision });
         return decision.decision;
       },
@@ -612,6 +720,7 @@ class Replay {
         const compensation = compensations.get(name);
         if (compensation && compensation.inputFingerprint !== fingerprint)
           this.fail("conflict", { kind: "checkpoint", name }, "the compensation input differs");
+        if (retrying.has(name)) throw new DurableOperationError(task.id, "checkpoint", "in_flight");
         const pending = inFlightCheckpoints.get(name);
         if (pending) {
           this.throwProblem();
@@ -649,11 +758,11 @@ class Replay {
             inFlightCheckpoints.delete(name);
           }
         }
-      }) as HandlerContext["checkpoint"],
+      }) as VersionedHandlerContext["checkpoint"],
       sleep: async (name: string) => this.timer(name, "relative", null),
       sleepUntil: async (name: string, wakeAt: Date) => this.timer(name, "absolute", wakeAt),
       waitForSignal: async <TSignal extends Json>(name: string): Promise<TSignal> => {
-        const at: DurableName = { kind: "signal", name };
+        const at: VersionedDurableName = { kind: "signal", name };
         if (Object.values(this.state.receives ?? {}).some((entry) => entry.mailbox === name)) {
           this.fail("conflict", at, "the name belongs to a signal inbox");
         }
@@ -666,7 +775,7 @@ class Replay {
         mailbox: string,
         name: string,
       ): Promise<TSignal> => {
-        const at: DurableName = { kind: "receive", name };
+        const at: VersionedDurableName = { kind: "receive", name };
         this.throwProblem();
         if (this.stored("update", name) || this.seen.get("update")?.has(name))
           this.fail("conflict", at, "the receive ID belongs to a task update");
@@ -688,7 +797,7 @@ class Replay {
         name: string,
         context: TContext,
       ): Promise<TResult> => {
-        const at: DurableName = { kind: "humanWait", name };
+        const at: VersionedDurableName = { kind: "humanWait", name };
         // An overlapping call can arrive after the first call suspends, so compare it first.
         this.throwProblem();
         const encoded = toJson(context);
@@ -741,7 +850,7 @@ class Replay {
   }
 
   private timer(name: string, mode: "relative" | "absolute", wakeAt: Date | null): void {
-    const at: DurableName = { kind: "wait", name };
+    const at: VersionedDurableName = { kind: "wait", name };
     if (!this.ask("wait", name)) this.suspend(at);
     const stored = this.stored("wait", name) as DurableStateWait;
     if (stored.mode !== mode) {
@@ -882,11 +991,11 @@ class Replay {
 
 type ChildJoinMode = "settled" | "all_success";
 
-function childName(name: string, joinName?: string): DurableName {
+function childName(name: string, joinName?: string): VersionedDurableName {
   return joinName === undefined ? { kind: "child", name } : { kind: "child", name, joinName };
 }
 
-function nameKey(at: DurableName): string {
+function nameKey(at: VersionedDurableName): string {
   return at.kind === "child" ? JSON.stringify([at.joinName, at.name]) : at.name;
 }
 

@@ -956,6 +956,7 @@ class _HandlerDurability:
         )
 
     def get_task_state(self) -> PublishedTaskState | None:
+        self._cancellation.raise_if_cancelled()
         return _published_state(self._executor.rows(_STATEMENTS.get_task_state, (self._task.id,)))
 
     def receive_update(self, receive_id: str) -> TaskUpdateDelivery:

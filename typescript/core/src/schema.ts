@@ -1034,6 +1034,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "add durable task compensation, checkpoint retries, task updates and termination",
     kind: "additive",
   },
+  {
+    fromVersion: 143,
+    toVersion: 144,
+    file: "0145-weighted-budget-waits.sql",
+    description: "keep weighted budget waits separate from exhausted concurrency",
+    kind: "additive",
+  },
 ];
 
 /**
