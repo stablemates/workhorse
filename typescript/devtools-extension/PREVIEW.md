@@ -82,7 +82,7 @@ Check the private IPv4 address and internal port against your container. Add the
 6. Check the instance, origins, application, workspace and queues. Select **Connect**.
 7. If the scope matches, enter the six digits from the panel in the terminal. Never enter them in the application.
 8. Select **Read snapshot**. The panel shows task metadata for any Workhorse SDK. This setup leaves request linking off.
-9. Select **Disconnect** and press Ctrl+C in the terminal. To remove the extension, use `chrome://extensions`.
+9. Select the application name, then **Disconnect**. Press Ctrl+C in the terminal. To remove the extension, use `chrome://extensions`.
 
 Optional request linking uses the `@stablemates/workhorse-devtools/browser` helper and an application integration.
 The archive includes a Node.js adapter at `@stablemates/workhorse-devtools/adapter`. No SDK reports requests automatically.

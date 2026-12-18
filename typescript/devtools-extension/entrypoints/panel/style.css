@@ -41,81 +41,133 @@ header,
   gap: 8px;
 }
 header {
-  min-height: 42px;
-  padding: 5px 12px;
+  min-height: 46px;
+  padding: 6px 10px;
+  flex-wrap: nowrap;
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
-header svg {
-  color: var(--accent);
+.brand {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding-right: 12px;
+  border-right: 1px solid var(--line);
 }
-header span {
+.brand img:last-child {
+  width: clamp(92px, 20vw, 132px);
+}
+:root:not([data-theme="dark"]) .brand img {
+  filter: brightness(0.26) contrast(1.25);
+}
+.plain {
+  border-color: transparent;
+  background: transparent;
+  padding-inline: 5px;
+}
+.help {
   margin-left: auto;
 }
-span,
-p,
-dt {
-  color: var(--quiet);
+.connection {
+  min-width: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
-header span::before {
-  content: "";
+.online,
+.live::before,
+.state::before {
   display: inline-block;
-  background: currentColor;
+  content: "";
   width: 7px;
   height: 7px;
   border-radius: 50%;
   margin-right: 6px;
+  background: var(--live);
+  vertical-align: middle;
 }
-.online {
-  color: var(--live);
+.live::before {
+  background: var(--error);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--error) 14%, transparent);
+}
+p,
+dt,
+footer,
+.workspace,
+th {
+  color: var(--quiet);
+}
+.start {
+  padding: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.start p {
+  margin: 8px 0 0;
+  max-width: 80ch;
+}
+.recorder,
+.filters {
+  padding: 8px 12px;
 }
 .recorder {
-  padding: 8px 0;
-  margin-bottom: 10px;
-  border-block: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  gap: 10px;
 }
-.recorder span,
-.links span {
-  flex: 1 1 260px;
+.export {
+  margin-left: auto;
 }
-.links {
-  padding: 9px 10px;
-  border-radius: 6px;
-  background: var(--surface);
+.more {
+  letter-spacing: 1px;
 }
-.links strong {
-  color: var(--ink);
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 14px;
 }
 .switch {
   display: flex;
-  gap: 3px;
-  background: var(--surface);
-  border-radius: 7px;
-  padding: 3px;
 }
-.switch button[aria-pressed="false"] {
-  background: transparent;
-  border-color: transparent;
+.switch button:first-child {
+  border-radius: 5px 0 0 5px;
 }
-.switch button[aria-pressed="true"] {
+.switch button:last-child {
+  border-radius: 0 5px 5px 0;
+  margin-left: -1px;
+}
+.switch button:hover,
+.switch button:focus-visible {
+  z-index: 1;
+}
+.switch [aria-pressed="true"],
+button.active {
   color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 15%, var(--paper));
   font-weight: 600;
 }
-.recorder label {
+.note {
   margin: 0;
-  font-weight: 400;
+  padding: 4px 12px 7px;
 }
-.recorder input {
-  vertical-align: middle;
+.hint {
+  color: var(--accent);
+  padding: 0;
 }
-.recording::before {
-  display: inline-block;
-  content: "";
-  width: 9px;
-  height: 9px;
-  margin-right: 6px;
-  border-radius: 50%;
-  background: var(--error);
+.empty {
+  padding: 18px 12px;
+  text-align: center;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+footer {
+  font-size: 12px;
+  padding: 6px 12px;
 }
 main {
   max-width: 540px;
@@ -125,7 +177,7 @@ main {
 }
 main.wide {
   max-width: none;
-  padding: 12px;
+  padding: 0;
 }
 h1 {
   font-size: 18px;
@@ -153,7 +205,7 @@ button {
   font: inherit;
   background: var(--paper);
   color: var(--ink);
-  padding: 5px 10px;
+  padding: 4px 8px;
   border-radius: 5px;
   border: 1px solid var(--line);
 }
@@ -190,8 +242,8 @@ button.primary:hover {
   filter: brightness(1.1);
 }
 button:disabled {
-  opacity: 0.7;
-  cursor: wait;
+  opacity: 0.65;
+  cursor: not-allowed;
 }
 :focus-visible {
   outline: 2px solid var(--accent);
@@ -203,12 +255,27 @@ button:disabled {
 details {
   margin: 8px 0 14px;
 }
-summary {
+summary,
+a {
   color: var(--accent);
+}
+summary {
+  padding-block: 4px;
+}
+ol {
+  padding-inline-start: 20px;
+}
+li + li {
+  margin-top: 6px;
+}
+.origin {
+  padding: 8px;
+  background: var(--surface);
+  border-radius: 5px;
 }
 dl {
   display: grid;
-  grid-template-columns: minmax(68px, 25%) 1fr;
+  grid-template-columns: minmax(68px, 25%) minmax(0, 1fr);
   gap: 6px 12px;
   padding-block: 12px;
   border-block: 1px solid var(--line);
@@ -223,21 +290,119 @@ dd {
 }
 .grid {
   overflow: auto;
-  max-height: 60vh;
-  margin: 10px 0;
-  border: 1px solid var(--line);
+  max-height: max(140px, calc(100vh - 225px));
+  border-block: 1px solid var(--line);
 }
 table {
   width: 100%;
   border-spacing: 0;
   font-size: 12px;
   white-space: nowrap;
+  table-layout: fixed;
 }
 th,
 td {
-  padding: 3px 9px;
-  border-right: 1px solid var(--line);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
   text-align: left;
+}
+th:first-child {
+  width: 28%;
+}
+th:nth-child(4) {
+  width: 13%;
+}
+.state {
+  text-transform: capitalize;
+}
+.state::before {
+  background: transparent;
+  border: 1px solid var(--quiet);
+}
+.state[data-state="succeeded"]::before {
+  border-color: var(--live);
+  background: var(--live);
+}
+.state[data-state="failed"]::before {
+  border-color: var(--error);
+  background: var(--error);
+}
+.state[data-state="running"]::before {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+@media (max-width: 999px) {
+  .large {
+    display: none;
+  }
+}
+@media (max-width: 610px) {
+  .medium,
+  .workspace {
+    display: none;
+  }
+  th:first-child {
+    width: 40%;
+  }
+  .recorder,
+  .filters {
+    gap: 5px;
+    padding: 7px 8px;
+  }
+  .export span {
+    display: none;
+  }
+  .wide button,
+  .wide select {
+    padding-inline: 6px;
+  }
+  .wide .more {
+    padding-inline: 2px;
+  }
+  .action-filter {
+    flex: 1 1 110px;
+  }
+  .action-filter select {
+    width: 100%;
+  }
+  th,
+  td {
+    padding-inline: 6px;
+  }
+}
+@media (max-width: 445px) {
+  .recorder .paused ~ button .mode {
+    display: none;
+  }
+  .recorder {
+    gap: 3px;
+  }
+  .recorder button {
+    padding-inline: 4px;
+  }
+  .recorder .live {
+    font-size: 0;
+  }
+  .live::before {
+    margin: 0 2px;
+  }
+  .recorder,
+  .filters {
+    font-size: 12px;
+  }
+  .wide input[type="search"] {
+    flex-basis: 100%;
+  }
+  .brand {
+    gap: 4px;
+    padding-right: 7px;
+  }
+  header {
+    gap: 4px;
+    padding-inline: 6px;
+  }
 }
 th {
   position: sticky;
@@ -253,7 +418,7 @@ tr:hover {
 }
 .task-button {
   display: block;
-  max-width: min(44vw, 32rem);
+  width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   color: var(--accent);
@@ -280,7 +445,43 @@ dialog {
 dialog::backdrop {
   background: rgb(0 0 0 / 40%);
 }
+.task-sheet {
+  inset: auto 0 0;
+  margin: 0 auto;
+  width: 100%;
+  max-width: none;
+  max-height: 85vh;
+  border-radius: 8px 8px 0 0;
+  padding-inline: max(14px, calc((100vw - 850px)/2));
+}
+.task-sheet::backdrop {
+  background: rgb(0 0 0 / 18%);
+}
+.task-sheet h2 {
+  font:
+    600 14px ui-monospace,
+    monospace;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  max-width: calc(100% - 74px);
+}
+.outcomes details {
+  margin: 0;
+}
+dialog > details {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  margin: 12px 0;
+}
+dialog > details summary {
+  font-weight: 600;
+}
+dialog > button {
+  margin-top: 12px;
+}
 dialog .tools {
+  z-index: 1;
   position: sticky;
   top: 0;
   padding-block: 12px;
@@ -363,9 +564,5 @@ dialog time {
   font-size: 12px;
 }
 .task-events li div {
-  color: var(--accent);
-}
-.task-type {
-  display: block;
   color: var(--accent);
 }

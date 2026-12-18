@@ -25,6 +25,7 @@ type View =
       snapshot?: Snapshot;
       history?: HistoryRead;
       recording?: Recording;
+      navigation?: number;
     };
 
 export function createController(origin: () => Promise<string>, getKey = installation) {
@@ -390,7 +391,12 @@ export function createController(origin: () => Promise<string>, getKey = install
           if (!view.recording?.preserve || view.recording.status === "exporting") clear();
           else {
             if (view.history) clearHistory(view.history.taskId);
-            unlink();
+            stopLinks();
+            update({
+              ...view,
+              navigation: (view.navigation ?? 0) + 1,
+              recording: { ...view.recording, links: undefined },
+            });
           }
           return;
         }

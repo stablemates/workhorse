@@ -13,7 +13,7 @@ const controller = createController(inspectedOrigin);
 chrome.devtools.network.onNavigated.addListener(controller.navigate);
 chrome.permissions.onRemoved.addListener(controller.disconnect);
 window.addEventListener("pagehide", controller.disconnect);
-chrome.devtools.panels.create("Workhorse", "", "panel.html", (panel) => {
+chrome.devtools.panels.create("Workhorse", "icons/32.png", "panel.html", (panel) => {
   panel.onShown.addListener((page) => {
     const target = page as Window & { mountWorkhorse?: (api: Panel) => void };
     const mount = () => target.mountWorkhorse?.(controller);

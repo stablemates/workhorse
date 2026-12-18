@@ -29,13 +29,13 @@ Use test data only.
 6. Select **Review access**. If Chrome asks, allow access to `127.0.0.1`. Check the instance, the tab
    origin, application `demo`, workspace `local` and queue `demo`. Select **Connect**. Check the same
    details in the terminal before you enter the six digits from the panel.
-7. Select **Read snapshot** to see the three sample tasks. Then select **Record tasks** and
-   **Link with actions**. On the dashboard, select **Enqueue test task** and **Fail once, then retry**.
-   In the panel, select **This tab**. Check the click and the `accepted` outcome. Open the task and
+7. Select **Read snapshot** to see the three sample tasks. Select **Record tasks**, then **Tracking**.
+   Check the origin and select **Actions and requests**. On the dashboard, select **Enqueue test task** and **Fail once, then retry**.
+   In the panel, select **This tab**. Open **All actions** and select the click. Open the task, check the `accepted` outcome and
    select **Read attempts** or **Read events** after the retry.
-8. Select **Idempotency** twice from the same menu. The second request should show `replayed` for
+8. Select **All actions**. Select **Idempotency** twice from the same menu. Open the task. The second request should show `replayed` for
    the same task. Redrive does not report an enqueue. The feature examples need the full demo.
-9. Select **Disconnect**. Press Ctrl+C in the terminal to stop the worker and servers and remove the
+9. Select the application name, then **Disconnect**. Press Ctrl+C in the terminal to stop the worker and servers and remove the
    temporary cluster. Let active tasks finish. A forced exit such as `SIGKILL` can leave PostgreSQL
    running. Use the **Temporary cluster** path from this run to identify it. The next run starts fresh.
 

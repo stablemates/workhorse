@@ -4,8 +4,14 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ActionFilter } from "../entrypoints/panel/action-filter.js";
+import { App } from "../entrypoints/panel/app.js";
 import { TaskButton, TaskDetails } from "../entrypoints/panel/task-details.js";
-import type { HistoryRead, Panel } from "../src/controller.js";
+import {
+  createController,
+  type HistoryRead,
+  type Panel,
+  type PanelView,
+} from "../src/controller.js";
 import type { Links } from "../src/links.js";
 import type { Snapshot } from "../src/protocol.js";
 import { filtered } from "../src/recording.js";
@@ -134,6 +140,130 @@ function mount() {
   });
   return { root, container };
 }
+
+function panel() {
+  const { root, container } = mount();
+  const panelApi = {
+    ...createController(async () => "http://localhost:3000"),
+    link: vi.fn<Panel["link"]>(),
+    pause: vi.fn<Panel["pause"]>(),
+    exportRows: vi.fn<Panel["exportRows"]>(),
+    unlink: vi.fn<Panel["unlink"]>(),
+  };
+  const view = {
+    phase: "connected",
+    base: "https://127.0.0.1:4321",
+    tabOrigin: "http://localhost:3000",
+    scope: {
+      application: "shop",
+      workspace: "local",
+      queues: ["orders"],
+      origins: ["http://localhost:3000"],
+      instance: crypto.randomUUID(),
+      extensionOrigin: `chrome-extension://${"a".repeat(32)}`,
+      streaming: true,
+      disclosure: "metadata",
+      requestLinks: true,
+    },
+    snapshot: { tasks: [task], next: null },
+    recording: { status: "live", gaps: 0, limited: false, preserve: true },
+  } satisfies PanelView;
+  const show = (state: PanelView) => act(() => root.render(<App api={panelApi} view={state} />));
+  const click = (label: string) =>
+    act(() =>
+      [...container.querySelectorAll("button")]
+        .find((button) => button.textContent === label)!
+        .click(),
+    );
+  const dialog = () => container.querySelector("dialog[open]");
+  return { panelApi, view, show, click, dialog, container };
+}
+
+describe("panel controls", () => {
+  it("asks before tracking and offers no modes without server support", async () => {
+    const { panelApi, view, show, click, dialog, container } = panel();
+    await show({ ...view, scope: { ...view.scope, requestLinks: false } });
+    expect(container.textContent).not.toMatch(/Tracking:|This tab/);
+    await show(view);
+    await click("This tab · 0");
+    expect(dialog()?.textContent).toContain(view.tabOrigin);
+    await click("Close");
+    expect(panelApi.link).not.toHaveBeenCalled();
+    await click("Tracking: Off ▾");
+    await click("Actions and requests");
+    expect(panelApi.link).toHaveBeenCalledExactlyOnceWith(true);
+    expect(dialog()).toBeNull();
+    await show({
+      ...view,
+      recording: {
+        ...view.recording,
+        links: {
+          status: "active",
+          limited: false,
+          pending: 0,
+          outcomes: new Map(),
+          thisTab: false,
+        },
+      },
+    });
+    expect(container.querySelectorAll("th")[2]?.textContent).toBe("Outcome");
+    await click("Tracking: Requests ▾");
+    expect(dialog()?.textContent).not.toContain("Actions and requests");
+    await click("Stop and clear links");
+    expect(panelApi.unlink).toHaveBeenCalledOnce();
+  });
+
+  it("pauses before review, then requires confirmation for visible rows", async () => {
+    const { panelApi, view, show, click, dialog } = panel();
+    await show(view);
+    await click("Export JSON");
+    expect(panelApi.pause).not.toHaveBeenCalled();
+    await click("Pause and review");
+    expect(panelApi.pause).toHaveBeenCalledOnce();
+    const paused = {
+      ...view.recording,
+      status: "paused" as const,
+      links: {
+        status: "stopped" as const,
+        limited: false,
+        pending: 0,
+        thisTab: true,
+        actionFilter: "click 1",
+        outcomes: new Map([[task.id, new Set(["accepted"])]]),
+        actions: new Map([
+          [
+            task.id,
+            [{ action: { type: "click" as const, action: 1, request: 1 }, outcome: "accepted" }],
+          ],
+        ]),
+      },
+    };
+    await show({ ...view, recording: paused });
+    expect(dialog()?.textContent).toContain("1 visible task · This tab · click 1");
+    expect(dialog()?.textContent).toContain("coverage as partial");
+    expect(dialog()?.textContent).toContain("Recording stays paused");
+    expect(panelApi.exportRows).not.toHaveBeenCalled();
+    await click("Export visible JSON");
+    expect(panelApi.exportRows).toHaveBeenCalledExactlyOnceWith("", expect.any(Function));
+    expect(dialog()).toBeNull();
+  });
+
+  it("dismisses stale reviews on preserved navigation and expiry", async () => {
+    const { panelApi, view, show, click, dialog, container } = panel();
+    const paused = { ...view, recording: { ...view.recording, status: "paused" as const } };
+    await show(paused);
+    const search = container.querySelector('input[type="search"]');
+    await click("Export JSON");
+    await show({ ...paused, navigation: 1 });
+    expect(dialog()).toBeNull();
+    expect(container.querySelector('input[type="search"]')).toBe(search);
+    await click("Export JSON");
+    await show({ ...view, navigation: 1, recording: undefined, snapshot: undefined });
+    await show({ ...paused, navigation: 1 });
+    expect(dialog()).toBeNull();
+    expect(panelApi.exportRows).not.toHaveBeenCalled();
+  });
+});
 
 describe("app action filter", () => {
   const other = { ...task, id: crypto.randomUUID(), type: "ship" };
