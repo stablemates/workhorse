@@ -318,10 +318,14 @@ describe("statistics export on a large history", () => {
       },
       {
         name: "task lookups for full-tier live rows",
-        statement: `SELECT (SELECT task.task_type FROM workhorse.task task WHERE task.id = kept.task_id)
-                      FROM (SELECT task_id FROM workhorse.task_runtime
-                             ORDER BY task_id LIMIT 200001) kept`,
-        scan: /SubPlan[\s\S]*Index Scan using task_pkey/,
+        statement: `WITH full_read AS MATERIALIZED (
+                      SELECT task_id, queue_name, state, wait_name, ready_at FROM workhorse.task_runtime
+                       ORDER BY task_id LIMIT 200001
+                    )
+                    SELECT kept.queue_name, kept.state, kept.wait_name, kept.ready_at,
+                           (SELECT task.task_type FROM workhorse.task task WHERE task.id = kept.task_id)
+                      FROM full_read kept`,
+        scan: /Limit[\s\S]*Index Scan using task_runtime_pkey[\s\S]*SubPlan[\s\S]*Index Scan using task_pkey/,
       },
       {
         name: "budget active leases",

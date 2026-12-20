@@ -15,7 +15,7 @@ describe("DevTools database compatibility", () => {
     expect((await database.pool.query(compatibility)).rows).toEqual([{ supported: true }]);
   });
 
-  it.each([139, 143])("keeps support for schema %i", async (version) => {
+  it.each([139, 143, 144])("keeps support for schema %i", async (version) => {
     const client = await database.pool.connect();
     try {
       await client.query("BEGIN");

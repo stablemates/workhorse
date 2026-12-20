@@ -102,24 +102,27 @@ async function readyIndexReadsOfClaim(
   indexName: string,
   statement: string,
   parameters: unknown[],
-): Promise<{ rows: ClaimRow[]; reads: number }> {
+): Promise<{ rows: ClaimRow[]; reads: number; taskLookups: number }> {
   const client = await pool.connect();
   try {
-    const count = async () =>
-      Number(
-        (
-          await client.query<{ reads: string }>(
-            `SELECT sum(pg_stat_get_xact_tuples_returned(('workhorse.' || name)::regclass))::text AS reads
-               FROM unnest($1::text[]) name`,
-            [[indexName, indexName.replace("_unversioned", "")]],
-          )
-        ).rows[0]!.reads,
+    const count = async () => {
+      const result = await client.query<{ reads: string; lookups: string }>(
+        `SELECT sum(pg_stat_get_xact_tuples_returned(('workhorse.' || name)::regclass))::text AS reads,
+                pg_stat_get_xact_numscans('workhorse.task_pkey'::regclass) AS lookups
+           FROM unnest($1::text[]) name`,
+        [[indexName, indexName.replace("_unversioned", "")]],
       );
+      return result.rows[0]!;
+    };
     await client.query("BEGIN");
     const before = await count();
     const claimed = await client.query<ClaimRow>(statement, parameters);
-    const reads = (await count()) - before;
-    return { rows: claimed.rows.filter((row) => row.task_id !== null), reads };
+    const after = await count();
+    return {
+      rows: claimed.rows.filter((row) => row.task_id !== null),
+      reads: Number(after.reads) - Number(before.reads),
+      taskLookups: Number(after.lookups) - Number(before.lookups),
+    };
   } finally {
     await client.query("ROLLBACK").catch(() => undefined);
     client.release();
@@ -308,6 +311,29 @@ describe("type-filtered claim", () => {
     expect(rows).toEqual([]);
     expect(reads).toBeGreaterThanOrEqual(READ_BOUND);
     expect(reads).toBeLessThanOrEqual(READ_BOUND + 10);
+    await expect(untouched(handledIds)).resolves.toBe(true);
+  });
+
+  it("reads the filtered window once when statistics report an empty task table", async () => {
+    const queueName = `filter-empty-stats-${randomUUID()}`;
+    await queue.syncConcurrencyPolicies("test", [
+      { queue: queueName, maxActive: 10, maxActivePerKey: 1 },
+    ]);
+    await pool.query(`BEGIN;
+      INSERT INTO workhorse.task(queue_name, task_type, payload, max_attempts)
+      VALUES ('plan', 'plan', '{}', 1);
+      ROLLBACK`);
+    await pool.query("ANALYZE workhorse.task");
+    const { handledIds } = await enqueueBlockedHead(queueName, 3 * READ_BOUND);
+    const { rows, reads, taskLookups } = await readyIndexReadsOfClaim(
+      "task_runtime_unversioned_ready_idx",
+      SQL_STATEMENTS["claim_many_v2"],
+      [queueName, "window-worker", 1, 30_000, [HANDLED]],
+    );
+    expect(rows).toEqual([]);
+    expect(reads).toBeGreaterThanOrEqual(READ_BOUND);
+    expect(reads).toBeLessThanOrEqual(READ_BOUND + 10);
+    expect(taskLookups).toBe(READ_BOUND);
     await expect(untouched(handledIds)).resolves.toBe(true);
   });
 

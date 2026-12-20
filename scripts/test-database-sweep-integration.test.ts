@@ -121,6 +121,18 @@ describe("sweeping the scratch database of a running test process", () => {
       await harness.setup();
       // The pool closes its clients, as an idle pool does. The process still needs the database.
       await harness.pool.end();
+      await expect
+        .poll(
+          async () => {
+            const sessions = await admin.query(
+              "SELECT 1 FROM pg_stat_activity WHERE datname = $1",
+              [name],
+            );
+            return sessions.rowCount;
+          },
+          { timeout: 5_000 },
+        )
+        .toBe(0);
       const inventory = (await readDatabaseInventory(admin)).filter((entry) => entry.name === name);
       const plan = planTestDatabaseSweep(inventory, context);
       expect(plan.drop.map((entry) => ({ name: entry.name, kind: entry.kind }))).toEqual([

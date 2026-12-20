@@ -14,7 +14,7 @@ installation from one version to the next.
 
 ### Current version and baseline
 
-The current schema version is 144 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
+The current schema version is 145 (`WORKHORSE_SCHEMA_VERSION`) and the migration baseline is 6
 (`WORKHORSE_SCHEMA_BASELINE_VERSION`). `sql/releases/0006.sql` contains the baseline clean-install
 artifact, which is the 0.2.0 schema.
 
@@ -38,10 +38,10 @@ function or give that suffix a different meaning.
 
 The current migration plan has one contract step. `0025-add-a-fast-task-tier.sql` moves schema 24 to
 25 and retires protocols 1 through 4. Thus, on an older installation, `migrateSchema` stops at
-schema 24, and `contractSchema` applies step 25. The additive steps 26 through 144 follow. A second
+schema 24, and `contractSchema` applies step 25. The additive steps 26 through 145 follow. A second
 `migrateSchema` run then completes the plan.
 
-Their files run from `0026` to `0145`. File number `0035` was reserved and never used. Thus, from
+Their files run from `0026` to `0146`. File number `0035` was reserved and never used. Thus, from
 `0036` on, the number of a file is one above the version that it produces.
 Use `SCHEMA_MIGRATIONS` to find the schema version that each file produces.
 
@@ -120,7 +120,7 @@ version. The runner reports `Workhorse migration <file> failed part-way and roll
 
 Each of these fails without running a migration:
 
-- An installed version below the baseline 6 or above the current 144.
+- An installed version below the baseline 6 or above the current 145.
 - A version no step starts from.
 - A `workhorse.schema_version` table without exactly one row.
 
@@ -181,6 +181,10 @@ See the [upgrade notes](../upgrading.md#upgrade-from-142-to-150) for restricted 
 
 Migration 0145 keeps a weighted budget wait separate from exhausted concurrency. It installs the
 fork preview for schema 144 only. The SDK floor stays at 143.
+
+Migration 0146 prevents repeated reads of the filtered claim window on the full tier.
+It changes no admission rule, routing field or durable record. The fork preview accepts only
+schema 145. The SDK floor stays at 143.
 
 Migration 0130 adds the child [cancellation policy](data-model.md#cancellation-and-errors).
 

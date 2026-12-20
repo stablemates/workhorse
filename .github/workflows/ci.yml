@@ -390,7 +390,7 @@ jobs:
           sudo apt-get install --yes postgresql-client-${{ matrix.postgres }}
           echo "/usr/lib/postgresql/${{ matrix.postgres }}/bin" >> "$GITHUB_PATH"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build:runtime:dev
+      - run: pnpm build:runtime
       # The pooling conformance lanes in integration-pooling.test.ts. PgBouncer configures from
       # the environment but PgCat needs a generated pgcat.toml mounted into the container, which
       # service containers cannot carry, so the fixture script provisions both poolers and writes
