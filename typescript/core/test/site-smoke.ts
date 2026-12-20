@@ -97,6 +97,30 @@ try {
       ],
     ],
     ["/contact.md", ["# Contact", "support@workhorse.run", "security/advisories/new"]],
+    [
+      "/devtools",
+      [
+        'href="/devtools-privacy"',
+        '<img alt="The panel links',
+        '<img alt="The first attempt',
+        "pnpm demo:devtools",
+      ],
+    ],
+    [
+      "/devtools.md",
+      [
+        "# Workhorse DevTools",
+        "/devtools-privacy",
+        "/screenshots/devtools-actions.png",
+        "/screenshots/devtools-attempts.png",
+        "pnpm demo:devtools",
+      ],
+    ],
+    ["/devtools-privacy", ["Limited Use", "support@workhorse.run", 'href="/privacy"']],
+    [
+      "/devtools-privacy.md",
+      ["# Workhorse DevTools privacy notice", "Limited Use", "support@workhorse.run"],
+    ],
     ["/privacy", ["G-9NC8FKZPVB", "Cloudflare", "Anton Orel", "two months"]],
     [
       "/privacy.md",
@@ -429,6 +453,7 @@ try {
     `"@id":"${siteConfig.url}/#organization"`,
     'href="/about"',
     'href="/contact"',
+    'href="/devtools"',
     'href="/privacy"',
     'aria-label="typescript"',
     'aria-label="python"',
@@ -546,9 +571,9 @@ try {
   if (sitemap.includes("<lastmod>")) {
     throw new Error("The sitemap claims a modification date that the source does not track");
   }
-  for (const page of ["/about", "/contact", "/privacy"]) {
+  for (const page of ["/about", "/contact", "/privacy", "/devtools", "/devtools-privacy"]) {
     if (!sitemap.includes(`<loc>${siteConfig.url}${page}</loc>`)) {
-      throw new Error(`The sitemap omitted the trust page ${page}`);
+      throw new Error(`The sitemap omitted the site page ${page}`);
     }
   }
   if (sitemap.includes("/not-found")) {

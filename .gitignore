@@ -37,6 +37,8 @@ scripts/with-env-probe.tmp.*
 /site/public/openapi.json
 /site/public/about.md
 /site/public/contact.md
+/site/public/devtools.md
+/site/public/devtools-privacy.md
 /site/public/privacy.md
 
 rust/target/

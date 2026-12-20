@@ -992,8 +992,8 @@ Check the server instance, workspace, application, queues and origins before you
 Confirm the pairing code in the terminal or another trusted interface, never in the inspected page.
 After a restart, approve access again.
 
-The separate [Chrome DevTools extension](https://github.com/stablemates/workhorse/blob/main/typescript/devtools-extension/README.md) is a private development build.
-Select **Read snapshot** to read task metadata for the approved queues. The extension does not record a history.
+In the separate [Workhorse DevTools extension](/devtools), select **Read snapshot** to read task metadata for the approved queues.
+Select **Record tasks** to sample task state. The recording is not a complete history.
 
 Pairing does not start recording. In a custom client, start the authenticated metadata stream only after the developer agrees.
 The stream samples task state. It does not record every change. On `gap`, mark the break and replace the view with the next `snapshot`.

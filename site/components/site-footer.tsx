@@ -57,6 +57,7 @@ const columns = [
       { href: "/docs/compare", text: "Comparisons" },
       { href: "/docs/examples", text: "Examples" },
       { href: "/docs/dashboard", text: "Dashboard" },
+      { href: "/devtools", text: "Chrome DevTools" },
     ],
   },
   {

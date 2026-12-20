@@ -1,0 +1,70 @@
+---
+title: Workhorse DevTools privacy notice
+description: What the Chrome extension reads, where the data goes and how to stop access.
+---
+
+[Workhorse DevTools](/devtools) uses data only to let you inspect tasks in a local development application
+and to secure that access. The extension does not send task data to [Stablemates, the publisher of Workhorse](/about#who-publishes-it).
+It has no analytics or advertising.
+The [website privacy notice](/privacy) covers this website, including analytics on this page.
+
+## What the extension reads
+
+When you select **Review access**, the panel reads the origin of the inspected tab: the scheme, host and port.
+It contacts the local HTTPS server you specify. Chrome grants permission for HTTPS on `127.0.0.1` across ports.
+The extension does not scan ports. It shows the server instance, application, workspace, allowed origins and queues before you connect.
+
+The panel sends the tab origin to the local server for pairing and authorized reads.
+Chrome notifies the extension when the inspected tab navigates. The extension checks the destination URL to detect a change of origin.
+It does not keep a browsing history. A change of origin ends the connection.
+
+The extension uses a signing key, a pairing code and temporary credentials to verify access.
+The private signing key stays in Chrome. The extension cannot export it.
+The extension does not receive your database password or the server's private certificate key.
+
+When you request a snapshot or a recording, the panel reads task IDs, types, queues, states, attempt numbers, queue settings and times.
+You can request retained attempts and events separately, including outcomes and retry delays.
+The panel does not request task payloads, results, error messages or worker names. Task types and queue names can contain sensitive information.
+
+## Recording and optional tracking
+
+Recording starts only when you select **Record tasks**. It samples the approved queues once a second.
+Filters change what you see, not what the server sends. Recording and tracking can continue while you view another DevTools panel.
+
+Tracking is off by default. If you enable it, the extension shares temporary request IDs with a helper in the inspected application.
+The helper adds IDs to supported requests to the same origin. Your application can report those IDs and committed enqueue outcomes to your local server.
+The panel uses the IDs to match requests to tasks. It does not send task data to the inspected page.
+
+If you select **Actions and requests**, the helper also supplies numbered labels for clicks, form submissions and keyboard commands.
+The labels stay in memory. The extension does not send them to the server.
+It does not read key values, form contents, application request bodies, cookies or the network log.
+
+## Storage and deletion
+
+- **Installation keys.** Chrome stores the key pair in the extension's IndexedDB database across sessions.
+  Uninstall the extension to remove its local storage.
+- **Access.** The extension keeps session credentials in memory. A session lasts up to five minutes.
+  Recording can renew the session. The server's access grant expires after eight hours at most.
+- **Tasks.** The panel keeps metadata for up to 1,000 tasks in memory during recording.
+  Paused rows clear when the session expires. The local server can keep changes for up to 60 seconds for replay.
+- **Links.** Request IDs and their reports expire on the local server within 60 seconds of issue.
+  The panel can retain matches in memory after that. Navigation clears links even if you keep the recording on the same origin.
+- **Exports.** If you confirm an export, Chrome downloads a JSON file with the visible task metadata, including IDs.
+  An export from **This tab** marks coverage as partial. The file omits search text, actions, request IDs, enqueue outcomes, credentials, payloads and history.
+  Check the file before you share it. Delete downloads separately.
+
+In **Tracking**, select **Stop and clear links** to discard links. In **More options**, select **Stop and clear** to discard the recording.
+Select the application name and **Disconnect** to clear the panel and request revocation of the grant.
+To revoke all grants, stop the local server with Ctrl+C. You can remove site access in Chrome's extension settings.
+These controls do not delete data in your application, database or logs. You control their retention settings.
+
+## Limited Use
+
+Workhorse DevTools uses information from Google APIs in accordance with the Chrome Web Store User Data Policy,
+including the [Limited Use requirements](https://developer.chrome.com/docs/webstore/program-policies/limited-use).
+Stablemates does not sell user data or transfer it for unrelated purposes. It does not use the data for advertising, credit decisions or lending.
+
+For privacy questions or requests, contact [support@workhorse.run](mailto:support@workhorse.run).
+Do not send credentials, pairing codes or task exports.
+
+Last updated: 20 December 2026.

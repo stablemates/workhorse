@@ -69,4 +69,6 @@ site/public/404.json
 site/public/openapi.json
 site/public/about.md
 site/public/contact.md
+site/public/devtools.md
+site/public/devtools-privacy.md
 site/public/privacy.md
