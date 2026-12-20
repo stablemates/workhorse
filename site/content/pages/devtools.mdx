@@ -1,0 +1,77 @@
+---
+title: Workhorse DevTools
+description: Trace a click to a background task and inspect its retries without leaving Chrome DevTools.
+---
+
+**Example.** Did the task that sends a receipt need a retry? In the **Workhorse** panel, `click 2` enqueued two tasks.
+The receipt took two attempts. The invoice took one.
+
+[Try the local demo](#try-the-local-demo) · [Connect your application](#connect-your-application) · [Extension privacy](/devtools-privacy)
+
+[![The panel links send_receipt and generate_invoice to click 2 in the sample checkout.](/screenshots/devtools-actions.png)](https://workhorse.run/screenshots/devtools-actions.png)
+
+The extension reads task metadata. It cannot change tasks. It needs a separate Node.js server
+on the same Mac or Linux computer as Chrome. **Never connect it to a production database.**
+
+## Try the local demo
+
+The demo starts a local dashboard, a TypeScript worker and the DevTools server. It uses a temporary
+PostgreSQL database. Other users on the computer can reach the dashboard. Use test data only.
+
+1. Get the [Workhorse source for DevTools 0.1.0](https://github.com/stablemates/workhorse/tree/820e7ded84bef3c75681902ba0ac417ee6193318) in a new checkout:
+
+   ```sh
+   git clone https://github.com/stablemates/workhorse.git
+   cd workhorse
+   git checkout 820e7ded84bef3c75681902ba0ac417ee6193318
+   ```
+
+2. Follow [steps 1 to 3 of the demo guide](https://github.com/stablemates/workhorse/blob/820e7ded84bef3c75681902ba0ac417ee6193318/typescript/demo/README.md#try-the-chrome-extension-locally).
+   You need Node.js 22.9 or later, pnpm, PostgreSQL server tools and a trusted local `mkcert` authority.
+   Review the trust change before you install a certificate authority.
+3. Open `chrome://extensions`. If you already have Workhorse DevTools, use that copy.
+   Otherwise, enable **Developer mode**, select **Load unpacked** and choose `typescript/devtools-extension/dist/chrome-mv3`.
+4. Copy the Workhorse DevTools ID. From the repository root, run `pnpm demo:devtools` and enter the ID.
+
+## Pair with the demo
+
+1. Open the **Open in Chrome** address from the terminal. In Chrome DevTools, select **Workhorse**.
+2. Paste the separate **Workhorse DevTools** HTTPS address into the panel. Select **Review access**.
+   If Chrome asks, check that the host is `127.0.0.1` before you allow access.
+3. Check the instance, origin, application `demo`, workspace `local` and queue `demo`. Select **Connect**.
+   If the terminal shows the same details, enter the six digits from the panel in the terminal.
+4. Select **Read snapshot**. You should see three sample tasks. The screenshots on this page show a separate checkout example.
+
+## Follow a retry
+
+1. Select **Record tasks**. Open **Tracking**, check the origin and select **Actions and requests**.
+2. On the local dashboard, select **Enqueue test task** and **Fail once, then retry**.
+3. In the panel, select **This tab**. Open **All actions** and select the click.
+4. Open the task after the retry. Select **Read attempts** to compare elapsed times.
+   Select **Read events** to see the recorded retry delay. The gap between attempts can differ from that delay.
+
+[![The first attempt to send a receipt took 415 ms and scheduled a retry. The second succeeded in 515 ms.](/screenshots/devtools-attempts.png)](https://workhorse.run/screenshots/devtools-attempts.png)
+
+Recording samples task state once a second. It can miss short tasks. A missing link does not prove that a request created no tasks.
+To save the filtered rows, select **Export JSON**, then **Pause and review**. Check the count before you select **Export visible JSON**.
+
+To finish, select the application name and **Disconnect**. Press Ctrl+C in the terminal.
+Wait for the demo to stop and remove its temporary database.
+
+## Connect your application
+
+Task inspection works with the TypeScript, Python, Go, Rust, Ruby, JVM and .NET SDKs.
+The local server reads PostgreSQL directly. It supports Workhorse 1.4.2 (schema 139), schema 143 and Workhorse 1.5.0 (schema 144).
+All three require SQL protocol 5.
+You do not need to change your application code for inspection.
+
+1. Build the server from the source in [Try the local demo](#try-the-local-demo). It is not published on npm.
+   Use the [local server guide](https://github.com/stablemates/workhorse/blob/820e7ded84bef3c75681902ba0ac417ee6193318/typescript/devtools/README.md) to prepare a separate read-only login and a server profile.
+2. Open your local application in Chrome. Copy the extension origin from **Workhorse** into `extensionOrigin` in the server profile.
+   The Store and unpacked copies have different IDs. Keep the profile and its credentials outside the checkout.
+3. Start the server with a certificate that Chrome trusts for `127.0.0.1`. Review access and pair as in the demo, using your own application and queues.
+
+Tracking is optional and off by default. To link requests, install the [browser helper and application adapter](https://github.com/stablemates/workhorse/blob/820e7ded84bef3c75681902ba0ac417ee6193318/typescript/devtools/README.md#link-requests-to-committed-tasks).
+The supplied adapter runs on Node.js. Other applications can use the same HTTP protocol. No SDK reports requests automatically.
+
+[Panel guide](https://github.com/stablemates/workhorse/blob/820e7ded84bef3c75681902ba0ac417ee6193318/typescript/devtools-extension/README.md#inspect-tasks) · [Get support](/contact) · [Privacy notice](/devtools-privacy)
