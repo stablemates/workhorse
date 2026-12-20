@@ -7,6 +7,19 @@ schema version, and the steps that the upgrade needs.
 [Compatibility and support boundary](compatibility.md) states the schema guarantees that every
 upgrade keeps. Each changelog states the full changes of its release.
 
+## Upgrade from 1.5.0 to the next release
+
+Run `workhorse schema migrate` with the new build. The command applies migration 0146 and leaves the schema at version 145.
+This change does not raise the floor, so it stays 143. SQL protocol 5 does not change.
+
+| Migration                               | Schema | Change                                    |
+| --------------------------------------- | ------ | ----------------------------------------- |
+| `0146-bound-filtered-claim-lookups.sql` | 145    | Read the filtered claim window only once. |
+
+When PostgreSQL statistics report an empty `task` table, a full-tier worker could read the same
+1,000 ready rows for each task. The migration fixes the lookup for all SDKs. You do not need to
+change handlers or queue policies.
+
 ## Upgrade from 1.4.2 to 1.5.0
 
 Run `workhorse schema migrate` with 1.5.0 before you deploy its clients.

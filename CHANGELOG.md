@@ -22,6 +22,13 @@ The 0.x releases were a public beta, and any 0.x minor release could change beha
 place: every release ships ordered, immutable migrations, and inside a major line a migration only
 adds. Breaking changes are always listed with upgrade steps.
 
+## Unreleased
+
+### Fixed
+
+- A full-tier claim could read the same 1,000 ready rows for each task when PostgreSQL statistics reported an empty task table.
+  Apply migration `0146-bound-filtered-claim-lookups.sql` to install the fix for all SDKs. The minimum schema stays at 143.
+
 ## 1.5.0 — 2026-12-18
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

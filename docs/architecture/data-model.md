@@ -1968,8 +1968,9 @@ Migration 0139 installs the preview for schema 138 only.
 Migration 0140 installs the preview for schema 139 only.
 Migration 0141 installs the preview for schema 140 only.
 Migration 0142 leaves new forks disabled on schema 141. Migration 0143 enables them on schema 142 only.
-Migration 0144 accepts only schema 143. Migration 0145 changes only the version check in the preview.
-It accepts only schema 144. The first compensation registration and the first
+Migration 0144 accepts only schema 143. Migrations 0145 and 0146 change only the version check in the preview.
+Migration 0145 accepts only schema 144. Migration 0146 accepts only schema 145.
+The first compensation registration and the first
 checkpoint retry start each record a fork barrier. Update deliveries count as inbox history.
 The fork copies the priority without changing its sign.
 This check prevents a new fork until a review confirms

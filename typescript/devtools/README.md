@@ -3,7 +3,7 @@
 This private workspace package reads task metadata for one local application. You can use it directly or start an HTTPS server.
 Importing the package does not open a connection. The reader does not use the dashboard host or the application's connection pool.
 
-This reader supports Workhorse 1.5.0 (schema 144), schema 143 and Workhorse 1.4.2 (schema 139). All three must report only SQL protocol 5.
+This reader supports schemas 143 through 145 and Workhorse 1.4.2 (schema 139). All must report only SQL protocol 5.
 You do not need to migrate a 1.4.2 database to inspect it. Build the server and extension from the same checkout.
 The server refuses other schema versions and databases that report more than one version.
 
@@ -53,7 +53,7 @@ Each history read returns the task ID, the read time in UTC (`readAt`), and up t
 Workhorse retains events and attempts separately. An empty list does not mean the task never ran.
 
 `attempts(id)` gives the attempt number, outcome, and start, claim and finish times. It excludes errors, worker IDs and fence tokens.
-The reader checks that the schema version is 139, 143 or 144 and that the task is in scope before it reads `workhorse.attempt_history` directly.
+Before it reads `workhorse.attempt_history`, the reader checks the schema version (139, 143, 144 or 145) and the task scope.
 It does not use `dashboard_attempt_history_v1` because that view also reconstructs attempts from fast-tier errors and outcomes.
 
 `events(id)` gives the event type, time in UTC and attempt number if available. All events count toward the limit, including progress updates and claims.

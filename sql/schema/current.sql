@@ -13933,7 +13933,13 @@ BEGIN
           FROM workhorse.handler_ready_head_internal_v1(
                  p_queue_name, p_task_types, p_handler_versions
                ) ready
-          JOIN workhorse.task task ON task.id = ready.task_id
+          JOIN LATERAL (
+            SELECT stored.id, stored.task_type, stored.execution_timeout_ms
+              FROM workhorse.task stored
+             WHERE stored.id >= ready.task_id
+             ORDER BY stored.id
+             LIMIT 1
+          ) task ON task.id = ready.task_id
          WHERE v_head = 1000
       ), ready_window AS MATERIALIZED (
         SELECT head.task_id, head.concurrency_key, head.budget_name, head.budget_cost, head.priority, head.sequence
@@ -31311,7 +31317,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[144] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[145] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -32149,10 +32155,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (141, 'widen task priority checks'),
   (142, 'accept negative task priorities'),
   (143, 'add durable task compensation, checkpoint retries, task updates and termination'),
-  (144, 'keep weighted budget waits separate from exhausted concurrency')
+  (144, 'keep weighted budget waits separate from exhausted concurrency'),
+  (145, 'read the filtered claim window once before task lookups')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (144) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (145) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

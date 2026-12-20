@@ -4075,6 +4075,12 @@ their successors with a null list, so they claim every type, as before. The rele
 that one claim reads with `pg_stat_get_xact_tuples_returned`. With 3,000 ready rows of another type
 first, a filtered claim on each tier reads from 1,000 to 1,010 entries and returns no task.
 
+On the full tier, the admission window reads the filtered candidates before it looks up each task.
+If statistics report an empty `task` table, a plain join can repeat the window scan for each task.
+Since schema 145, a lateral query starts at the candidate ID and takes the first ID in primary key order.
+The join accepts only an exact match. This keeps the lookup on `task_pkey` even with
+[empty table statistics](operations.md#planner-statistics-of-an-empty-task-table).
+
 The shared runtime fixture
 `a-worker-claims-the-tasks-it-can-run-behind-a-higher-priority-task-that-it-cannot-run` runs a
 listening worker with one slot on a full-tier and on a fast-tier queue. Each queue holds 3 tasks of

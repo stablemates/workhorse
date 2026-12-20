@@ -1041,6 +1041,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "keep weighted budget waits separate from exhausted concurrency",
     kind: "additive",
   },
+  {
+    fromVersion: 144,
+    toVersion: 145,
+    file: "0146-bound-filtered-claim-lookups.sql",
+    description: "read the filtered claim window once before task lookups",
+    kind: "additive",
+  },
 ];
 
 /**
