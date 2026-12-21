@@ -303,6 +303,28 @@ html:has(.wh-diagram-dialog[open]) {
   font-weight: 650;
 }
 
+.wh-docs-body
+  > p:has(> a[href^="https://chromewebstore.google.com/detail/workhorse-devtools/"]:first-child) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+
+  > a:first-child {
+    padding: 0.625rem 1.25rem;
+    border-radius: 0.375rem;
+    background-color: var(--color-fd-foreground);
+    color: var(--color-fd-background);
+    font-weight: 600;
+    text-decoration: none;
+
+    &:hover {
+      text-decoration: underline;
+      text-underline-offset: 0.2em;
+    }
+  }
+}
+
 .wh-docs-body :where(p, li, td, th, h2, h3) code {
   padding: 0.1em 0.34em;
   border: 1px solid var(--wh-docs-code-border);

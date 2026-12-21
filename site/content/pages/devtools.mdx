@@ -3,15 +3,18 @@ title: Workhorse DevTools
 description: Trace a click to a background task and inspect its retries without leaving Chrome DevTools.
 ---
 
+The extension reads task metadata. It cannot change tasks. It needs a separate Node.js server
+on the same Mac or Linux computer as Chrome. **Never connect it to a production database.**
+
+[Add to Chrome](https://chromewebstore.google.com/detail/workhorse-devtools/gbfkdlkmhnbmdcennklpldimamhkmhpn)
+[Try the local demo](#try-the-local-demo)
+[Connect your application](#connect-your-application)
+[Extension privacy](/devtools-privacy)
+
 **Example.** Did the task that sends a receipt need a retry? In the **Workhorse** panel, `click 2` enqueued two tasks.
 The receipt took two attempts. The invoice took one.
 
-[Try the local demo](#try-the-local-demo) · [Connect your application](#connect-your-application) · [Extension privacy](/devtools-privacy)
-
 [![The panel links send_receipt and generate_invoice to click 2 in the sample checkout.](/screenshots/devtools-actions.png)](https://workhorse.run/screenshots/devtools-actions.png)
-
-The extension reads task metadata. It cannot change tasks. It needs a separate Node.js server
-on the same Mac or Linux computer as Chrome. **Never connect it to a production database.**
 
 ## Try the local demo
 
@@ -29,9 +32,10 @@ PostgreSQL database. Other users on the computer can reach the dashboard. Use te
 2. Follow [steps 1 to 3 of the demo guide](https://github.com/stablemates/workhorse/blob/820e7ded84bef3c75681902ba0ac417ee6193318/typescript/demo/README.md#try-the-chrome-extension-locally).
    You need Node.js 22.9 or later, pnpm, PostgreSQL server tools and a trusted local `mkcert` authority.
    Review the trust change before you install a certificate authority.
-3. Open `chrome://extensions`. If you already have Workhorse DevTools, use that copy.
-   Otherwise, enable **Developer mode**, select **Load unpacked** and choose `typescript/devtools-extension/dist/chrome-mv3`.
-4. Copy the Workhorse DevTools ID. From the repository root, run `pnpm demo:devtools` and enter the ID.
+3. Select **Add to Chrome** above to install **Workhorse DevTools** from the Chrome Web Store.
+   If you already use an unpacked copy, you can use it instead. Enable only one copy.
+4. Open `chrome://extensions` and copy the ID of **Workhorse DevTools**.
+   From the repository root, run `pnpm demo:devtools` and enter the ID.
 
 ## Pair with the demo
 
