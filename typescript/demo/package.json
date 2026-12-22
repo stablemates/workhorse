@@ -35,7 +35,7 @@
     "@stablemates/workhorse-drizzle": "workspace:*",
     "@stablemates/workhorse-otel": "workspace:*",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.21",
+    "hono": "^4.13.26",
     "pg": "^8.23.1"
   },
   "devDependencies": {
