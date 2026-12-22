@@ -1,30 +1,5 @@
 {
   "npm": [],
-  "python": [
-    {
-      "id": "PYSEC-2026-4403",
-      "package": "orjson",
-      "reason": "Only the LangGraph example uses orjson. The SDK does not install it. No fixed version is available.",
-      "reviewBy": "2027-01-11"
-    },
-    {
-      "id": "PYSEC-2026-4404",
-      "package": "orjson",
-      "reason": "Only the LangGraph example uses orjson. The SDK does not install it. No fixed version is available.",
-      "reviewBy": "2027-01-11"
-    },
-    {
-      "id": "PYSEC-2026-4405",
-      "package": "orjson",
-      "reason": "Only the LangGraph example uses orjson. The SDK does not install it. No fixed version is available.",
-      "reviewBy": "2027-01-11"
-    },
-    {
-      "id": "PYSEC-2026-4406",
-      "package": "orjson",
-      "reason": "Only the LangGraph example uses orjson. The SDK does not install it. No fixed version is available.",
-      "reviewBy": "2027-01-11"
-    }
-  ],
+  "python": [],
   "jvm": []
 }
