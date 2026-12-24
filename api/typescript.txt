@@ -4253,7 +4253,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 145;
+const MAXIMUM_SCHEMA_VERSION = 146;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -6405,7 +6405,7 @@ class VersionedHandlerReplayError extends WorkhorseError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 145;
+const WORKHORSE_SCHEMA_VERSION = 146;
 
 const WORKHORSE_VERSION = "1.5.0";
 

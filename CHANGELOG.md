@@ -28,6 +28,8 @@ adds. Breaking changes are always listed with upgrade steps.
 
 - A full-tier claim could read the same 1,000 ready rows for each task when PostgreSQL statistics reported an empty task table.
   Apply migration `0146-bound-filtered-claim-lookups.sql` to install the fix for all SDKs. The minimum schema stays at 143.
+- The dashboard task list could time out when its worker filter selected a worker with no recent task.
+  Apply migration `0147-start-worker-task-pages-from-the-worker.sql` to install the fix for all dashboard hosts.
 
 ## 1.5.0 — 2026-12-18
 

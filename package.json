@@ -266,7 +266,8 @@
       "deepmerge-ts": "^8.0.0",
       "gcp-metadata@8>gaxios": "^7.1.4",
       "js-yaml@4": "^4.3.2",
-      "prisma@7.10.1>mysql2": "3.27.0"
+      "prisma@7.10.1>mysql2": "3.27.0",
+      "htmlparser2@10>domutils": "4.1.2"
     }
   }
 }

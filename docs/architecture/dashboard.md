@@ -1020,6 +1020,20 @@ requests.
   then prunes before the ordering walk reads a task.
 - If the request has neither, the query omits the join to `dashboard_task_query_v1`.
 
+A `worker` filter compares the last worker of a task, which needs a history lookup for each task.
+Since schema 146, the function limits these lookups:
+
+1. In update order without an exact count, it first filters only the newest 5,000 tasks after the
+   cursor. If they fill the page and give one extra candidate, it returns that page.
+2. If not, it collects each task that names the worker, then applies the filters to those tasks only.
+   `attempt_history_worker_idx` gives the full-tier attempts. The fast tier has no index on the
+   worker, so this step also reads the rows of `fast_task_runtime` and `fast_task_outcome`. It reads
+   these sources through the dashboard views, so this step needs no new privilege.
+
+Priority order and `count: exact` start at step 2. The cost of step 2 increases with the number of
+retained attempts of the worker and with the number of fast-tier rows. `tasks` does not use these
+steps and reads each task.
+
 #### SPA cursor navigation
 
 The SPA uses cursor navigation.

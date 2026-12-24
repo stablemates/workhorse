@@ -927,6 +927,7 @@ describe("schema installation", () => {
         description: "keep weighted budget waits separate from exhausted concurrency",
       },
       { version: 145, description: "read the filtered claim window once before task lookups" },
+      { version: 146, description: "start a worker-filtered task page from the worker" },
     ]);
 
     const protocols = await pool.query<{ version: number }>(

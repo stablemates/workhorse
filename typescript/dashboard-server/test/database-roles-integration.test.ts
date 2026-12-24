@@ -95,6 +95,10 @@ describe.skipIf(!canCreateRoles)("documented database roles", () => {
     await expect(dashboard.taskCounts()).resolves.toMatchObject({ all: expect.any(Number) });
     await expect(dashboard.tasks({})).resolves.toBeTruthy();
     await expect(dashboard.tasksCursor({})).resolves.toBeTruthy();
+    // An unknown worker does not fill the recent window, so this call also reads the worker scope.
+    await expect(dashboard.tasksCursor({ worker: "unknown" })).resolves.toMatchObject({
+      tasks: [],
+    });
     await expect(dashboard.taskFacets()).resolves.toBeTruthy();
     await expect(dashboard.activity({})).resolves.toBeTruthy();
     const events = await dashboard.events({});
