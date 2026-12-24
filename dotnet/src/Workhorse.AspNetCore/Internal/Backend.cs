@@ -618,13 +618,19 @@ internal sealed class Backend
 
     private static string Found(string? value, string message) => value ?? throw DashboardRpcException.NotFound(message);
 
-    // A filter menu names its list, and the procedure then reads only that list.
+    // A filter menu names its list, and the procedure then reads only that list. With a search, the
+    // list holds only the values that contain the text.
     private JsonObject TaskFacetsQuery(JsonObject input)
     {
         var query = new JsonObject { ["configuredWorkers"] = _configuredWorkers.DeepClone() };
         if (input["facet"] is JsonValue facet && facet.TryGetValue<string>(out var name))
         {
             query["facet"] = name;
+        }
+
+        if (input["search"] is JsonValue search && search.TryGetValue<string>(out var text))
+        {
+            query["search"] = text;
         }
 
         return query;

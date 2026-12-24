@@ -146,10 +146,14 @@ func (service *backend) taskFacets(ctx context.Context, input any, _ string) (an
 		workers = []string{}
 	}
 	query := map[string]any{"configuredWorkers": workers}
-	// A filter menu names its list, and the procedure then reads only that list.
+	// A filter menu names its list, and the procedure then reads only that list. With a search, the
+	// list holds only the values that contain the text.
 	if value, ok := input.(map[string]any); ok {
 		if facet, ok := value["facet"].(string); ok {
 			query["facet"] = facet
+		}
+		if search, ok := value["search"].(string); ok {
+			query["search"] = search
 		}
 	}
 	return service.jsonQuery(

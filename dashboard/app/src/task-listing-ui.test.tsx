@@ -217,23 +217,19 @@ describe("task listing identity", () => {
   it("keeps ordering out of the filters and beside the page size", async () => {
     const { TaskListingFilters, TaskSortSelect } = await import("./dashboard.js");
     const html = render(TaskListingFilters, {
-      data: {
-        tags: [],
-        sort: "updated",
-        queue: null,
-        worker: null,
-        taskType: null,
-      },
+      selected: { tags: [], queues: ["billing", "mail"], workers: [], taskTypes: [] },
       searchInput: "",
       setSearchInput: () => undefined,
       taskFacets: {
-        facets: { queues: [], workers: [], taskTypes: [], tags: [] },
         states: initialTaskFacetStates,
         load: () => undefined,
       },
       updateLocation: () => undefined,
     });
 
+    // Each selected value has a pill, so the row shows a filter with several values in full.
+    expect(html).toContain(">billing<");
+    expect(html).toContain(">mail<");
     expect(html).not.toContain('aria-label="Filter tasks by exact priority"');
     // Ordering selects nothing out of the list, so it left the filter row for the toolbar, where
     // it stands next to the page size: both describe how one selection is presented.

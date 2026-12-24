@@ -1,7 +1,7 @@
 # Language feature parity
 
 This is the authoritative per-language support matrix for the Workhorse SDKs, anchored to schema
-version 147. It owns one question: which language can use which capability today. What each
+version 148. It owns one question: which language can use which capability today. What each
 capability does, and its exact limits, stay owned by [docs/features.md](features.md); this
 document never restates them.
 
@@ -1657,7 +1657,7 @@ from idempotency. See [Task indicators](architecture/dashboard.md#task-indicator
 
 In Go, `DashboardTasksPageWithFeatureHints` and `DashboardTasksCursorPageWithFeatureHints` use
 `DashboardTaskRowWithFeatureHints` for each row. Use `DashboardTaskDetailWithFeatureHints` for
-task detail. `TasksOutput`, `TasksCursorOutput` and `TaskDetailOutput` stay unchanged and omit
+task detail. `TasksOutput`, `TasksCursorOutput` and `TaskDetailOutput` omit
 the optional hints.
 
 ## Integral float text

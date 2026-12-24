@@ -23,6 +23,7 @@ import {
   dashboardRedriveBatchDefault,
   dashboardRedriveBatchMax,
   dashboardStatsExportGrains,
+  dashboardFilterValuesMax,
   dashboardTaskFacetNames,
   dashboardTaskFilters,
   dashboardTaskValueKinds,
@@ -221,11 +222,39 @@ const eventDetailInput = z.object({
   // that task and does not read each fast-tier row. A released page sends no task.
   taskId: z.uuid().nullable().default(null),
 });
-// A filter menu names its own list, and the call reads only that list. A released page sends no
-// input and gets all four lists.
+/**
+ * A text of at most 200 Unicode code points, as sent.
+ *
+ * The other backends check the `maxLength` of the generated JSON Schema, which counts code points. A
+ * zod `max` counts UTF-16 code units, so this check counts code points and reports the same issue.
+ */
+const codePointText = z
+  .string()
+  .superRefine((value, context) => {
+    if ([...value].length <= 200) return;
+    context.addIssue({
+      code: "too_big",
+      origin: "string",
+      maximum: 200,
+      inclusive: true,
+      input: value,
+      message: "Too big: expected string to have <=200 characters",
+    });
+  })
+  .meta({ maxLength: 200 });
+/**
+ * The input of one filter menu. With `search`, the answer holds at most 50 values that contain the
+ * text. PostgreSQL trims the text, and a blank text matches each value. A call that names a `facet`
+ * reads only that list. A released page sends no input and gets all four lists.
+ */
 const taskFacetsInput = z
-  .object({ facet: z.enum(dashboardTaskFacetNames).nullable().default(null) })
+  .object({
+    facet: z.enum(dashboardTaskFacetNames).nullable().default(null),
+    search: codePointText.nullish(),
+  })
   .nullish();
+/** Several values of one filter. A task passes when it has any of them. */
+const filterValues = z.array(codePointText.min(1)).max(dashboardFilterValuesMax).optional();
 const taskFilter = z.enum(dashboardTaskFilters);
 const taskSort = z.enum(dashboardTaskSorts);
 const checkedDashboardTaskPriorityMax: typeof MAX_TASK_PRIORITY = dashboardTaskPriorityMax;
@@ -250,6 +279,9 @@ const tasksInput = z.object({
   page: dashboardPage,
   worker: dashboardFilterString.nullable().default(null),
   taskType: dashboardFilterString.nullable().default(null),
+  queues: filterValues,
+  workers: filterValues,
+  taskTypes: filterValues,
   priority: taskPriority.nullable().default(null),
   sort: taskSort.default("updated" satisfies DashboardTaskSort),
   tags: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
@@ -280,6 +312,8 @@ const activityInput = z.object({
   tags: z.array(z.string().trim().min(1).max(100)).max(20).default([]),
   queue: dashboardFilterString.nullable().default(null),
   worker: dashboardFilterString.nullable().default(null),
+  queues: filterValues,
+  workers: filterValues,
 });
 /**
  * One statistics export. Each field is optional, and the SQL function applies its default.
@@ -375,6 +409,9 @@ const eventsInput = z
     queue: dashboardFilterString.nullable().default(null),
     taskType: dashboardFilterString.nullable().default(null),
     worker: dashboardFilterString.nullable().default(null),
+    queues: filterValues,
+    workers: filterValues,
+    taskTypes: filterValues,
     search: dashboardFilterString.nullable().default(null),
     types: z.array(eventType).max(eventType.options.length).default([]),
     taskId: z.uuid().nullable().default(null),
@@ -587,20 +624,7 @@ const taskGroupPageSize = z
  * this check counts code points first and reports the issue that `max` reports. The trim then
  * removes the space characters that `dashboard_task_groups_v1` removes, and no others.
  */
-const taskGroupSearch = z
-  .string()
-  .superRefine((value, context) => {
-    if ([...value].length <= 200) return;
-    context.addIssue({
-      code: "too_big",
-      origin: "string",
-      maximum: 200,
-      inclusive: true,
-      input: value,
-      message: "Too big: expected string to have <=200 characters",
-    });
-  })
-  .meta({ maxLength: 200 })
+const taskGroupSearch = codePointText
   .optional()
   .transform((value) => value?.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "") || null);
 const taskGroupsInput = z.object({
@@ -675,7 +699,12 @@ export const dashboardRouter = {
     taskFacets: procedure
       .input(taskFacetsInput)
       .handler(({ context, input }) =>
-        readDashboardTaskFacets(context.database, context.configuredWorkers, input?.facet ?? null),
+        readDashboardTaskFacets(
+          context.database,
+          context.configuredWorkers,
+          input?.facet ?? null,
+          input?.search ?? null,
+        ),
       ),
     activity: procedure
       .input(activityInput)
@@ -688,6 +717,8 @@ export const dashboardRouter = {
           input.tags,
           input.queue,
           input.worker,
+          input.queues,
+          input.workers,
         ),
       ),
     events: procedure

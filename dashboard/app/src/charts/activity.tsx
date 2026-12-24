@@ -1,3 +1,4 @@
+import { filterRequest } from "../filter-values.js";
 import type { DashboardTaskFilter } from "@stablemates/workhorse-dashboard-server/wire";
 import { BarChart } from "@mantine/charts";
 import { Alert, Button, Center, Group, Loader, Paper, SegmentedControl, Text } from "@mantine/core";
@@ -72,17 +73,27 @@ export function activityQueryKey(query: {
   period: ActivityPeriod;
   groupBy: ActivityGroupBy;
   tags: readonly string[];
-  queue: string | null;
-  worker: string | null;
+  queues: string[];
+  workers: string[];
 }): string {
   return JSON.stringify([
     query.filter,
     query.period,
     query.groupBy,
     query.tags,
-    query.queue,
-    query.worker,
+    query.queues,
+    query.workers,
   ]);
+}
+
+/** One activity query as request fields. The procedure has no task type filter. */
+export function activityRequest({
+  queues,
+  workers,
+  ...query
+}: Parameters<typeof activityQueryKey>[0]) {
+  const { taskType: _taskType, ...filters } = filterRequest({ queues, workers, taskTypes: [] });
+  return { ...query, tags: [...query.tags], ...filters };
 }
 
 /** Full-width stacked bar chart of task activity with switchable period and grouping. */
@@ -91,8 +102,8 @@ export default function TasksActivityChart({
   period,
   groupBy,
   tags,
-  queue,
-  worker,
+  queues,
+  workers,
   refreshKey,
   updateLocation,
 }: {
@@ -100,8 +111,8 @@ export default function TasksActivityChart({
   period: ActivityPeriod;
   groupBy: ActivityGroupBy;
   tags: string[];
-  queue: string | null;
-  worker: string | null;
+  queues: string[];
+  workers: string[];
   refreshKey: number;
   updateLocation: (updates: Partial<TaskLocationState>) => void;
 }) {
@@ -109,9 +120,9 @@ export default function TasksActivityChart({
   const [success, setSuccess] = useState<ActivitySuccess | null>(null);
   const [failure, setFailure] = useState<ActivityFailure | null>(null);
   const [retryCount, setRetryCount] = useState(0);
-  const key = activityQueryKey({ filter, period, groupBy, tags, queue, worker });
-  const queryRef = useRef({ filter, period, groupBy, tags, queue, worker });
-  queryRef.current = { filter, period, groupBy, tags, queue, worker };
+  const key = activityQueryKey({ filter, period, groupBy, tags, queues, workers });
+  const queryRef = useRef({ filter, period, groupBy, tags, queues, workers });
+  queryRef.current = { filter, period, groupBy, tags, queues, workers };
   const view = activityView(key, success, failure);
   const changePeriod = (value: string) => {
     const next = activityPeriods.includes(value as ActivityPeriod)
@@ -131,7 +142,7 @@ export default function TasksActivityChart({
   useEffect(() => {
     let cancelled = false;
     void client
-      .activity(queryRef.current)
+      .activity(activityRequest(queryRef.current))
       .then((page) => {
         if (cancelled) return;
         setSuccess({

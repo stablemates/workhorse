@@ -13,11 +13,14 @@ module Stablemates
         PATTERNS = Hash.new { |cache, source| cache[source] = EcmaPattern.compile(source) }
         LOCK = Mutex.new
         FREE_JSON_REF = "#/$defs/__schema0"
+        # The paths of the values that reach PostgreSQL as sent.
+        UNTRIMMED = /\A\$\.(?:idempotencyKey|(?:queues|workers|taskTypes)\[\d+\])\z/
         # ECMAScript WhiteSpace and LineTerminator characters, matching JavaScript String#trim.
         ECMA_BLANK = /\A[\t\n\v\f\r\uFEFF\u2028\u2029\p{Zs}]*\z/
         # The largest integer that every double up to it holds exactly.
         MAX_SAFE_INTEGER = 1 << 53
-        private_constant :SCHEMAS, :PATTERNS, :LOCK, :FREE_JSON_REF, :ECMA_BLANK, :MAX_SAFE_INTEGER
+        private_constant :SCHEMAS, :PATTERNS, :LOCK, :FREE_JSON_REF, :UNTRIMMED, :ECMA_BLANK,
+          :MAX_SAFE_INTEGER
 
         module_function
 
@@ -167,8 +170,9 @@ module Stablemates
           min_length = schema["minLength"]
           if min_length.is_a?(Integer)
             fail!(path, "string is too short") if value.length < min_length
-            # Every minLength >= 1 field except idempotencyKey is trimmed in the dashboard/v1 contract.
-            fail!(path, "string must not be blank") if min_length >= 1 && path != "$.idempotencyKey" && ECMA_BLANK.match?(value)
+            # Every minLength >= 1 field except idempotencyKey and the values of a filter with several
+            # values is trimmed in the dashboard/v1 contract.
+            fail!(path, "string must not be blank") if min_length >= 1 && !UNTRIMMED.match?(path) && ECMA_BLANK.match?(value)
           end
           fail!(path, "string is too long") if schema["maxLength"].is_a?(Integer) && value.length > schema["maxLength"]
           pattern = schema["pattern"]

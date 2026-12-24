@@ -6,8 +6,11 @@ import {
 
 /** The load state of the value list of one task filter. */
 export interface TaskFacetState {
-  /** The values that the server returned, or null before the first successful read. */
-  values: readonly string[] | null;
+  /** The text that `values` answers, or null before the first successful read. */
+  search: string | null;
+  values: readonly string[];
+  /** True when more values contain the text than the server returned. */
+  hasMore: boolean;
   loading: boolean;
   error: string | null;
 }
@@ -19,47 +22,57 @@ export const taskFacetLoadError =
 
 export const initialTaskFacetStates: TaskFacetStates = Object.freeze(
   Object.fromEntries(
-    dashboardTaskFacetNames.map((name) => [name, { values: null, loading: false, error: null }]),
-  ) as Record<DashboardTaskFacetName, TaskFacetState>,
+    dashboardTaskFacetNames.map((name) => [
+      name,
+      { search: null, values: [], hasMore: false, loading: false, error: null },
+    ]),
+  ) as unknown as Record<DashboardTaskFacetName, TaskFacetState>,
 );
 
 /**
- * Loads the value list of each task filter on its own.
+ * Loads the matching values of each task filter on its own.
  *
- * Each filter menu reads only its own list when it first opens, and a failed list does not empty
- * the others. A list that loaded is not read again. A list that failed is read again when its menu
- * opens again.
+ * A menu reads the values that contain its text when it opens and when the text changes. Only the
+ * answer to the newest text of a menu counts, so a slow answer cannot replace a newer one. A failed
+ * list does not empty the others, and it is read again when its menu opens again.
  *
- * A schema before version 106 ignores the facet and returns all four lists. The loader uses only
- * the list that it asked for, so it gives the same result on that schema.
+ * A schema before version 148 ignores the text and returns up to 1,000 values, and a schema before
+ * version 106 also returns all four lists. The loader uses only the list that it asked for, and the
+ * menu filters what it shows, so both give a correct menu.
  */
 export function createTaskFacetLoader(
-  read: (facet: DashboardTaskFacetName) => Promise<DashboardTaskFacets>,
+  read: (facet: DashboardTaskFacetName, search: string) => Promise<DashboardTaskFacets>,
   publish: (states: TaskFacetStates) => void,
 ) {
   let states = initialTaskFacetStates;
-  let generation = 0;
-  const pending = new Set<DashboardTaskFacetName>();
+  const active = new Map<DashboardTaskFacetName, { search: string }>();
   const update = (facet: DashboardTaskFacetName, next: Partial<TaskFacetState>) => {
     states = { ...states, [facet]: { ...states[facet], ...next } };
     publish(states);
   };
   return {
-    load(facet: DashboardTaskFacetName) {
-      if (states[facet].values !== null || pending.has(facet)) return;
-      const activeGeneration = generation;
-      pending.add(facet);
+    load(facet: DashboardTaskFacetName, text: string) {
+      const search = text.trim();
+      const pending = active.get(facet);
+      if (pending ? pending.search === search : states[facet].search === search) return;
+      const request = { search };
+      active.set(facet, request);
       update(facet, { loading: true, error: null });
-      read(facet).then(
+      read(facet, search).then(
         (facets) => {
-          if (generation !== activeGeneration) return;
-          pending.delete(facet);
-          update(facet, { values: facets[facet], loading: false });
+          if (active.get(facet) !== request) return;
+          active.delete(facet);
+          update(facet, {
+            search,
+            values: facets[facet],
+            hasMore: facets.hasMore ?? false,
+            loading: false,
+          });
         },
         () => {
-          if (generation !== activeGeneration) return;
-          pending.delete(facet);
-          update(facet, { loading: false, error: taskFacetLoadError });
+          if (active.get(facet) !== request) return;
+          active.delete(facet);
+          update(facet, { search: null, loading: false, error: taskFacetLoadError });
         },
       );
     },
@@ -68,8 +81,7 @@ export function createTaskFacetLoader(
      * unmounts. A later `load` reads again, so a remount in development Strict Mode still loads.
      */
     detach() {
-      generation += 1;
-      pending.clear();
+      active.clear();
       for (const facet of dashboardTaskFacetNames) {
         if (states[facet].loading) update(facet, { loading: false });
       }

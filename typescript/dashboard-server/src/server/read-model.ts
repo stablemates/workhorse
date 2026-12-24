@@ -160,8 +160,10 @@ export async function readDashboardActivity(
   tags: readonly string[] = [],
   queue: string | null = null,
   worker: string | null = null,
+  queues: readonly string[] = [],
+  workers: readonly string[] = [],
 ): Promise<DashboardActivityPage> {
-  const input = JSON.stringify({ filter, period, groupBy, tags, queue, worker });
+  const input = JSON.stringify({ filter, period, groupBy, tags, queue, worker, queues, workers });
   const rows = await database.execute<{ result: DashboardActivityPage }>(sql`
     SELECT workhorse.dashboard_activity_v1(${input}::jsonb) AS result
   `);
@@ -177,6 +179,9 @@ export interface DashboardTasksQuery {
   search: string | null;
   worker: string | null;
   taskType: string | null;
+  queues?: readonly string[] | undefined;
+  workers?: readonly string[] | undefined;
+  taskTypes?: readonly string[] | undefined;
   priority: number | null;
   sort: DashboardTaskSort;
   count: DashboardListingCount;
@@ -281,14 +286,20 @@ async function projectTaskDurability<T extends { tasks: DashboardTasksPage["task
 /**
  * Read the value lists of the task filters. With `facet`, the procedure reads only that list and
  * returns an empty array for each other list. A schema before version 106 ignores `facet` and
- * returns all four lists.
+ * returns all four lists. With `search`, a list holds at most 50 values that contain the text. A
+ * schema before version 148 ignores `search`.
  */
 export async function readDashboardTaskFacets(
   database: DashboardDatabase,
   configuredWorkers: readonly string[] = [],
   facet: DashboardTaskFacetName | null = null,
+  search: string | null = null,
 ): Promise<DashboardTaskFacets> {
-  const input = JSON.stringify({ configuredWorkers, ...(facet === null ? {} : { facet }) });
+  const input = JSON.stringify({
+    configuredWorkers,
+    ...(facet === null ? {} : { facet }),
+    ...(search === null ? {} : { search }),
+  });
   const rows = await database.execute<{ result: DashboardTaskFacets }>(sql`
     SELECT workhorse.dashboard_task_facets_v1(${input}::jsonb) AS result
   `);
@@ -489,6 +500,9 @@ export interface DashboardEventsQuery {
   kind?: DashboardEventKind | "all";
   queue?: string | null;
   taskType?: string | null;
+  queues?: readonly string[] | undefined;
+  workers?: readonly string[] | undefined;
+  taskTypes?: readonly string[] | undefined;
   /** Lifecycle event names and attempt outcomes to keep. Empty means every type. */
   types?: readonly string[];
   /** Restrict the feed to one task, for following a single task live. */

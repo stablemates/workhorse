@@ -11,6 +11,10 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "queues[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "tags[]": [
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
@@ -20,6 +24,10 @@
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
+        ],
+        "workers[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
         ]
       },
       "request": {
@@ -74,6 +82,17 @@
           ],
           "required": false
         },
+        "queues": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "queues[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
+        },
         "tags": {
           "type": "array",
           "maxItems": 20,
@@ -97,6 +116,17 @@
               "maxLength": 200
             }
           ],
+          "required": false
+        },
+        "workers": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "workers[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
           "required": false
         }
       },
@@ -976,6 +1006,10 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "queues[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "search": [
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
@@ -986,10 +1020,18 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "taskTypes[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "worker": [
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
+        ],
+        "workers[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
         ]
       },
       "request": {
@@ -1037,6 +1079,17 @@
               "maxLength": 200
             }
           ],
+          "required": false
+        },
+        "queues": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "queues[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
           "required": false
         },
         "rangeEnd": {
@@ -1107,6 +1160,17 @@
               "maxLength": 200
             }
           ],
+          "required": false
+        },
+        "taskTypes": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "taskTypes[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
           "required": false
         },
         "types": {
@@ -1189,6 +1253,17 @@
             }
           ],
           "required": false
+        },
+        "workers": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "workers[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
         }
       },
       "response": {
@@ -1263,6 +1338,12 @@
         "pageSize": {
           "type": "number"
         },
+        "queues": {
+          "type": "array"
+        },
+        "queues[]": {
+          "type": "string"
+        },
         "rangeEnd": {
           "type": "string"
         },
@@ -1278,6 +1359,12 @@
         "retention.taskEventDays": {
           "type": "null|number"
         },
+        "taskTypes": {
+          "type": "array"
+        },
+        "taskTypes[]": {
+          "type": "string"
+        },
         "total": {
           "type": "number"
         },
@@ -1292,6 +1379,12 @@
         },
         "windowSeconds": {
           "type": "number"
+        },
+        "workers": {
+          "type": "array"
+        },
+        "workers[]": {
+          "type": "string"
         }
       }
     },
@@ -6494,6 +6587,11 @@
     },
     "taskFacets": {
       "mutation": false,
+      "customValidation": {
+        "search": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;"
+        ]
+      },
       "request": {
         "facet": {
           "type": "null|string",
@@ -6512,9 +6610,25 @@
             }
           ],
           "required": false
+        },
+        "search": {
+          "type": "null|string",
+          "branches": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "maxLength": 200
+            }
+          ],
+          "required": false
         }
       },
       "response": {
+        "hasMore": {
+          "type": "boolean"
+        },
         "queues": {
           "type": "array"
         },
@@ -6916,6 +7030,10 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "queues[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "search": [
           "overwrite ( input => input . trim ( ) ) ;",
           "max_length {\"maximum\":200}",
@@ -6931,10 +7049,18 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "taskTypes[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "worker": [
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
+        ],
+        "workers[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
         ]
       },
       "request": {
@@ -7005,6 +7131,17 @@
           ],
           "required": false
         },
+        "queues": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "queues[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
+        },
         "search": {
           "type": "string",
           "maxLength": 200,
@@ -7043,6 +7180,17 @@
           ],
           "required": false
         },
+        "taskTypes": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "taskTypes[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
+        },
         "worker": {
           "type": "null|string",
           "branches": [
@@ -7055,6 +7203,17 @@
               "maxLength": 200
             }
           ],
+          "required": false
+        },
+        "workers": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "workers[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
           "required": false
         }
       },
@@ -7102,6 +7261,12 @@
         "queue": {
           "type": "null|string"
         },
+        "queues": {
+          "type": "array"
+        },
+        "queues[]": {
+          "type": "string"
+        },
         "search": {
           "type": "null|string"
         },
@@ -7120,6 +7285,12 @@
         },
         "taskType": {
           "type": "null|string"
+        },
+        "taskTypes": {
+          "type": "array"
+        },
+        "taskTypes[]": {
+          "type": "string"
         },
         "tasks": {
           "type": "array"
@@ -7400,6 +7571,12 @@
         },
         "worker": {
           "type": "null|string"
+        },
+        "workers": {
+          "type": "array"
+        },
+        "workers[]": {
+          "type": "string"
         }
       }
     },
@@ -7410,6 +7587,10 @@
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
+        ],
+        "queues[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
         ],
         "search": [
           "overwrite ( input => input . trim ( ) ) ;",
@@ -7426,10 +7607,18 @@
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
         ],
+        "taskTypes[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
+        ],
         "worker": [
           "overwrite ( input => input . trim ( ) ) ;",
           "min_length {\"minimum\":1}",
           "max_length {\"maximum\":200}"
+        ],
+        "workers[]": [
+          "custom ( ( value , context ) => { if ( [ ... value ] . length <= 200 ) return ; ; context . addIssue ( { code : \"too_big\" , origin : \"string\" , maximum : 200 , inclusive : true , input : value , message : \"Too big: expected string to have <=200 characters\" } ) ; } ) ;",
+          "min_length {\"minimum\":1}"
         ]
       },
       "request": {
@@ -7524,6 +7713,17 @@
           ],
           "required": false
         },
+        "queues": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "queues[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
+        },
         "search": {
           "type": "string",
           "maxLength": 200,
@@ -7562,6 +7762,17 @@
           ],
           "required": false
         },
+        "taskTypes": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "taskTypes[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "required": false
+        },
         "worker": {
           "type": "null|string",
           "branches": [
@@ -7574,6 +7785,17 @@
               "maxLength": 200
             }
           ],
+          "required": false
+        },
+        "workers": {
+          "type": "array",
+          "maxItems": 20,
+          "required": false
+        },
+        "workers[]": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
           "required": false
         }
       },
@@ -7642,6 +7864,12 @@
         "queue": {
           "type": "null|string"
         },
+        "queues": {
+          "type": "array"
+        },
+        "queues[]": {
+          "type": "string"
+        },
         "search": {
           "type": "null|string"
         },
@@ -7660,6 +7888,12 @@
         },
         "taskType": {
           "type": "null|string"
+        },
+        "taskTypes": {
+          "type": "array"
+        },
+        "taskTypes[]": {
+          "type": "string"
         },
         "tasks": {
           "type": "array"
@@ -7940,6 +8174,12 @@
         },
         "worker": {
           "type": "null|string"
+        },
+        "workers": {
+          "type": "array"
+        },
+        "workers[]": {
+          "type": "string"
         }
       }
     },

@@ -520,40 +520,55 @@ export interface RedriveSelection {
  * Workhorse selects dead letters for a filtered redrive by queue, task type, and tags. The listing
  * offers three filters beyond those, and a request that silently dropped them would redrive tasks
  * the operator is not looking at. So a view narrowed by one of them states that limit and offers no
- * batch, rather than acting on a wider selection than the screen shows.
+ * batch, rather than acting on a wider selection than the screen shows. A redrive also names at most
+ * one queue and one task type, so a view with several of either offers no batch.
  */
 export function describeRedriveSelection(view: {
   filter: DashboardTaskFilter;
-  queue: string | null;
-  taskType: string | null;
-  worker: string | null;
+  queues: readonly string[];
+  taskTypes: readonly string[];
+  workers: readonly string[];
   priority: number | null;
   search: string | null;
   tags: readonly string[];
+  /** False when the listing on the screen does not answer the filters that the operator selected. */
+  current: boolean;
 }): RedriveSelection {
   const narrowed = [
-    view.worker === null ? null : "worker",
+    view.workers.length === 0 ? null : "worker",
     view.priority === null ? null : "priority",
     view.search === null ? null : "search",
   ].filter((name) => name !== null);
+  const several = [
+    view.queues.length > 1 ? "queue" : null,
+    view.taskTypes.length > 1 ? "task type" : null,
+  ].filter((name) => name !== null);
+  const queue = view.queues[0] ?? null;
+  const taskType = view.taskTypes[0] ?? null;
   const clauses = [
-    view.queue === null ? null : `in queue ${view.queue}`,
-    view.taskType === null ? null : `of type ${view.taskType}`,
+    queue === null ? null : `in queue ${queue}`,
+    taskType === null ? null : `of type ${taskType}`,
     view.tags.length === 0 ? null : `tagged ${view.tags.join(", ")}`,
   ].filter((clause) => clause !== null);
   return {
-    queue: view.queue,
-    taskType: view.taskType,
+    queue,
+    taskType,
     tags: [...view.tags],
     selected: clauses.length === 0 ? "every dead letter" : `every dead letter ${clauses.join(" ")}`,
     unavailable:
       view.filter !== "discarded"
         ? "Only the discarded listing shows dead letters, so only it can redrive a selection."
-        : narrowed.length === 0
-          ? null
-          : `Workhorse selects dead letters by queue, task type, and tags. Clear the ${narrowed.join(
+        : narrowed.length > 0
+          ? `Workhorse selects dead letters by queue, task type, and tags. Clear the ${narrowed.join(
               " and ",
-            )} filter to redrive this listing.`,
+            )} filter to redrive this listing.`
+          : several.length > 0
+            ? `One redrive selects at most one queue and one task type. Select one ${several.join(
+                " and one ",
+              )} to redrive this listing.`
+            : view.current
+              ? null
+              : "This list does not show the filters that you selected, so Workhorse cannot redrive it.",
   };
 }
 

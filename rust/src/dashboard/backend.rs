@@ -133,6 +133,10 @@ impl<E: Executor> Backend<E> {
                 if let Some(facet) = input.get("facet").and_then(Value::as_str) {
                     query["facet"] = facet.into();
                 }
+                // With a search, the list holds only the values that contain the text.
+                if let Some(search) = input.get("search").and_then(Value::as_str) {
+                    query["search"] = search.into();
+                }
                 self.json_query(sql::DASHBOARD_TASK_FACETS_V1, Some(query)).await
             }
             "queues" => self.queues().await,

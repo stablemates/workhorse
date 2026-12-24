@@ -298,6 +298,10 @@ class DashboardBackend:
         facet = input.get("facet") if isinstance(input, dict) else None
         if isinstance(facet, str):
             query["facet"] = facet
+        # With a search, the list holds only the values that contain the text.
+        search = input.get("search") if isinstance(input, dict) else None
+        if isinstance(search, str):
+            query["search"] = search
         return self._json_result(
             "SELECT workhorse.dashboard_task_facets_v1(%s::jsonb) AS result",
             (json.dumps(query),),

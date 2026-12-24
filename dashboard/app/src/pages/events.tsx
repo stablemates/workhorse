@@ -35,13 +35,13 @@ import {
 import { MultiSelect, Select } from "../dropdown-activity.js";
 import { useEffect, useState } from "react";
 import { boundaryEventPresentation } from "../components/task-detail-overview.js";
+import { EmptyState, includeSelectedOptions } from "../components/task-list.js";
 import {
-  EmptyState,
-  includeSelectedOption,
-  includeSelectedOptions,
-  taskFacetMenuProps,
+  FacetSelect,
+  FilterValuesIgnoredNotice,
   useTaskFacets,
-} from "../components/task-list.js";
+} from "../components/facet-select.js";
+import { filterValuesIgnored } from "../filter-values.js";
 import { formatDuration, formatExact, formatRelative } from "../preferences.js";
 import { formatCount } from "../count-format.js";
 
@@ -169,15 +169,7 @@ export function EventsPage({
     setToDraft(dateTimeLocalValue(query.to));
     setRangeError(null);
   }, [query.from, query.to]);
-  const eventFacets = useTaskFacets({
-    queue: query.queue,
-    worker: query.worker,
-    taskType: query.taskType,
-    tags: [],
-  });
-  const queueOptions = includeSelectedOption(eventFacets.facets.queues, query.queue);
-  const workerOptions = includeSelectedOption(eventFacets.facets.workers, query.worker);
-  const typeOptions = includeSelectedOption(eventFacets.facets.taskTypes, query.taskType);
+  const eventFacets = useTaskFacets();
   const eventTypeOptions = includeSelectedOptions(
     uniqueSorted([...dashboardTaskEventTypes, ...dashboardAttemptOutcomes]),
     query.types,
@@ -328,7 +320,7 @@ export function EventsPage({
         <Group
           mt="md"
           gap="md"
-          align="flex-end"
+          align="flex-start"
           wrap="wrap"
           role="group"
           aria-label="Event filters"
@@ -342,42 +334,25 @@ export function EventsPage({
             onChange={(event) => setSearchDraft(event.currentTarget.value)}
             maxLength={200}
           />
-          <Select
-            size="xs"
-            label="Queue"
-            placeholder="Any queue"
-            clearable
-            searchable
-            w={180}
-            data={queueOptions}
-            value={query.queue}
-            onChange={(value) => filter({ queue: value })}
-            {...taskFacetMenuProps(eventFacets, "queues", "No queues found")}
-          />
-          <Select
-            size="xs"
-            label="Task type"
-            placeholder="Any type"
-            clearable
-            searchable
-            w={200}
-            data={typeOptions}
-            value={query.taskType}
-            onChange={(value) => filter({ taskType: value })}
-            {...taskFacetMenuProps(eventFacets, "taskTypes", "No task types found")}
-          />
-          <Select
-            size="xs"
-            label="Worker"
-            placeholder="Any worker"
-            clearable
-            searchable
-            w={200}
-            data={workerOptions}
-            value={query.worker}
-            onChange={(worker) => filter({ worker })}
-            {...taskFacetMenuProps(eventFacets, "workers", "No workers found")}
-          />
+          {(
+            [
+              ["queues", "Queue", "Any queue", "No queues found"],
+              ["taskTypes", "Task type", "Any type", "No task types found"],
+              ["workers", "Worker", "Any worker", "No workers found"],
+            ] as const
+          ).map(([facet, label, placeholder, emptyMessage]) => (
+            <FacetSelect
+              key={facet}
+              menus={eventFacets}
+              facet={facet}
+              label={label}
+              placeholder={placeholder}
+              emptyMessage={emptyMessage}
+              w={220}
+              value={query[facet]}
+              onChange={(value) => filter({ [facet]: value })}
+            />
+          ))}
           <MultiSelect
             size="xs"
             label="Event"
@@ -391,6 +366,7 @@ export function EventsPage({
           />
         </Group>
       </Paper>
+      {filterValuesIgnored(query, data) ? <FilterValuesIgnoredNotice /> : null}
       {/* Queue and task filters are matched against the task a history row points at. History
           outlives the task it describes, so rows whose task has already been retained away can only
           be reached with those filters cleared. */}

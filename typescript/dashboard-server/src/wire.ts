@@ -716,7 +716,7 @@ export interface DashboardActivityPage {
   buckets: DashboardActivityBucket[];
 }
 
-export interface DashboardTasksPage {
+export interface DashboardTasksPage extends DashboardAppliedFilterValues {
   capturedAt: string;
   canCompleteHumanWait: boolean;
   filter: DashboardTaskFilter;
@@ -760,6 +760,25 @@ export interface DashboardTaskFacets {
   workers: string[];
   taskTypes: string[];
   tags: string[];
+  /**
+   * True when more values contain the `search` text than the list holds. Only a read with `search`
+   * sets it, on schema 148 or later.
+   */
+  hasMore?: boolean;
+}
+
+/** The most values that one of the queue, worker, and task type filters accepts. */
+export const dashboardFilterValuesMax = 20;
+
+/**
+ * The filter values that a listing applied, from both the single and the plural input keys. A schema
+ * before version 148 ignores the plural keys and omits these fields, so a missing field says that
+ * the listing did not apply several values.
+ */
+export interface DashboardAppliedFilterValues {
+  queues?: string[];
+  workers?: string[];
+  taskTypes?: string[];
 }
 
 /**
@@ -1191,7 +1210,7 @@ export interface DashboardEventDetail extends DashboardEventRow {
  * Deep history for a single task belongs to that task's timeline, which *is* keyset paginated in
  * the drawer; this page answers "what is happening across the fleet".
  */
-export interface DashboardEventsPage {
+export interface DashboardEventsPage extends DashboardAppliedFilterValues {
   capturedAt: string;
   window: DashboardEventsWindow;
   windowSeconds: number;

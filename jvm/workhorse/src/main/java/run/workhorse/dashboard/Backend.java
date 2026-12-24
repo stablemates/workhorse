@@ -193,6 +193,10 @@ final class Backend {
           if (input.get("facet") instanceof String facet) {
             query.put("facet", facet);
           }
+          // With a search, the list holds only the values that contain the text.
+          if (input.get("search") instanceof String search) {
+            query.put("search", search);
+          }
           return result(SqlCatalogue.DASHBOARD_TASK_FACETS_V1, query);
         });
     procedures.put("queues", (input, actor) -> queues());

@@ -93,6 +93,9 @@ module Stablemates
           # A filter menu names its list, and the procedure then reads only that list.
           facet = input["facet"] if input.is_a?(Hash)
           query["facet"] = facet if facet.is_a?(String)
+          # With a search, the list holds only the values that contain the text.
+          search = input["search"] if input.is_a?(Hash)
+          query["search"] = search if search.is_a?(String)
           result(SqlCatalogue::DASHBOARD_TASK_FACETS_V1, query)
         end
 

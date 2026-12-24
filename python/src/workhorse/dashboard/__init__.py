@@ -462,8 +462,13 @@ def _trimmed(procedure: str, value: object) -> object:
     search = result.get("search")
     # The group list search reaches PostgreSQL as sent. The schema counts its length before any
     # trim, and dashboard_task_groups_v1 removes only the space characters that every backend
-    # removes, so a blank search selects every group.
-    if isinstance(search, str) and _declares(procedure, "search") and procedure != "taskGroups":
+    # removes, so a blank search selects every group. The search of a filter menu also reaches
+    # PostgreSQL as sent, and dashboard_task_facets_v1 trims it.
+    if (
+        isinstance(search, str)
+        and _declares(procedure, "search")
+        and procedure not in {"taskGroups", "taskFacets"}
+    ):
         search = _trim(search)
         if procedure in {"tasks", "tasksCursor"}:
             # A task search can be empty. _empty_text_is_none turns it into no search after the

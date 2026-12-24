@@ -49,15 +49,15 @@ describe("task location state", () => {
 
   it("round-trips shareable task filters and omits defaults", () => {
     const state = parseTaskLocation(
-      "?filter=retried&tags=billing,weekly&q=invoice*&queue=orders&worker=worker-1&type=order.process&sort=priority&page=3&per=100&period=7d&group=task",
+      "?filter=retried&tags=billing,weekly&q=invoice*&queue=orders&queue=mail%2Ceu&worker=worker-1&type=order.process&sort=priority&page=3&per=100&period=7d&group=task",
     );
     expect(state).toEqual({
       filter: "retried",
       tags: ["billing", "weekly"],
       search: "invoice*",
-      queue: "orders",
-      worker: "worker-1",
-      taskType: "order.process",
+      queues: ["orders", "mail,eu"],
+      workers: ["worker-1"],
+      taskTypes: ["order.process"],
       sort: "priority",
       page: 3,
       pageSize: 100,
@@ -71,9 +71,9 @@ describe("task location state", () => {
         filter: "all",
         tags: [],
         search: null,
-        queue: null,
-        worker: null,
-        taskType: null,
+        queues: [],
+        workers: [],
+        taskTypes: [],
         sort: "updated",
         page: 1,
         pageSize: 50,
@@ -146,7 +146,7 @@ describe("task location state", () => {
     const state = parseTaskLocation("?filter=running&queue=orders&page=2&task=task-42");
     expect(state.taskId).toBe("task-42");
     expect(state.filter).toBe("running");
-    expect(state.queue).toBe("orders");
+    expect(state.queues).toEqual(["orders"]);
     expect(state.page).toBe(2);
     expect(parseTaskLocation(taskLocationHref(state).split("?")[1] ?? "")).toEqual(state);
   });
@@ -210,7 +210,7 @@ it("clears sidebar pagination and drawer selection while preserving useful filte
     direction: "previous" as const,
   };
   const selected = parseTaskLocation(taskFilterHref(state, "running").split("?")[1] ?? "");
-  expect(selected).toMatchObject({ queue: "billing", filter: "running", page: 1, taskId: null });
+  expect(selected).toMatchObject({ queues: ["billing"], filter: "running", page: 1, taskId: null });
   expect(selected.cursor).toBeUndefined();
   expect(selected.direction).toBeUndefined();
   expect(state.page).toBe(3);

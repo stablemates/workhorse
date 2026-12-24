@@ -2020,12 +2020,15 @@
                 ],
                 "total": 16,
                 "filter": "all",
+                "queues": [],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -2060,12 +2063,175 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "discarded",
+                "queues": [],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-several-values",
+          "procedure": "tasks",
+          "request": {
+            "json": {
+              "queues": [
+                "conformance",
+                "conformance-fast"
+              ],
+              "taskTypes": [
+                "conformance.absent",
+                "conformance.absent-too"
+              ],
+              "workers": [
+                "conformance-worker"
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": null,
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "queues": [
+                  "conformance",
+                  "conformance-fast"
+                ],
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "workers": [
+                  "conformance-worker"
+                ],
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "taskTypes": [
+                  "conformance.absent",
+                  "conformance.absent-too"
+                ],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-too-many-values",
+          "procedure": "tasks",
+          "request": {
+            "json": {
+              "queues": [
+                "queue-0",
+                "queue-1",
+                "queue-2",
+                "queue-3",
+                "queue-4",
+                "queue-5",
+                "queue-6",
+                "queue-7",
+                "queue-8",
+                "queue-9",
+                "queue-10",
+                "queue-11",
+                "queue-12",
+                "queue-13",
+                "queue-14",
+                "queue-15",
+                "queue-16",
+                "queue-17",
+                "queue-18",
+                "queue-19",
+                "queue-20"
+              ]
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-empty-value",
+          "procedure": "tasks",
+          "request": {
+            "json": {
+              "queues": [
+                ""
+              ]
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "$type": "any"
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-space-value",
+          "procedure": "tasks",
+          "request": {
+            "json": {
+              "queues": [
+                " "
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": null,
+                "tasks": [],
+                "total": 0,
+                "filter": "all",
+                "queues": [
+                  " "
+                ],
+                "search": null,
+                "worker": null,
+                "hasMore": false,
+                "workers": [],
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -2200,6 +2366,126 @@
                   "conformance.signal",
                   "conformance.succeed"
                 ]
+              }
+            }
+          }
+        },
+        {
+          "id": "task-facets-search",
+          "procedure": "taskFacets",
+          "request": {
+            "json": {
+              "facet": "taskTypes",
+              "search": " CONFORMANCE.redrive "
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "queues": [],
+                "hasMore": false,
+                "workers": [],
+                "taskTypes": [
+                  "conformance.redrive.batch",
+                  "conformance.redrive.one"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "id": "task-facets-search-blank",
+          "procedure": "taskFacets",
+          "request": {
+            "json": {
+              "facet": "queues",
+              "search": ""
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "queues": [
+                  "conformance",
+                  "conformance-fast",
+                  "conformance-groups",
+                  "conformance-preserved",
+                  "conformance-purge",
+                  "conformance-redrive"
+                ],
+                "hasMore": false,
+                "workers": [],
+                "taskTypes": []
+              }
+            }
+          }
+        },
+        {
+          "id": "task-facets-search-null",
+          "procedure": "taskFacets",
+          "request": {
+            "json": {
+              "facet": "tags",
+              "search": null
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [
+                  "conformance"
+                ],
+                "queues": [],
+                "workers": [],
+                "taskTypes": []
+              }
+            }
+          }
+        },
+        {
+          "id": "task-facets-search-code-points",
+          "procedure": "taskFacets",
+          "request": {
+            "json": {
+              "facet": "queues",
+              "search": "🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎🐎"
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "tags": [],
+                "queues": [],
+                "hasMore": false,
+                "workers": [],
+                "taskTypes": []
+              }
+            }
+          }
+        },
+        {
+          "id": "task-facets-search-too-long",
+          "procedure": "taskFacets",
+          "request": {
+            "json": {
+              "facet": "queues",
+              "search": "                                                                                                                                                                                                        x"
+            }
+          },
+          "coerce": {
+            "body.json": "any"
+          },
+          "expect": {
+            "status": 400,
+            "body": {
+              "json": {
+                "$type": "any"
               }
             }
           }
@@ -2476,6 +2762,284 @@
                   }
                 ],
                 "groupBy": "task",
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "bucketSeconds": 120
+              }
+            }
+          },
+          "coerce": {
+            "body.json.buckets.*.bucketStart": "timestamp",
+            "body.json.buckets.*.counts": "any"
+          }
+        },
+        {
+          "id": "activity-several-values",
+          "procedure": "activity",
+          "request": {
+            "json": {
+              "period": "1h",
+              "groupBy": "queue",
+              "queues": [
+                "absent",
+                "absent-too"
+              ],
+              "workers": [
+                "absent"
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "filter": "all",
+                "groups": [],
+                "period": "1h",
+                "buckets": [
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  },
+                  {
+                    "counts": {
+                      "$type": "any"
+                    },
+                    "bucketStart": {
+                      "$type": "timestamp"
+                    }
+                  }
+                ],
+                "groupBy": "queue",
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -3257,8 +3821,10 @@
                     "errorMessage": null
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": true,
+                "workers": [],
                 "pageSize": 25,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -3267,6 +3833,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -3284,6 +3851,60 @@
           },
           "capture": {
             "eventDetailId": "json.events.0.id"
+          }
+        },
+        {
+          "id": "events-several-values",
+          "procedure": "events",
+          "request": {
+            "json": {
+              "window": "1h",
+              "queues": [
+                "conformance",
+                "absent"
+              ],
+              "taskTypes": [
+                "conformance.absent",
+                "absent"
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "count": "none",
+                "total": 0,
+                "events": [],
+                "queues": [
+                  "absent",
+                  "conformance"
+                ],
+                "window": "1h",
+                "hasMore": false,
+                "workers": [],
+                "pageSize": 50,
+                "rangeEnd": {
+                  "$type": "timestamp"
+                },
+                "retention": {
+                  "taskEventDays": 14,
+                  "attemptHistoryDays": 14
+                },
+                "taskTypes": [
+                  "absent",
+                  "conformance.absent"
+                ],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "rangeStart": {
+                  "$type": "timestamp"
+                },
+                "windowSeconds": 3600
+              }
+            }
           }
         },
         {
@@ -9454,11 +10075,63 @@
                 ],
                 "total": null,
                 "filter": "all",
+                "queues": [],
                 "search": null,
                 "worker": null,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
+                "capturedAt": {
+                  "$type": "timestamp"
+                },
+                "nextCursor": null,
+                "previousCursor": null,
+                "canCompleteHumanWait": true
+              }
+            }
+          }
+        },
+        {
+          "id": "tasks-cursor-several-values",
+          "procedure": "tasksCursor",
+          "request": {
+            "json": {
+              "queues": [
+                "conformance-redrive",
+                "conformance-absent"
+              ],
+              "workers": [
+                "absent"
+              ]
+            }
+          },
+          "expect": {
+            "status": 200,
+            "body": {
+              "json": {
+                "page": 1,
+                "sort": "updated",
+                "tags": [],
+                "count": "none",
+                "queue": null,
+                "tasks": [],
+                "total": null,
+                "filter": "all",
+                "queues": [
+                  "conformance-absent",
+                  "conformance-redrive"
+                ],
+                "search": null,
+                "worker": null,
+                "workers": [
+                  "absent"
+                ],
+                "pageSize": 50,
+                "priority": null,
+                "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -13560,12 +14233,15 @@
                 ],
                 "total": 16,
                 "filter": "all",
+                "queues": [],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -14840,11 +15516,14 @@
                 ],
                 "total": null,
                 "filter": "all",
+                "queues": [],
                 "search": null,
                 "worker": null,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -15615,8 +16294,10 @@
                     "errorMessage": null
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 25,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -15625,6 +16306,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -17660,8 +18342,10 @@
                     "errorMessage": null
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 25,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -17670,6 +18354,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -18308,8 +18993,10 @@
                     "errorMessage": null
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -18318,6 +19005,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -18380,8 +19068,10 @@
                     "errorMessage": "conformance failure"
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -18390,6 +19080,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -18722,8 +19413,10 @@
                 "count": "exact",
                 "total": 0,
                 "events": [],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -18732,6 +19425,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -22334,7 +23028,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -24861,7 +25555,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -24950,7 +25644,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -25035,7 +25729,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -25120,7 +25814,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -25205,7 +25899,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           },
@@ -25303,7 +25997,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           }
@@ -25384,7 +26078,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           }
@@ -25460,7 +26154,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           }
@@ -25536,7 +26230,7 @@
                   "$type": "timestamp"
                 },
                 "exportVersion": 1,
-                "schemaVersion": 147
+                "schemaVersion": 148
               }
             }
           }
@@ -25774,12 +26468,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 25,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25805,12 +26504,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": -1,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25836,12 +26540,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": 0,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25867,12 +26576,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": 0,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25898,12 +26612,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": 0,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25929,12 +26648,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -25960,12 +26684,17 @@
                 "tasks": [],
                 "total": 0,
                 "filter": "all",
+                "queues": [
+                  "conformance-number-reading"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -26725,12 +27454,19 @@
                 ],
                 "total": 1,
                 "filter": "all",
+                "queues": [
+                  "permit"
+                ],
                 "search": null,
                 "worker": "permit-worker",
                 "hasMore": false,
+                "workers": [
+                  "permit-worker"
+                ],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -26795,8 +27531,10 @@
                     "errorMessage": null
                   }
                 ],
+                "queues": [],
                 "window": "1h",
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "rangeEnd": {
                   "$type": "timestamp"
@@ -26805,6 +27543,7 @@
                   "taskEventDays": 14,
                   "attemptHistoryDays": 14
                 },
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -27345,12 +28084,17 @@
                 ],
                 "total": 1,
                 "filter": "queued",
+                "queues": [
+                  "claims"
+                ],
                 "search": null,
                 "worker": null,
                 "hasMore": false,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },
@@ -27424,11 +28168,16 @@
                 ],
                 "total": null,
                 "filter": "completed",
+                "queues": [
+                  "claims"
+                ],
                 "search": null,
                 "worker": null,
+                "workers": [],
                 "pageSize": 50,
                 "priority": null,
                 "taskType": null,
+                "taskTypes": [],
                 "capturedAt": {
                   "$type": "timestamp"
                 },

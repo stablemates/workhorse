@@ -62,7 +62,13 @@ import {
   XCircle,
 } from "@phosphor-icons/react";
 import { DemoTaskKind, DurableDemoScenario, taskHref, useDashboardClient } from "../core.js";
-import { TaskListingFilters, TaskSortSelect, useTaskFacets } from "../components/task-list.js";
+import { TaskListingFilters, TaskSortSelect } from "../components/task-list.js";
+import { FilterValuesIgnoredNotice, useTaskFacets } from "../components/facet-select.js";
+import {
+  appliedFilterValues,
+  filterValuesIgnored,
+  listingMatchesSelection,
+} from "../filter-values.js";
 import { TaskListRow } from "../components/task-row.js";
 import { currentTimeZoneValue, subscribeTimeZone } from "../preferences.js";
 import { formatCount } from "../count-format.js";
@@ -129,7 +135,7 @@ export const TasksPage = memo(function TasksPage({
   const redriveSelectionInFlight = useRef(false);
   useConfirmationActivity(redrivingSelection !== null);
   const searchInput = searchDraft ?? taskLocation.search ?? "";
-  const taskFacets = useTaskFacets(data);
+  const taskFacets = useTaskFacets();
   const locationState: TaskLocationState = taskLocation;
   const updateLocation = useCallback(
     (updates: Partial<TaskLocationState>, useReplace = false) => {
@@ -175,7 +181,11 @@ export const TasksPage = memo(function TasksPage({
     runningNowTaskId,
     cancelingTaskId,
   } = taskActions;
-  const redriveSelection = describeRedriveSelection(data);
+  const redriveSelection = describeRedriveSelection({
+    ...data,
+    ...appliedFilterValues(data),
+    current: listingMatchesSelection(locationState, data),
+  });
   /**
    * Redrive one bounded page of the dead letters this listing selects.
    *
@@ -374,8 +384,8 @@ export const TasksPage = memo(function TasksPage({
               period={locationState.period}
               groupBy={locationState.group}
               tags={locationState.tags}
-              queue={locationState.queue}
-              worker={locationState.worker}
+              queues={locationState.queues}
+              workers={locationState.workers}
               refreshKey={activityPollTick}
               updateLocation={updateLocation}
             />
@@ -385,12 +395,13 @@ export const TasksPage = memo(function TasksPage({
       <Paper withBorder>
         <Stack gap="xs" p="md">
           <TaskListingFilters
-            data={data}
+            selected={locationState}
             searchInput={searchInput}
             setSearchInput={setSearchDraft}
             taskFacets={taskFacets}
             updateLocation={updateLocation}
           />
+          {filterValuesIgnored(locationState, data) ? <FilterValuesIgnoredNotice /> : null}
           {/* Paging leads the row; page size joins the view controls that close it. */}
           <Group justify="space-between" wrap="wrap">
             {pagination}

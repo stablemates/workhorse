@@ -10,12 +10,13 @@ import {
 function listing(overrides: Partial<Parameters<typeof describeRedriveSelection>[0]> = {}) {
   return {
     filter: "discarded" as const,
-    queue: null,
-    taskType: null,
-    worker: null,
+    queues: [],
+    taskTypes: [],
+    workers: [],
     priority: null,
     search: null,
     tags: [],
+    current: true,
     ...overrides,
   };
 }
@@ -25,22 +26,37 @@ describe("dead-letter selection", () => {
     expect(describeRedriveSelection(listing()).selected).toBe("every dead letter");
     expect(
       describeRedriveSelection(
-        listing({ queue: "billing", taskType: "invoice.charge", tags: ["eu", "retryable"] }),
+        listing({ queues: ["billing"], taskTypes: ["invoice.charge"], tags: ["eu", "retryable"] }),
       ).selected,
     ).toBe("every dead letter in queue billing of type invoice.charge tagged eu, retryable");
   });
 
   it("refuses a listing narrowed by a filter the redrive cannot express", () => {
     // Redriving these would act on tasks the operator is not looking at.
-    for (const narrowed of [{ worker: "worker-1" }, { priority: 5 }, { search: "invoice" }]) {
+    for (const narrowed of [{ workers: ["worker-1"] }, { priority: 5 }, { search: "invoice" }]) {
       expect(describeRedriveSelection(listing(narrowed)).unavailable).toContain(
         "queue, task type, and tags",
       );
     }
     expect(
-      describeRedriveSelection(listing({ worker: "worker-1", search: "x" })).unavailable,
+      describeRedriveSelection(listing({ workers: ["worker-1"], search: "x" })).unavailable,
     ).toContain("worker and search filter");
     expect(describeRedriveSelection(listing()).unavailable).toBeNull();
+  });
+
+  it("refuses several queues or task types, which one redrive cannot select", () => {
+    expect(describeRedriveSelection(listing({ queues: ["a", "b"] })).unavailable).toContain(
+      "Select one queue to redrive",
+    );
+    expect(
+      describeRedriveSelection(listing({ queues: ["a", "b"], taskTypes: ["x", "y"] })).unavailable,
+    ).toContain("Select one queue and one task type");
+  });
+
+  it("refuses a listing that does not answer the selected filters", () => {
+    expect(describeRedriveSelection(listing({ current: false })).unavailable).toContain(
+      "does not show the filters that you selected",
+    );
   });
 
   it("offers no selection outside the listing that shows dead letters", () => {

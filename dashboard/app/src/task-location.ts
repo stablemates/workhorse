@@ -8,17 +8,15 @@ import {
   type DashboardTaskSort,
   type DashboardTaskCursor,
 } from "@stablemates/workhorse-dashboard-server/wire";
+import { appendFilterValues, parseFilterValues, type FilterValues } from "./filter-values.js";
 
 export const taskPageSizes = [25, 50, 100] as const;
 export type TaskPageSize = (typeof taskPageSizes)[number];
 export type TaskActivityPeriod = "15m" | "1h" | "6h" | "24h" | "7d";
 export type TaskActivityGroup = "queue" | "worker" | "task" | "status";
 
-export interface TaskLocationState {
+export interface TaskLocationState extends FilterValues {
   filter: DashboardTaskFilter;
-  queue: string | null;
-  worker: string | null;
-  taskType: string | null;
   sort: DashboardTaskSort;
   tags: string[];
   search: string | null;
@@ -145,9 +143,7 @@ export function parseTaskLocation(
         }
       : {}),
     filter: requestedFilter && filters.has(requestedFilter) ? requestedFilter : "all",
-    queue: optionalValue(parameters, "queue"),
-    worker: optionalValue(parameters, "worker"),
-    taskType: optionalValue(parameters, "type"),
+    ...parseFilterValues(parameters),
     sort: requestedSort && sorts.has(requestedSort) ? requestedSort : "updated",
     tags,
     search: optionalValue(parameters, "q"),
@@ -175,9 +171,7 @@ export function taskLocationHref(state: TaskLocationState): string {
   if (state.filter !== "all") parameters.set("filter", state.filter);
   if (state.tags.length > 0) parameters.set("tags", state.tags.join(","));
   if (state.search) parameters.set("q", state.search);
-  if (state.queue) parameters.set("queue", state.queue);
-  if (state.worker) parameters.set("worker", state.worker);
-  if (state.taskType) parameters.set("type", state.taskType);
+  appendFilterValues(parameters, state);
   if (state.sort !== "updated") parameters.set("sort", state.sort);
   if (state.cursor) {
     parameters.set("cursor", encodeTaskCursor(state.cursor));
@@ -204,9 +198,9 @@ export function taskLocationHref(state: TaskLocationState): string {
 export function taskListingKey(state: TaskLocationState): string {
   return JSON.stringify([
     state.filter,
-    state.queue,
-    state.worker,
-    state.taskType,
+    state.queues,
+    state.workers,
+    state.taskTypes,
     state.tags,
     state.search,
     state.sort,
