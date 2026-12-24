@@ -25840,6 +25840,52 @@ AS $$
     ) accepted;
 $$;
 
+-- What a task list search selects. The search matches a queue name or a task type that contains the
+-- text, and a task ID that is equal to the text or starts with it. The routing projection has one
+-- index seek for each distinct name, so the names are matched here and the caller seeks only the
+-- tasks of the names that match. The seeks have no count limit: a limit would hide tasks silently,
+-- and the read time bound of the host ends a read that takes too long. id_from is null when the text
+-- is not the start of a UUID.
+CREATE OR REPLACE FUNCTION workhorse.dashboard_task_search_internal_v1(p_search text)
+RETURNS TABLE (queue_names text[], task_types text[], id_from uuid, id_to uuid)
+LANGUAGE plpgsql
+STABLE
+SET jit = off
+AS $$
+DECLARE
+  v_filter text := '%' || replace(replace(replace(replace(
+    p_search, '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') || '%';
+  v_id text := lower(rtrim(p_search, '*'));
+BEGIN
+  WITH RECURSIVE queue_scan AS (
+    SELECT (SELECT min(query_row.queue_name) FROM workhorse.dashboard_task_query_v1 query_row) AS value
+    UNION ALL
+    SELECT (SELECT min(query_row.queue_name) FROM workhorse.dashboard_task_query_v1 query_row
+             WHERE query_row.queue_name > queue_scan.value)
+      FROM queue_scan WHERE queue_scan.value IS NOT NULL
+  )
+  SELECT COALESCE(array_agg(value), '{}') INTO queue_names
+    FROM queue_scan WHERE value ILIKE v_filter ESCAPE '!';
+  WITH RECURSIVE type_scan AS (
+    SELECT (SELECT min(query_row.task_type) FROM workhorse.dashboard_task_query_v1 query_row) AS value
+    UNION ALL
+    SELECT (SELECT min(query_row.task_type) FROM workhorse.dashboard_task_query_v1 query_row
+             WHERE query_row.task_type > type_scan.value)
+      FROM type_scan WHERE type_scan.value IS NOT NULL
+  )
+  SELECT COALESCE(array_agg(value), '{}') INTO task_types
+    FROM type_scan WHERE value ILIKE v_filter ESCAPE '!';
+  -- A text that becomes a UUID when zeros complete it is the start of a UUID.
+  IF v_id <> '' AND char_length(v_id) <= 36
+     AND v_id || substr('00000000-0000-0000-0000-000000000000', char_length(v_id) + 1)
+         ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
+    id_from := (v_id || substr('00000000-0000-0000-0000-000000000000', char_length(v_id) + 1))::uuid;
+    id_to := (v_id || substr('ffffffff-ffff-ffff-ffff-ffffffffffff', char_length(v_id) + 1))::uuid;
+  END IF;
+  RETURN NEXT;
+END;
+$$;
+
 -- Which tasks a request can reach, named before the runtime and outcome joins read a row. A tag
 -- filter seeks `task_tags_gin_idx`, and a queue or task-type filter seeks the routing projection's
 -- index. A request that names none of the three reaches every task, and composing the scope here
@@ -25857,23 +25903,40 @@ AS $$
 DECLARE
   v_scope text := '';
   v_scope_from text := 'FROM workhorse.dashboard_task_v1 j';
+  v_search record;
+  v_search_scope text := '';
   v_query text;
   v_result jsonb;
 BEGIN
+  -- The search becomes the names and the ID range that it selects, so an index answers it. A search
+  -- that selects nothing becomes a constant, and PostgreSQL then reads no task.
+  SELECT NULL::text[] AS queue_names, NULL::text[] AS task_types, NULL::uuid AS id_from,
+         NULL::uuid AS id_to INTO v_search;
+  IF NULLIF(p_input->>'search', '') IS NOT NULL THEN
+    SELECT * INTO v_search FROM workhorse.dashboard_task_search_internal_v1(p_input->>'search');
+    v_search_scope := concat_ws(' OR ',
+      CASE WHEN v_search.queue_names <> '{}' THEN 'query_row.queue_name = ANY($2)' END,
+      CASE WHEN v_search.task_types <> '{}' THEN 'query_row.task_type = ANY($3)' END,
+      CASE WHEN v_search.id_from IS NOT NULL
+           THEN 'query_row.task_id BETWEEN $4 AND $5' END);
+    v_search_scope := ' AND (' || COALESCE(NULLIF(v_search_scope, ''), 'false') || ')';
+  END IF;
   IF cardinality(workhorse.dashboard_tag_filter_v1(p_input->'tags')) > 0 THEN
     v_scope := $scope$task_scope AS (
     SELECT j.id FROM workhorse.dashboard_task_v1 j
      WHERE j.tags && workhorse.dashboard_tag_filter_v1($1->'tags')
   ), $scope$;
   ELSIF NULLIF(p_input->>'queue', '') IS NOT NULL
-     OR NULLIF(p_input->>'taskType', '') IS NOT NULL THEN
+     OR NULLIF(p_input->>'taskType', '') IS NOT NULL
+     OR v_search_scope <> '' THEN
     v_scope := $scope$task_scope AS (
     SELECT query_row.task_id AS id FROM workhorse.dashboard_task_query_v1 query_row
      WHERE (NULLIF($1->>'queue', '') IS NULL
             OR query_row.queue_name = NULLIF($1->>'queue', ''))
        AND (NULLIF($1->>'taskType', '') IS NULL
-            OR query_row.task_type = NULLIF($1->>'taskType', ''))
+            OR query_row.task_type = NULLIF($1->>'taskType', ''))__search_scope__
   ), $scope$;
+    v_scope := replace(v_scope, '__search_scope__', v_search_scope);
   END IF;
   IF v_scope <> '' THEN
     v_scope_from := 'FROM task_scope
@@ -25888,10 +25951,6 @@ BEGIN
            NULLIF($1->>'priority', '')::integer AS priority_filter,
            workhorse.dashboard_tag_filter_v1($1->'tags') AS tag_filter,
            NULLIF($1->>'search', '') AS search,
-           CASE WHEN NULLIF($1->>'search', '') IS NULL THEN NULL ELSE
-             '%' || replace(replace(replace(replace(
-               $1->>'search', '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') || '%'
-           END AS search_filter,
            COALESCE(NULLIF($1->>'page', '')::integer, 1) AS page,
            COALESCE(NULLIF($1->>'pageSize', '')::integer, 50) AS page_size,
            COALESCE(NULLIF($1->>'sort', ''), 'updated') AS sort,
@@ -25910,8 +25969,9 @@ BEGIN
   -- The statement names filtered two times in each request: in candidate_ids and in the
   -- exact-count branch of `total`, which the plan keeps also when the request asks for no count.
   -- Thus PostgreSQL materializes filtered for each request, and the limit of candidate_ids cannot
-  -- reach the filter. A request with no tag, queue, or task type therefore reads each task. The
-  -- SPA uses dashboard_tasks_cursor_v1, and the read time bound of each host ends a long read.
+  -- reach the filter. A request with no tag, queue, task type, or search therefore reads each
+  -- task. The SPA uses dashboard_tasks_cursor_v1, and the read time bound of each host ends a long
+  -- read.
   ), filtered AS (
     SELECT task_rows.* FROM task_rows CROSS JOIN parameters
      WHERE CASE parameters.filter
@@ -25952,10 +26012,8 @@ BEGIN
        AND (parameters.type_filter IS NULL OR task_rows.type = parameters.type_filter)
        AND (parameters.priority_filter IS NULL OR task_rows.priority = parameters.priority_filter)
        AND (cardinality(parameters.tag_filter) = 0 OR task_rows.tags && parameters.tag_filter)
-       AND (parameters.search_filter IS NULL
-            OR task_rows.type ILIKE parameters.search_filter ESCAPE '!'
-            OR task_rows.queue ILIKE parameters.search_filter ESCAPE '!'
-            OR task_rows.id::text ILIKE parameters.search_filter ESCAPE '!')
+       AND (parameters.search IS NULL OR task_rows.queue = ANY($2) OR task_rows.type = ANY($3)
+            OR task_rows.id BETWEEN $4 AND $5)
   -- Offset paging already reads every row up to the page, so counting those rows plus one costs
   -- nothing more and answers what a pager asks: the total when it is this small, and otherwise that
   -- one more page exists. The exact count over every matching task stays behind "count": "exact".
@@ -26076,7 +26134,8 @@ BEGIN
     ), '[]'::jsonb)
   ) FROM parameters;
 $query$, '__task_scope__', v_scope), '__scope_from__', v_scope_from);
-  EXECUTE v_query INTO v_result USING p_input;
+  EXECUTE v_query INTO v_result USING p_input,
+    v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to;
   RETURN v_result;
 END;
 $$;
@@ -30580,22 +30639,30 @@ DECLARE
   v_scope text := '';
   v_worker boolean := NULLIF(p_input->>'worker', '') IS NOT NULL;
   v_window text := '';
+  v_search record;
+  v_search_scope text := '';
+  v_walk boolean := false;
+  v_matches integer;
+  v_probe_size integer;
+  v_search_filter text := '';
+  v_probe text;
   v_query text;
   v_result jsonb;
 BEGIN
   -- Only fixed SQL fragments enter the query. Values stay in the bound JSON parameter.
   -- A custom plan can simplify absent filters and seek the terminal update-time index.
-  -- A queue or task-type filter joins the routing projection so its index prunes before the
-  -- ordering walk reads a task. Absent both, no join enters the query and the walk stays on the
-  -- update-time indexes, which already return the page in order.
-  IF NULLIF(p_input->>'queue', '') IS NOT NULL OR NULLIF(p_input->>'taskType', '') IS NOT NULL THEN
-    v_scope := $scope$      JOIN (
-        SELECT query_row.task_id FROM workhorse.dashboard_task_query_v1 query_row
-         WHERE (NULLIF($1->>'queue', '') IS NULL
-                OR query_row.queue_name = NULLIF($1->>'queue', ''))
-           AND (NULLIF($1->>'taskType', '') IS NULL
-                OR query_row.task_type = NULLIF($1->>'taskType', ''))
-      ) task_scope ON task_scope.task_id = __scope_task__$scope$;
+  -- The search becomes the names and the ID range that it selects, so an index answers it. A search
+  -- that selects nothing becomes a constant, and PostgreSQL then reads no task.
+  SELECT NULL::text[] AS queue_names, NULL::text[] AS task_types, NULL::uuid AS id_from,
+         NULL::uuid AS id_to INTO v_search;
+  IF NULLIF(p_input->>'search', '') IS NOT NULL THEN
+    SELECT * INTO v_search FROM workhorse.dashboard_task_search_internal_v1(p_input->>'search');
+    v_search_scope := concat_ws(' OR ',
+      CASE WHEN v_search.queue_names <> '{}' THEN 'query_row.queue_name = ANY($3)' END,
+      CASE WHEN v_search.task_types <> '{}' THEN 'query_row.task_type = ANY($4)' END,
+      CASE WHEN v_search.id_from IS NOT NULL
+           THEN 'query_row.task_id BETWEEN $5 AND $6' END);
+    v_search_scope := ' AND (' || COALESCE(NULLIF(v_search_scope, ''), 'false') || ')';
   END IF;
   v_order := CASE WHEN v_priority THEN 'priority ' || CASE WHEN v_backwards THEN 'ASC, ' ELSE 'DESC, ' END ELSE '' END
     || CASE WHEN v_backwards THEN 'updated_at ASC, id ASC' ELSE 'updated_at DESC, id DESC' END;
@@ -30619,10 +30686,6 @@ WITH parameters AS NOT MATERIALIZED (
            NULLIF($1->>'priority', '')::integer AS priority_filter,
            workhorse.dashboard_tag_filter_v1($1->'tags') AS tag_filter,
            NULLIF($1->>'search', '') AS search,
-           CASE WHEN NULLIF($1->>'search', '') IS NULL THEN NULL ELSE
-             '%' || replace(replace(replace(replace(
-               $1->>'search', '!', '!!'), '%', '!%'), '_', '!_'), '*', '%') || '%'
-           END AS search_filter,
            COALESCE(NULLIF($1->>'page', '')::integer, 1) AS page,
            $2::integer AS page_size,
            COALESCE(NULLIF($1->>'sort', ''), 'updated') AS sort,
@@ -30682,11 +30745,7 @@ __window__
        ) = parameters.worker_filter)
        AND (parameters.type_filter IS NULL OR task_rows.type = parameters.type_filter)
        AND (parameters.priority_filter IS NULL OR task_rows.priority = parameters.priority_filter)
-       AND (cardinality(parameters.tag_filter) = 0 OR task_rows.tags && parameters.tag_filter)
-       AND (parameters.search_filter IS NULL
-            OR task_rows.type ILIKE parameters.search_filter ESCAPE '!'
-            OR task_rows.queue ILIKE parameters.search_filter ESCAPE '!'
-            OR task_rows.id::text ILIKE parameters.search_filter ESCAPE '!')
+       AND (cardinality(parameters.tag_filter) = 0 OR task_rows.tags && parameters.tag_filter)__search_filter__
   ), candidates AS MATERIALIZED (
     SELECT filtered.id, filtered.priority, filtered.updated_at, parameters.worker_filter
       FROM filtered CROSS JOIN parameters
@@ -30810,6 +30869,81 @@ __window__
     ), '[]'::jsonb)
   ) FROM parameters;
 $query$, '__cursor__', v_cursor), '__order__', v_order);
+  -- The scope join reads each task that the search selects before it orders them. That is best for a
+  -- rare name and worst for a common one. If more than 2,000 tasks match, a probe reads the newest
+  -- 2,000 tasks in update order. If they do not fill the page and more than 20,000 tasks match, it
+  -- reads the newest 50,000. If one of these reads fills the page, the search stays a filter on the
+  -- ordering walk, which then stops early. The probe is the start of the page query, so it applies
+  -- each filter that the page applies. The priority order keeps the scope join, because its walk
+  -- reads each task. A queue or task-type filter keeps its own scope join.
+  IF v_search_scope NOT IN ('', ' AND (false)') AND (v_worker OR NOT v_priority)
+     AND NULLIF(p_input->>'queue', '') IS NULL AND NULLIF(p_input->>'taskType', '') IS NULL THEN
+    EXECUTE 'SELECT count(*) FROM (SELECT 1 FROM workhorse.dashboard_task_query_v1 query_row'
+      || ' WHERE true' || v_search_scope || ' LIMIT 20001) matched'
+      INTO v_matches USING p_input, v_page_size,
+        v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to;
+    v_search_filter := replace(replace(replace(v_search_scope,
+      'query_row.queue_name', 'task_rows.queue'), 'query_row.task_type', 'task_rows.type'),
+      'query_row.task_id', 'task_rows.id');
+    v_probe := split_part(v_query, '  ), candidates AS', 1) || $probe$
+  ) SELECT count(*) > $2 FROM (SELECT 1 FROM filtered LIMIT $2 + 1) matched$probe$;
+    v_probe := replace(v_probe, '      FROM positions
+', replace(replace(replace($probe$      FROM (
+        SELECT * FROM (SELECT every.*, every.task_id AS id FROM positions every) ordered
+         WHERE __cursor__ AND __state__
+         ORDER BY __order__ LIMIT $7
+      ) positions
+$probe$, '__cursor__', v_cursor), '__order__', v_order), '__state__',
+      CASE p_input->>'filter'
+        WHEN 'completed' THEN 'state = ''succeeded''' WHEN 'discarded' THEN 'state = ''failed'''
+        WHEN 'canceled' THEN 'state = ''canceled''' WHEN 'queued' THEN 'state = ''ready'''
+        WHEN 'running' THEN 'state = ''active''' WHEN 'blocked' THEN 'state = ''blocked'''
+        WHEN 'scheduled' THEN 'state = ''scheduled''' WHEN 'retried' THEN 'current_attempt > 1'
+        WHEN 'waiting' THEN 'state = ''scheduled'' AND wait_name IS NOT NULL'
+        ELSE 'true' END));
+    v_probe := replace(replace(replace(replace(replace(v_probe,
+      '__runtime_scope__', ''), '__outcome_scope__', ''), '__worker_scope__', ''), '__window__', ''),
+      '__search_filter__', v_search_filter);
+    -- A worker filter has its own bounded reads below. They start from the newest tasks and then from
+    -- the tasks of the worker, so only a rare name also joins its tasks.
+    v_walk := v_worker AND v_matches > 2000;
+    -- If fewer than 2,000 tasks remain after the cursor, the walk is short even when it does not fill
+    -- the page, for example on the way back to the first page. The count ignores the filters: a rare
+    -- state must not look like a short walk.
+    IF v_matches > 2000 AND v_cursor <> 'true' AND NOT v_worker THEN
+      EXECUTE replace(replace($probe$
+        SELECT count(*) < 2000 FROM (
+          SELECT 1 FROM (
+            SELECT task_id AS id, updated_at FROM workhorse.dashboard_task_runtime_v1
+            UNION ALL
+            SELECT task_id, updated_at FROM workhorse.dashboard_task_outcome_v1
+          ) positions
+           WHERE __cursor__ ORDER BY __order__ LIMIT 2000
+        ) remaining$probe$, '__cursor__', v_cursor), '__order__', v_order)
+        INTO v_walk USING p_input;
+    END IF;
+    FOREACH v_probe_size IN ARRAY ARRAY[2000, 50000] LOOP
+      EXIT WHEN v_walk OR v_worker;
+      EXIT WHEN v_matches <= CASE v_probe_size WHEN 2000 THEN 2000 ELSE 20000 END;
+      EXECUTE v_probe INTO v_walk USING p_input, v_page_size,
+        v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to, v_probe_size;
+    END LOOP;
+  END IF;
+  -- A queue filter, a task-type filter, or a search joins the routing projection so its index prunes
+  -- before the ordering walk reads a task. Absent all three, no join enters the query and the walk
+  -- stays on the update-time indexes, which already return the page in order.
+  IF NULLIF(p_input->>'queue', '') IS NOT NULL OR NULLIF(p_input->>'taskType', '') IS NOT NULL
+     OR (v_search_scope <> '' AND NOT v_walk) THEN
+    v_scope := $scope$      JOIN (
+        SELECT query_row.task_id FROM workhorse.dashboard_task_query_v1 query_row
+         WHERE (NULLIF($1->>'queue', '') IS NULL
+                OR query_row.queue_name = NULLIF($1->>'queue', ''))
+           AND (NULLIF($1->>'taskType', '') IS NULL
+                OR query_row.task_type = NULLIF($1->>'taskType', ''))__search_scope__
+      ) task_scope ON task_scope.task_id = __scope_task__$scope$;
+    v_scope := replace(v_scope, '__search_scope__', v_search_scope);
+  END IF;
+  v_query := replace(v_query, '__search_filter__', CASE WHEN v_walk THEN v_search_filter ELSE '' END);
   -- The last worker of a task needs a history lookup for each task. A worker with no recent task
   -- would thus read all retained tasks. First, filter only the newest tasks of the selection. This
   -- fills the page of a worker that runs now, and the update-time indexes give the tasks in order.
@@ -30829,7 +30963,8 @@ $query$, '__cursor__', v_cursor), '__order__', v_order);
         '__window__',
           CASE WHEN v_backwards THEN 'ORDER BY updated_at ASC, task_id ASC LIMIT 5000'
                ELSE 'ORDER BY updated_at DESC, task_id DESC LIMIT 5000' END)
-      INTO v_result USING p_input, v_page_size;
+      INTO v_result USING p_input, v_page_size,
+        v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to;
     -- A cursor in the read direction proves that the window filled the page. If there is none, the
     -- window can have missed a task, so the read below starts from the worker.
     IF v_result->>(CASE WHEN v_backwards THEN 'previousCursor' ELSE 'nextCursor' END) IS NOT NULL THEN
@@ -30854,7 +30989,8 @@ $query$, '__cursor__', v_cursor), '__order__', v_order);
   v_query := replace(v_query, '__window__', '');
   v_query := replace(v_query, '__runtime_scope__', replace(v_scope, '__scope_task__', 'r.task_id'));
   v_query := replace(v_query, '__outcome_scope__', replace(v_scope, '__scope_task__', 'o.task_id'));
-  EXECUTE v_query INTO v_result USING p_input, v_page_size;
+  EXECUTE v_query INTO v_result USING p_input, v_page_size,
+    v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to;
   RETURN v_result;
 END;
 $$;
@@ -31362,7 +31498,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[146] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[147] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -32202,10 +32338,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (143, 'add durable task compensation, checkpoint retries, task updates and termination'),
   (144, 'keep weighted budget waits separate from exhausted concurrency'),
   (145, 'read the filtered claim window once before task lookups'),
-  (146, 'start a worker-filtered task page from the worker')
+  (146, 'start a worker-filtered task page from the worker'),
+  (147, 'match a dashboard task search to names and task IDs')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (146) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (147) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

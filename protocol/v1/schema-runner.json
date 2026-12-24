@@ -10,88 +10,88 @@
   "plans": {
     "lock-probe": {
       "baselineVersion": 6,
-      "currentVersion": 147,
+      "currentVersion": 148,
       "lastReleaseBelowBaseline": "0.2.1",
       "steps": [
         {
-          "fromVersion": 146,
-          "toVersion": 147,
+          "fromVersion": 147,
+          "toVersion": 148,
           "file": "schema-runner-lock-probe.sql",
           "description": "schema runner lock probe",
           "kind": "additive",
           "execution": "transactional",
           "retiresProtocolVersions": [],
           "queries": [
-            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 146) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 147 requires exactly version 146';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nALTER TABLE workhorse.protocol_version ADD COLUMN schema_runner_probe integer;\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 147, installed_at = clock_timestamp() WHERE version = 146;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (147, 'schema runner lock probe');\nCOMMIT;"
+            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 147) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 148 requires exactly version 147';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nALTER TABLE workhorse.protocol_version ADD COLUMN schema_runner_probe integer;\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 148, installed_at = clock_timestamp() WHERE version = 147;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (148, 'schema runner lock probe');\nCOMMIT;"
           ]
         }
       ]
     },
     "race": {
       "baselineVersion": 6,
-      "currentVersion": 148,
+      "currentVersion": 149,
       "lastReleaseBelowBaseline": "0.2.1",
       "steps": [
         {
-          "fromVersion": 146,
-          "toVersion": 147,
+          "fromVersion": 147,
+          "toVersion": 148,
           "file": "schema-runner-race-1.sql",
           "description": "schema runner race step 1",
           "kind": "additive",
           "execution": "transactional",
           "retiresProtocolVersions": [],
           "queries": [
-            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 146) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 147 requires exactly version 146';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nCREATE TABLE workhorse.schema_runner_race_1 (id integer);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 147, installed_at = clock_timestamp() WHERE version = 146;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (147, 'schema runner race step 1');\nCOMMIT;"
+            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 147) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 148 requires exactly version 147';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nCREATE TABLE workhorse.schema_runner_race_1 (id integer);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 148, installed_at = clock_timestamp() WHERE version = 147;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (148, 'schema runner race step 1');\nCOMMIT;"
           ]
         },
         {
-          "fromVersion": 147,
-          "toVersion": 148,
+          "fromVersion": 148,
+          "toVersion": 149,
           "file": "schema-runner-race-2.sql",
           "description": "schema runner race step 2",
           "kind": "additive",
           "execution": "transactional",
           "retiresProtocolVersions": [],
           "queries": [
-            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 147) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 148 requires exactly version 147';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nCREATE TABLE workhorse.schema_runner_race_2 (id integer);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 148, installed_at = clock_timestamp() WHERE version = 147;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (148, 'schema runner race step 2');\nCOMMIT;"
+            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 148) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 149 requires exactly version 148';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nCREATE TABLE workhorse.schema_runner_race_2 (id integer);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 149, installed_at = clock_timestamp() WHERE version = 148;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (149, 'schema runner race step 2');\nCOMMIT;"
           ]
         }
       ]
     },
     "extra-version-row": {
       "baselineVersion": 6,
-      "currentVersion": 147,
+      "currentVersion": 148,
       "lastReleaseBelowBaseline": "0.2.1",
       "steps": [
         {
-          "fromVersion": 146,
-          "toVersion": 147,
+          "fromVersion": 147,
+          "toVersion": 148,
           "file": "schema-runner-extra-version-row.sql",
           "description": "schema runner extra version row",
           "kind": "additive",
           "execution": "transactional",
           "retiresProtocolVersions": [],
           "queries": [
-            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 146) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 147 requires exactly version 146';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nINSERT INTO workhorse.schema_version(version) VALUES (151);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 147, installed_at = clock_timestamp() WHERE version = 146;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (147, 'schema runner extra version row');\nCOMMIT;"
+            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 147) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 148 requires exactly version 147';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nINSERT INTO workhorse.schema_version(version) VALUES (152);\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 148, installed_at = clock_timestamp() WHERE version = 147;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (148, 'schema runner extra version row');\nCOMMIT;"
           ]
         }
       ]
     },
     "unreadable-version": {
       "baselineVersion": 6,
-      "currentVersion": 147,
+      "currentVersion": 148,
       "lastReleaseBelowBaseline": "0.2.1",
       "steps": [
         {
-          "fromVersion": 146,
-          "toVersion": 147,
+          "fromVersion": 147,
+          "toVersion": 148,
           "file": "schema-runner-unreadable-version.sql",
           "description": "schema runner unreadable version",
           "kind": "additive",
           "execution": "transactional",
           "retiresProtocolVersions": [],
           "queries": [
-            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 146) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 147 requires exactly version 146';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nALTER TABLE workhorse.schema_version RENAME TO schema_runner_version_store;\nCREATE FUNCTION workhorse.schema_runner_version_readable() RETURNS boolean LANGUAGE plpgsql AS $schema_runner$\nBEGIN\n  IF current_setting('schema_runner.in_step', true) = 'on' THEN\n    RETURN true;\n  END IF;\n  RAISE EXCEPTION 'schema runner fixture: the schema version is unreadable';\nEND\n$schema_runner$;\nCREATE VIEW workhorse.schema_version AS\n  SELECT version, installed_at FROM workhorse.schema_runner_version_store\n   WHERE workhorse.schema_runner_version_readable();\nSET LOCAL schema_runner.in_step = 'on';\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 147, installed_at = clock_timestamp() WHERE version = 146;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (147, 'schema runner unreadable version');\nCOMMIT;"
+            "BEGIN;\n-- Waiting for a peer migrator is expected and unbounded; waiting for a table is not.\nSET LOCAL lock_timeout = 0;\nSELECT pg_advisory_xact_lock(hashtext('workhorse:schema-migration'));\nDO $workhorse_migration$\nBEGIN\n  IF (SELECT count(*) FROM workhorse.schema_version) <> 1\n     OR NOT EXISTS (SELECT 1 FROM workhorse.schema_version WHERE version = 147) THEN\n    RAISE EXCEPTION 'workhorse schema migration to version 148 requires exactly version 147';\n  END IF;\nEND\n$workhorse_migration$;\nSET LOCAL lock_timeout = __WORKHORSE_LOCK_TIMEOUT_MS__;\n-- workhorse-migration: {\"kind\":\"additive\"}\nALTER TABLE workhorse.schema_version RENAME TO schema_runner_version_store;\nCREATE FUNCTION workhorse.schema_runner_version_readable() RETURNS boolean LANGUAGE plpgsql AS $schema_runner$\nBEGIN\n  IF current_setting('schema_runner.in_step', true) = 'on' THEN\n    RETURN true;\n  END IF;\n  RAISE EXCEPTION 'schema runner fixture: the schema version is unreadable';\nEND\n$schema_runner$;\nCREATE VIEW workhorse.schema_version AS\n  SELECT version, installed_at FROM workhorse.schema_runner_version_store\n   WHERE workhorse.schema_runner_version_readable();\nSET LOCAL schema_runner.in_step = 'on';\n\nSET LOCAL lock_timeout = 0;\nUPDATE workhorse.schema_version SET version = 148, installed_at = clock_timestamp() WHERE version = 147;\nINSERT INTO workhorse.schema_migration(version, description) VALUES (148, 'schema runner unreadable version');\nCOMMIT;"
           ]
         }
       ]
@@ -144,10 +144,10 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         },
         {
           "sql": "SELECT version FROM workhorse.protocol_version ORDER BY version",
@@ -161,9 +161,9 @@
           "sql": "SELECT count(*)::integer AS steps, min(version) AS first, max(version) AS last FROM workhorse.schema_migration",
           "rows": [
             {
-              "steps": 141,
+              "steps": 142,
               "first": 6,
-              "last": 146
+              "last": 147
             }
           ]
         }
@@ -175,14 +175,14 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -195,7 +195,7 @@
         },
         {
           "run": "install",
-          "error": "refusing to treat an existing non-v146 or mixed workhorse schema as a clean installation"
+          "error": "refusing to treat an existing non-v147 or mixed workhorse schema as a clean installation"
         },
         {
           "expectVersion": 139
@@ -208,14 +208,14 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "CREATE TABLE workhorse.lease (id integer)"
         },
         {
           "run": "install",
-          "error": "refusing to treat an existing non-v146 or mixed workhorse schema as a clean installation"
+          "error": "refusing to treat an existing non-v147 or mixed workhorse schema as a clean installation"
         },
         {
           "sql": "SELECT to_regclass('workhorse.lease') IS NOT NULL AS exists",
@@ -233,14 +233,14 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "DELETE FROM workhorse.schema_version"
         },
         {
           "run": "install",
-          "error": "refusing to treat an existing non-v146 or mixed workhorse schema as a clean installation"
+          "error": "refusing to treat an existing non-v147 or mixed workhorse schema as a clean installation"
         },
         {
           "sql": "SELECT count(*)::integer AS versions FROM workhorse.schema_version",
@@ -258,14 +258,14 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
-          "sql": "INSERT INTO workhorse.schema_version(version) VALUES (147)"
+          "sql": "INSERT INTO workhorse.schema_version(version) VALUES (148)"
         },
         {
           "run": "install",
-          "error": "refusing to treat an existing non-v146 or mixed workhorse schema as a clean installation"
+          "error": "refusing to treat an existing non-v147 or mixed workhorse schema as a clean installation"
         },
         {
           "sql": "SELECT count(*)::integer AS versions FROM workhorse.schema_version",
@@ -394,20 +394,20 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "run": "migrate",
-          "report": "Workhorse schema v146 is already current."
+          "report": "Workhorse schema v147 is already current."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         },
         {
           "sql": "SELECT count(*)::integer AS steps FROM workhorse.schema_migration",
           "rows": [
             {
-              "steps": 141
+              "steps": 142
             }
           ]
         }
@@ -419,7 +419,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "DELETE FROM workhorse.schema_version"
@@ -444,10 +444,10 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
-          "sql": "INSERT INTO workhorse.schema_version(version) VALUES (147)"
+          "sql": "INSERT INTO workhorse.schema_version(version) VALUES (148)"
         },
         {
           "run": "migrate",
@@ -469,7 +469,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "UPDATE workhorse.schema_version SET version = 5"
@@ -489,7 +489,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "UPDATE workhorse.schema_version SET version = -1"
@@ -509,17 +509,17 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
-          "sql": "UPDATE workhorse.schema_version SET version = 147"
+          "sql": "UPDATE workhorse.schema_version SET version = 148"
         },
         {
           "run": "migrate",
-          "error": "Workhorse schema version 147 is newer than runtime version 146"
+          "error": "Workhorse schema version 148 is newer than runtime version 147"
         },
         {
-          "expectVersion": 147
+          "expectVersion": 148
         }
       ]
     },
@@ -565,7 +565,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "ALTER TABLE workhorse.schema_version RENAME COLUMN version TO schema_runner_version"
@@ -579,7 +579,7 @@
           "sql": "SELECT schema_runner_version AS version FROM workhorse.schema_version",
           "rows": [
             {
-              "version": 146
+              "version": 147
             }
           ]
         }
@@ -591,7 +591,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "run": "migrate",
@@ -605,7 +605,7 @@
           "sql": "SELECT version FROM workhorse.schema_runner_version_store",
           "rows": [
             {
-              "version": 147
+              "version": 148
             }
           ]
         }
@@ -617,21 +617,21 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "run": "migrate",
           "plan": "extra-version-row",
-          "error": "Workhorse migration schema-runner-extra-version-row.sql finished at version null instead of 147"
+          "error": "Workhorse migration schema-runner-extra-version-row.sql finished at version null instead of 148"
         },
         {
           "sql": "SELECT version FROM workhorse.schema_version ORDER BY version",
           "rows": [
             {
-              "version": 147
+              "version": 148
             },
             {
-              "version": 151
+              "version": 152
             }
           ]
         }
@@ -659,10 +659,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v25 to v146."
+          "report": "Migrated Workhorse schema v25 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -688,10 +688,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v25 to v146."
+          "report": "Migrated Workhorse schema v25 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -717,10 +717,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v25 to v146."
+          "report": "Migrated Workhorse schema v25 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -746,10 +746,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v25 to v146."
+          "report": "Migrated Workhorse schema v25 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -762,10 +762,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v43 to v146."
+          "report": "Migrated Workhorse schema v43 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -778,10 +778,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v52 to v146."
+          "report": "Migrated Workhorse schema v52 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -794,10 +794,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v64 to v146."
+          "report": "Migrated Workhorse schema v64 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -810,10 +810,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v71 to v146."
+          "report": "Migrated Workhorse schema v71 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -826,10 +826,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v73 to v146."
+          "report": "Migrated Workhorse schema v73 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -842,10 +842,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v86 to v146."
+          "report": "Migrated Workhorse schema v86 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -858,10 +858,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v89 to v146."
+          "report": "Migrated Workhorse schema v89 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -874,10 +874,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v91 to v146."
+          "report": "Migrated Workhorse schema v91 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -890,10 +890,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v104 to v146."
+          "report": "Migrated Workhorse schema v104 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -906,10 +906,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v105 to v146."
+          "report": "Migrated Workhorse schema v105 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -922,10 +922,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v106 to v146."
+          "report": "Migrated Workhorse schema v106 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -938,10 +938,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v109 to v146."
+          "report": "Migrated Workhorse schema v109 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -954,10 +954,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v111 to v146."
+          "report": "Migrated Workhorse schema v111 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -970,10 +970,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v112 to v146."
+          "report": "Migrated Workhorse schema v112 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -986,10 +986,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v137 to v146."
+          "report": "Migrated Workhorse schema v137 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -1002,10 +1002,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v138 to v146."
+          "report": "Migrated Workhorse schema v138 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -1018,10 +1018,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v139 to v146."
+          "report": "Migrated Workhorse schema v139 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -1034,10 +1034,10 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v144 to v146."
+          "report": "Migrated Workhorse schema v144 to v147."
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         }
       ]
     },
@@ -1053,7 +1053,7 @@
         },
         {
           "run": "migrate",
-          "report": "Migrated Workhorse schema v109 to v146."
+          "report": "Migrated Workhorse schema v109 to v147."
         },
         {
           "sql": "SELECT queue_name FROM workhorse.task_outcome",
@@ -1071,7 +1071,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "hold": "gate",
@@ -1085,12 +1085,12 @@
             {
               "run": "migrate",
               "plan": "race",
-              "report": "Migrated Workhorse schema v146 to v148."
+              "report": "Migrated Workhorse schema v147 to v149."
             },
             {
               "run": "migrate",
               "plan": "race",
-              "report": "Migrated Workhorse schema v146 to v148."
+              "report": "Migrated Workhorse schema v147 to v149."
             }
           ],
           "releaseWhenWaiting": {
@@ -1099,10 +1099,10 @@
           }
         },
         {
-          "expectVersion": 148
+          "expectVersion": 149
         },
         {
-          "sql": "SELECT count(*)::integer AS steps, count(DISTINCT version)::integer AS versions FROM workhorse.schema_migration WHERE version > 146",
+          "sql": "SELECT count(*)::integer AS steps, count(DISTINCT version)::integer AS versions FROM workhorse.schema_migration WHERE version > 147",
           "rows": [
             {
               "steps": 2,
@@ -1118,7 +1118,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "hold": "blocker",
@@ -1132,7 +1132,7 @@
           "causeContains": "lock timeout"
         },
         {
-          "expectVersion": 146
+          "expectVersion": 147
         },
         {
           "sql": "SELECT count(*)::integer AS columns FROM pg_attribute WHERE attrelid = 'workhorse.protocol_version'::regclass AND attname = 'schema_runner_probe'",
@@ -1149,10 +1149,10 @@
           "run": "migrate",
           "plan": "lock-probe",
           "lockTimeoutMs": 250,
-          "report": "Migrated Workhorse schema v146 to v147."
+          "report": "Migrated Workhorse schema v147 to v148."
         },
         {
-          "expectVersion": 147
+          "expectVersion": 148
         },
         {
           "sql": "SELECT count(*)::integer AS columns FROM pg_attribute WHERE attrelid = 'workhorse.protocol_version'::regclass AND attname = 'schema_runner_probe'",
@@ -1170,7 +1170,7 @@
       "actions": [
         {
           "run": "install",
-          "report": "Installed Workhorse schema v146."
+          "report": "Installed Workhorse schema v147."
         },
         {
           "sql": "DROP INDEX workhorse.task_runtime_active_queue_shard_idx"

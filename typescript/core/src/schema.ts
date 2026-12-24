@@ -1055,6 +1055,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "start a worker-filtered task page from the worker",
     kind: "additive",
   },
+  {
+    fromVersion: 146,
+    toVersion: 147,
+    file: "0148-match-a-task-search-to-names-and-ids.sql",
+    description: "match a dashboard task search to names and task IDs",
+    kind: "additive",
+  },
 ];
 
 /**

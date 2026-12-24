@@ -506,9 +506,10 @@ groups of that state, also in a generic plan. Before schema version 69, one stat
 cases, and such a page could read every group.
 
 A `search` keeps each group whose `name` or `id::text` matches it with `ILIKE`, so the match
-ignores case. The search uses the rules of the task list search: `*` matches any text, and
+ignores case. `*` matches any text, and
 Workhorse escapes `%`, `_`, and `!` with `!`, so each of them matches only itself. The search
-matches text anywhere in the name or the ID. It applies together with `state`. A page with a
+matches text anywhere in the name or the ID. The [task list search](dashboard.md#task-search) has
+the same rules for a name, but it matches only the start of an ID. The group search applies together with `state`. A page with a
 search reads the groups newest first and filters each one, because no index covers `name`. The
 `task_groups` phase of `terminal_storage` deletes finished groups, so the table stays small. The
 function keeps its suffix, because its input and its result are jsonb, and a released reader

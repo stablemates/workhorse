@@ -958,14 +958,14 @@ The function is PL/pgSQL and composes its query. Thus it names the tasks that th
 reach before the runtime and outcome joins read a row. It selects the first scope that matches:
 
 1. A `tags` request adds a `task_scope` CTE that seeks `task_tags_gin_idx`.
-2. Otherwise, a `queue` or `taskType` request adds one that seeks `task_query_queue_created_idx` or
-   `task_query_type_created_idx`.
+2. Otherwise, a `queue`, `taskType`, or `search` request adds one that seeks
+   `task_query_queue_created_idx`, `task_query_type_created_idx`, or `task_query_pkey`.
 3. Otherwise, the function adds no scope, and `task_rows` reads `dashboard_task_v1` directly.
 
 The statement names the `filtered` CTE two times: in `candidate_ids` and in the exact-count branch
 of `total`. The branch stays in the statement also when the request asks for no count. Thus
 PostgreSQL materializes `filtered` for each request, and the `LIMIT` of `candidate_ids` cannot reach
-the filter. A request with no tag, queue, or task type therefore reads each task, also for its first
+the filter. A request with no tag, queue, task type, or search therefore reads each task, also for its first
 page. The SPA does not use this path: it reads the task list through `dashboard_tasks_cursor_v1`
 (see [Cursor task listing](#cursor-task-listing)). The read time bound of each host ends a read that
 takes too long (see [Read timeouts](#read-timeouts)). A script that calls `tasks` should name a
@@ -981,6 +981,54 @@ function returns the request's `tags` as `text[]`. An inline
 `ARRAY(SELECT jsonb_array_elements_text(...))` would not work. It is a subquery. The planner
 evaluates it once per execution and never folds it into the scan. The scan then could not reach
 `task_tags_gin_idx`.
+
+#### Task search
+
+The `search` input of `tasks` and `tasksCursor` finds tasks by queue name, task type, or task ID.
+`dashboard_task_search_internal_v1(p_search text)` changes the text into the values that it selects:
+
+- Each queue name and each task type that contains the text, without regard to case. `*` matches any
+  text. `%`, `_`, and `!` match only themselves.
+- The range of task IDs that start with the text. The text must be the start of a UUID in its
+  standard form, with hyphens. Case has no effect, and a `*` at the end is optional. A full UUID
+  selects one task.
+
+A text from the middle or the end of a task ID does not match. Only a scan of each task could
+answer it. Before schema 147, the search compared the text with each task, so a rare text could
+reach the read time bound on a large history.
+
+The function reads the names with one index seek for each distinct value, as the
+[facets](#facets) do. Each search pays this cost first, also a search for a common name. The function
+has no limit of 1,000 values, because a limit would hide tasks. Thus an installation with a very
+large number of distinct names has slower searches. The listing then seeks only the tasks of the
+matched names and the ID range. If the text selects nothing, the query contains the constant `false`
+and reads no task to find the page.
+
+For a common name and no `worker` filter, `tasksCursor` avoids a read of each matched task. For a
+`worker` filter, see [Query plan](#query-plan).
+
+1. It counts the matched tasks, up to 20,001. If 2,000 or fewer match, the query seeks them.
+2. Otherwise, it joins the newest 2,000 tasks in update order, after the cursor, to the search. If
+   they do not fill the page and more than 20,000 tasks match, it does the same with 50,000 tasks.
+3. If one of these reads fills the page, the search stays a filter on the walk in update order. That
+   walk stops early. Otherwise, the query seeks the matched tasks.
+
+The reads in step 2 apply each filter that the page applies.
+
+If more than 2,000 tasks match, the query also counts the tasks that remain after the cursor,
+without the filters. If fewer than 2,000 remain, the search stays a filter on the walk, because that
+walk is short. An example is the way back to the first page.
+
+With the priority order, a `queue` filter, or a
+`taskType` filter, the query always seeks the matched tasks.
+
+A search that matches many tasks can still be slow in these cases, because the query then reads each
+matched task before it orders them:
+
+- The newest tasks do not fill the page. This includes the way back to the first page when 2,000 or
+  more newer tasks do not pass a different filter.
+- The request uses the priority order.
+- The request also has a `queue` or `taskType` filter that selects many tasks.
 
 #### Enqueued event lookup
 
@@ -1016,9 +1064,10 @@ requests.
   can read both outcome indexes in order and stop after it finds one extra candidate.
 - Workhorse adds no update-time index to live rows, because heartbeats must keep HOT eligibility.
 - It reads the tag filter through `dashboard_tag_filter_v1` for the same reason `tasks` does.
-- A `queue` or `taskType` request adds a join to `dashboard_task_query_v1`. That projection's index
+- A `queue` or `taskType` request adds a join to `dashboard_task_query_v1`. A
+  [`search`](#task-search) request also adds it, unless the name is common and the newest tasks already fill the page. That projection's index
   then prunes before the ordering walk reads a task.
-- If the request has neither, the query omits the join to `dashboard_task_query_v1`.
+- If the request has none of them, the query omits the join to `dashboard_task_query_v1`.
 
 A `worker` filter compares the last worker of a task, which needs a history lookup for each task.
 Since schema 146, the function limits these lookups:
@@ -1029,6 +1078,9 @@ Since schema 146, the function limits these lookups:
    `attempt_history_worker_idx` gives the full-tier attempts. The fast tier has no index on the
    worker, so this step also reads the rows of `fast_task_runtime` and `fast_task_outcome`. It reads
    these sources through the dashboard views, so this step needs no new privilege.
+
+With a [search](#task-search), a name that matches more than 2,000 tasks stays a filter in both steps. A
+rarer name also joins its tasks in both steps.
 
 Priority order and `count: exact` start at step 2. The cost of step 2 increases with the number of
 retained attempts of the worker and with the number of fast-tier rows. `tasks` does not use these

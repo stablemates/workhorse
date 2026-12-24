@@ -409,7 +409,7 @@ export function TaskListingFilters({
         value={searchInput}
         onChange={(event) => setSearchInput(event.currentTarget.value)}
         leftSection={<MagnifyingGlass size={14} />}
-        placeholder="Search tasks. Use * as a wildcard."
+        placeholder="Type, queue, or start of ID"
         aria-label="Search tasks"
         style={{ flex: "1 1 220px" }}
       />

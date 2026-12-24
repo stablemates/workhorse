@@ -605,7 +605,7 @@ const taskGroupSearch = z
   .transform((value) => value?.replace(/^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g, "") || null);
 const taskGroupsInput = z.object({
   state: z.enum(dashboardTaskGroupStateFilters).default("all"),
-  /** Matches the name or the ID of a group, as the task search matches its fields. */
+  /** Matches a part of the name or of the ID of a group. The task search matches only the start of an ID. */
   search: taskGroupSearch,
   page: dashboardPage,
   pageSize: taskGroupPageSize,

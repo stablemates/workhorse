@@ -30,6 +30,9 @@ adds. Breaking changes are always listed with upgrade steps.
   Apply migration `0146-bound-filtered-claim-lookups.sql` to install the fix for all SDKs. The minimum schema stays at 143.
 - The dashboard task list could time out when its worker filter selected a worker with no recent task.
   Apply migration `0147-start-worker-task-pages-from-the-worker.sql` to install the fix for all dashboard hosts.
+- A search of the dashboard task list could reach the read time bound on a large history. The search now finds a task
+  by its type, its queue, its full ID, or the start of its ID, and existing indexes answer it. It no longer matches a text in the middle
+  or at the end of an ID. Apply migration `0148-match-a-task-search-to-names-and-ids.sql`.
 
 ## 1.5.0 — 2026-12-18
 
