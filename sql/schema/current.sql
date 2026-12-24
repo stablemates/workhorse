@@ -30578,6 +30578,8 @@ DECLARE
   v_cursor text := 'true';
   v_comparison text;
   v_scope text := '';
+  v_worker boolean := NULLIF(p_input->>'worker', '') IS NOT NULL;
+  v_window text := '';
   v_query text;
   v_result jsonb;
 BEGIN
@@ -30626,7 +30628,7 @@ WITH parameters AS NOT MATERIALIZED (
            COALESCE(NULLIF($1->>'sort', ''), 'updated') AS sort,
            COALESCE(($1->>'canCompleteHumanWait')::boolean, false)
              AS can_complete_human_wait
-  ), positions AS NOT MATERIALIZED (
+  ), __worker_scope__positions AS NOT MATERIALIZED (
     SELECT r.task_id, r.state, r.current_attempt, r.worker_id, r.wait_name, r.updated_at
       FROM workhorse.dashboard_task_runtime_v1 r
 __runtime_scope__
@@ -30634,6 +30636,7 @@ __runtime_scope__
     SELECT o.task_id, o.state, o.current_attempt, NULL::text, NULL::text, o.updated_at
       FROM workhorse.dashboard_task_outcome_v1 o
 __outcome_scope__
+__window__
   ), task_rows AS NOT MATERIALIZED (
     SELECT positions.task_id AS id, j.queue_name AS queue, j.task_type AS type, j.priority,
            positions.state, positions.current_attempt AS attempt, j.tags,
@@ -30807,6 +30810,48 @@ __outcome_scope__
     ), '[]'::jsonb)
   ) FROM parameters;
 $query$, '__cursor__', v_cursor), '__order__', v_order);
+  -- The last worker of a task needs a history lookup for each task. A worker with no recent task
+  -- would thus read all retained tasks. First, filter only the newest tasks of the selection. This
+  -- fills the page of a worker that runs now, and the update-time indexes give the tasks in order.
+  IF v_worker AND NOT v_priority AND COALESCE(p_input->>'count', 'none') <> 'exact' THEN
+    v_window := v_scope;
+    IF v_cursor <> 'true' THEN
+      v_window := v_window || $window$
+     WHERE (__scope_alias__.updated_at, __scope_task__)$window$ || v_comparison
+        || $window$(($1->'cursor'->>'updatedAt')::timestamptz, ($1->'cursor'->>'id')::uuid)$window$;
+    END IF;
+    EXECUTE replace(replace(replace(replace(v_query,
+        '__worker_scope__', ''),
+        '__runtime_scope__',
+          replace(replace(v_window, '__scope_task__', 'r.task_id'), '__scope_alias__', 'r')),
+        '__outcome_scope__',
+          replace(replace(v_window, '__scope_task__', 'o.task_id'), '__scope_alias__', 'o')),
+        '__window__',
+          CASE WHEN v_backwards THEN 'ORDER BY updated_at ASC, task_id ASC LIMIT 5000'
+               ELSE 'ORDER BY updated_at DESC, task_id DESC LIMIT 5000' END)
+      INTO v_result USING p_input, v_page_size;
+    -- A cursor in the read direction proves that the window filled the page. If there is none, the
+    -- window can have missed a task, so the read below starts from the worker.
+    IF v_result->>(CASE WHEN v_backwards THEN 'previousCursor' ELSE 'nextCursor' END) IS NOT NULL THEN
+      RETURN v_result;
+    END IF;
+  END IF;
+  -- Each task that the worker owns, or that it had in an attempt that history retains. The filter
+  -- of the listing then removes a task whose last worker is a different one. attempt_history has an
+  -- index on worker_id. The fast tier has none, so the views read the fast-tier rows. The statement
+  -- uses only dashboard views, so a role that reads only these views needs no new privilege.
+  IF v_worker THEN
+    v_scope := v_scope || $scope$
+      JOIN worker_scope ON worker_scope.task_id = __scope_task__$scope$;
+  END IF;
+  v_query := replace(v_query, '__worker_scope__', CASE WHEN v_worker THEN $scope$worker_scope AS MATERIALIZED (
+    SELECT task_id FROM workhorse.dashboard_attempt_history_v1 WHERE worker_id = $1->>'worker'
+    UNION SELECT task_id FROM workhorse.dashboard_task_runtime_v1 WHERE worker_id = $1->>'worker'
+    UNION SELECT task_id FROM workhorse.dashboard_checkpoint_permit_v1
+           WHERE worker_id = $1->>'worker'
+    UNION SELECT task_id FROM workhorse.dashboard_task_wait_v1 WHERE worker_id = $1->>'worker'
+  ), $scope$ ELSE '' END);
+  v_query := replace(v_query, '__window__', '');
   v_query := replace(v_query, '__runtime_scope__', replace(v_scope, '__scope_task__', 'r.task_id'));
   v_query := replace(v_query, '__outcome_scope__', replace(v_scope, '__scope_task__', 'o.task_id'));
   EXECUTE v_query INTO v_result USING p_input, v_page_size;
@@ -31317,7 +31362,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[145] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[146] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -32156,10 +32201,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (142, 'accept negative task priorities'),
   (143, 'add durable task compensation, checkpoint retries, task updates and termination'),
   (144, 'keep weighted budget waits separate from exhausted concurrency'),
-  (145, 'read the filtered claim window once before task lookups')
+  (145, 'read the filtered claim window once before task lookups'),
+  (146, 'start a worker-filtered task page from the worker')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (145) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (146) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

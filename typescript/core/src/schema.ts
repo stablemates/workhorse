@@ -1048,6 +1048,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "read the filtered claim window once before task lookups",
     kind: "additive",
   },
+  {
+    fromVersion: 145,
+    toVersion: 146,
+    file: "0147-start-worker-task-pages-from-the-worker.sql",
+    description: "start a worker-filtered task page from the worker",
+    kind: "additive",
+  },
 ];
 
 /**

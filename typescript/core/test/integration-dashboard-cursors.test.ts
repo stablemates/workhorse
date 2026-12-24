@@ -141,7 +141,10 @@ describe("dashboard cursor pages", () => {
       // This request names no queue and no task type, so the procedure joins no routing projection
       // and the walk stays on the update-time indexes.
       .replaceAll("__runtime_scope__", "")
-      .replaceAll("__outcome_scope__", "");
+      .replaceAll("__outcome_scope__", "")
+      // It names no worker, so the procedure adds no worker scope and no recent window.
+      .replaceAll("__worker_scope__", "")
+      .replaceAll("__window__", "");
     for (const position of [undefined, cursor.rows[0]!.cursor]) {
       const predicate = position
         ? "(updated_at, id) < (($1->'cursor'->>'updatedAt')::timestamptz, ($1->'cursor'->>'id')::uuid)"
