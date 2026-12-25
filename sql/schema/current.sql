@@ -25840,6 +25840,29 @@ AS $$
     ) accepted;
 $$;
 
+-- The values that one listing filter selects, or null when the request does not filter. A request
+-- names one value in the first key, several in the second, or both, and a task passes when it has any
+-- of them. The function is immutable, so the planner sees the array as a constant that an index can
+-- seek. A blank value selects nothing and does not count as a value.
+CREATE OR REPLACE FUNCTION workhorse.dashboard_filter_values_internal_v1(
+  p_input jsonb, p_one text, p_many text
+) RETURNS text[]
+LANGUAGE sql
+IMMUTABLE
+PARALLEL SAFE
+AS $$
+  SELECT NULLIF(ARRAY(
+    SELECT DISTINCT value.name FROM (
+      SELECT p_input->>p_one AS name
+      UNION ALL
+      SELECT jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(p_input->p_many) = 'array' THEN p_input->p_many ELSE '[]'::jsonb END)
+    ) value
+     WHERE value.name <> ''
+     ORDER BY value.name
+  ), '{}'::text[]);
+$$;
+
 -- What a task list search selects. The search matches a queue name or a task type that contains the
 -- text, and a task ID that is equal to the text or starts with it. The routing projection has one
 -- index seek for each distinct name, so the names are matched here and the caller seeks only the
@@ -25905,6 +25928,7 @@ DECLARE
   v_scope_from text := 'FROM workhorse.dashboard_task_v1 j';
   v_search record;
   v_search_scope text := '';
+  v_name_scope text;
   v_query text;
   v_result jsonb;
 BEGIN
@@ -25921,22 +25945,25 @@ BEGIN
            THEN 'query_row.task_id BETWEEN $4 AND $5' END);
     v_search_scope := ' AND (' || COALESCE(NULLIF(v_search_scope, ''), 'false') || ')';
   END IF;
+  -- One condition on the routing projection for the queues, the task types, and the search.
+  v_name_scope := CASE WHEN workhorse.dashboard_filter_values_internal_v1(p_input, 'queue', 'queues') IS NULL THEN ''
+      ELSE $scope$ AND query_row.queue_name = ANY(
+        workhorse.dashboard_filter_values_internal_v1($1, 'queue', 'queues'))$scope$ END
+    || CASE WHEN workhorse.dashboard_filter_values_internal_v1(p_input, 'taskType', 'taskTypes') IS NULL THEN ''
+      ELSE $scope$ AND query_row.task_type = ANY(
+        workhorse.dashboard_filter_values_internal_v1($1, 'taskType', 'taskTypes'))$scope$ END
+    || v_search_scope;
   IF cardinality(workhorse.dashboard_tag_filter_v1(p_input->'tags')) > 0 THEN
     v_scope := $scope$task_scope AS (
     SELECT j.id FROM workhorse.dashboard_task_v1 j
      WHERE j.tags && workhorse.dashboard_tag_filter_v1($1->'tags')
   ), $scope$;
-  ELSIF NULLIF(p_input->>'queue', '') IS NOT NULL
-     OR NULLIF(p_input->>'taskType', '') IS NOT NULL
-     OR v_search_scope <> '' THEN
+  ELSIF v_name_scope <> '' THEN
     v_scope := $scope$task_scope AS (
     SELECT query_row.task_id AS id FROM workhorse.dashboard_task_query_v1 query_row
-     WHERE (NULLIF($1->>'queue', '') IS NULL
-            OR query_row.queue_name = NULLIF($1->>'queue', ''))
-       AND (NULLIF($1->>'taskType', '') IS NULL
-            OR query_row.task_type = NULLIF($1->>'taskType', ''))__search_scope__
+     WHERE true__name_scope__
   ), $scope$;
-    v_scope := replace(v_scope, '__search_scope__', v_search_scope);
+    v_scope := replace(v_scope, '__name_scope__', v_name_scope);
   END IF;
   IF v_scope <> '' THEN
     v_scope_from := 'FROM task_scope
@@ -25945,9 +25972,9 @@ BEGIN
   v_query := replace(replace($query$
   WITH parameters AS (
     SELECT COALESCE(NULLIF($1->>'filter', ''), 'all') AS filter,
-           NULLIF($1->>'queue', '') AS queue_filter,
-           NULLIF($1->>'worker', '') AS worker_filter,
-           NULLIF($1->>'taskType', '') AS type_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'queue', 'queues') AS queue_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers') AS worker_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'taskType', 'taskTypes') AS type_filter,
            NULLIF($1->>'priority', '')::integer AS priority_filter,
            workhorse.dashboard_tag_filter_v1($1->'tags') AS tag_filter,
            NULLIF($1->>'search', '') AS search,
@@ -25992,7 +26019,7 @@ BEGIN
        WHEN 'canceled' THEN task_rows.state = 'canceled'
        ELSE true
      END
-       AND (parameters.queue_filter IS NULL OR task_rows.queue = parameters.queue_filter)
+       AND (parameters.queue_filter IS NULL OR task_rows.queue = ANY(parameters.queue_filter))
        AND (parameters.worker_filter IS NULL OR COALESCE(
          task_rows.current_worker_id,
          CASE WHEN task_rows.wait_name IS NOT NULL THEN (
@@ -26008,8 +26035,8 @@ BEGIN
             WHERE history.task_id = task_rows.id
             ORDER BY history.attempt DESC LIMIT 1
          )
-       ) = parameters.worker_filter)
-       AND (parameters.type_filter IS NULL OR task_rows.type = parameters.type_filter)
+       ) = ANY(parameters.worker_filter))
+       AND (parameters.type_filter IS NULL OR task_rows.type = ANY(parameters.type_filter))
        AND (parameters.priority_filter IS NULL OR task_rows.priority = parameters.priority_filter)
        AND (cardinality(parameters.tag_filter) = 0 OR task_rows.tags && parameters.tag_filter)
        AND (parameters.search IS NULL OR task_rows.queue = ANY($2) OR task_rows.type = ANY($3)
@@ -26085,9 +26112,12 @@ BEGIN
     'capturedAt', workhorse.dashboard_iso_v1(clock_timestamp()),
     'canCompleteHumanWait', parameters.can_complete_human_wait,
     'filter', parameters.filter,
-    'queue', parameters.queue_filter,
-    'worker', parameters.worker_filter,
-    'taskType', parameters.type_filter,
+    'queue', NULLIF($1->>'queue', ''),
+    'queues', COALESCE(to_jsonb(parameters.queue_filter), '[]'::jsonb),
+    'worker', NULLIF($1->>'worker', ''),
+    'workers', COALESCE(to_jsonb(parameters.worker_filter), '[]'::jsonb),
+    'taskType', NULLIF($1->>'taskType', ''),
+    'taskTypes', COALESCE(to_jsonb(parameters.type_filter), '[]'::jsonb),
     'priority', parameters.priority_filter,
     'sort', parameters.sort,
     'tags', to_jsonb(parameters.tag_filter),
@@ -26153,7 +26183,8 @@ DECLARE
   v_period text := COALESCE(NULLIF(p_input->>'period', ''), '1h');
   v_group_by text := COALESCE(NULLIF(p_input->>'groupBy', ''), 'task');
   v_filter text := COALESCE(NULLIF(p_input->>'filter', ''), 'all');
-  v_needs_worker boolean := v_group_by = 'worker' OR NULLIF(p_input->>'worker', '') IS NOT NULL;
+  v_needs_worker boolean := v_group_by = 'worker'
+    OR workhorse.dashboard_filter_values_internal_v1(p_input, 'worker', 'workers') IS NOT NULL;
   v_start timestamptz := v_captured_at - make_interval(secs => CASE v_period
     WHEN '15m' THEN 900 WHEN '1h' THEN 3600 WHEN '6h' THEN 21600
     WHEN '24h' THEN 86400 WHEN '7d' THEN 604800 END);
@@ -26163,6 +26194,8 @@ DECLARE
            THEN p_input->'tags' ELSE '[]'::jsonb END
     )
   );
+  v_queues text[] := workhorse.dashboard_filter_values_internal_v1(p_input, 'queue', 'queues');
+  v_workers text[] := workhorse.dashboard_filter_values_internal_v1(p_input, 'worker', 'workers');
   v_result jsonb;
 BEGIN
   WITH windowed AS NOT MATERIALIZED (
@@ -26171,8 +26204,8 @@ BEGIN
            v_period AS period,
            v_group_by AS group_by,
            v_tags AS tags,
-           NULLIF(p_input->>'queue', '') AS queue_filter,
-           NULLIF(p_input->>'worker', '') AS worker_filter,
+           v_queues AS queue_filter,
+           v_workers AS worker_filter,
            CASE v_period
              WHEN '15m' THEN 30 WHEN '1h' THEN 120 WHEN '6h' THEN 600
              WHEN '24h' THEN 3600 WHEN '7d' THEN 21600
@@ -26223,7 +26256,7 @@ BEGIN
     SELECT candidate.*
       FROM candidate
       CROSS JOIN windowed
-     WHERE (windowed.queue_filter IS NULL OR candidate.queue_name = windowed.queue_filter)
+     WHERE (windowed.queue_filter IS NULL OR candidate.queue_name = ANY(windowed.queue_filter))
        AND (cardinality(windowed.tags) = 0 OR EXISTS (
          SELECT 1 FROM workhorse.dashboard_task_v1 identity
           WHERE identity.id = candidate.task_id AND identity.tags && windowed.tags
@@ -26297,7 +26330,7 @@ BEGIN
            END AS group_key,
            count(*)::integer AS count
       FROM worker_tasks CROSS JOIN windowed
-     WHERE windowed.worker_filter IS NULL OR worker_tasks.worker_id = windowed.worker_filter
+     WHERE windowed.worker_filter IS NULL OR worker_tasks.worker_id = ANY(windowed.worker_filter)
      GROUP BY 1, 2
   ), buckets AS (
     SELECT generate_series(
@@ -26406,9 +26439,9 @@ BEGIN
              COALESCE(NULLIF(p_input->>'pageSize', '')::integer, 50) AS page_size,
              COALESCE(NULLIF(p_input->>'count', ''), 'none') AS count_mode,
              COALESCE(NULLIF(p_input->>'kind', ''), 'all') AS kind,
-             NULLIF(p_input->>'queue', '') AS queue_filter,
-             NULLIF(p_input->>'taskType', '') AS type_filter,
-             NULLIF(p_input->>'worker', '') AS worker_filter,
+             workhorse.dashboard_filter_values_internal_v1(p_input, 'queue', 'queues') AS queue_filter,
+             workhorse.dashboard_filter_values_internal_v1(p_input, 'taskType', 'taskTypes') AS type_filter,
+             workhorse.dashboard_filter_values_internal_v1(p_input, 'worker', 'workers') AS worker_filter,
              NULLIF(trim(p_input->>'search'), '') AS search_filter,
              CASE WHEN jsonb_typeof(p_input->'types') = 'array'
                   THEN ARRAY(SELECT jsonb_array_elements_text(p_input->'types'))
@@ -26433,7 +26466,7 @@ BEGIN
          AND event.occurred_at >= parameters.range_start
          AND event.occurred_at < parameters.range_end
          AND (parameters.task_id IS NULL OR event.task_id = parameters.task_id)
-         AND (parameters.worker_filter IS NULL OR event.resolved_worker_id = parameters.worker_filter)
+         AND (parameters.worker_filter IS NULL OR event.resolved_worker_id = ANY(parameters.worker_filter))
          AND (parameters.search_filter IS NULL
            OR strpos(lower(concat_ws(' ', event.task_id::text, event.event_type, event.resolved_worker_id, workhorse.dashboard_details_without_stack_v1(event.details, parameters.redact_error_stacks)::text)), lower(parameters.search_filter)) > 0
            OR EXISTS (SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = event.task_id
@@ -26442,8 +26475,8 @@ BEGIN
               OR event.event_type = ANY (parameters.event_types))
          AND ((parameters.queue_filter IS NULL AND parameters.type_filter IS NULL) OR EXISTS (
            SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = event.task_id
-             AND (parameters.queue_filter IS NULL OR task.queue_name = parameters.queue_filter)
-             AND (parameters.type_filter IS NULL OR task.task_type = parameters.type_filter)
+             AND (parameters.queue_filter IS NULL OR task.queue_name = ANY(parameters.queue_filter))
+             AND (parameters.type_filter IS NULL OR task.task_type = ANY(parameters.type_filter))
          ))
        ORDER BY event.occurred_at DESC, event.event_id DESC
        LIMIT (SELECT page * page_size + 1 FROM parameters)
@@ -26457,7 +26490,7 @@ BEGIN
          AND history.occurred_at >= parameters.range_start
          AND history.occurred_at < parameters.range_end
          AND (parameters.task_id IS NULL OR history.task_id = parameters.task_id)
-         AND (parameters.worker_filter IS NULL OR history.worker_id = parameters.worker_filter)
+         AND (parameters.worker_filter IS NULL OR history.worker_id = ANY(parameters.worker_filter))
          AND (parameters.search_filter IS NULL
            OR strpos(lower(concat_ws(' ', history.task_id::text, history.outcome, history.worker_id, history.error->>'message')), lower(parameters.search_filter)) > 0
            OR EXISTS (SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = history.task_id
@@ -26466,8 +26499,8 @@ BEGIN
               OR history.outcome = ANY (parameters.event_types))
          AND ((parameters.queue_filter IS NULL AND parameters.type_filter IS NULL) OR EXISTS (
            SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = history.task_id
-             AND (parameters.queue_filter IS NULL OR task.queue_name = parameters.queue_filter)
-             AND (parameters.type_filter IS NULL OR task.task_type = parameters.type_filter)
+             AND (parameters.queue_filter IS NULL OR task.queue_name = ANY(parameters.queue_filter))
+             AND (parameters.type_filter IS NULL OR task.task_type = ANY(parameters.type_filter))
          ))
        ORDER BY history.occurred_at DESC, history.attempt_id DESC
        LIMIT (SELECT page * page_size + 1 FROM parameters)
@@ -26495,7 +26528,7 @@ BEGIN
            AND event.occurred_at >= parameters.range_start
            AND event.occurred_at < parameters.range_end
            AND (parameters.task_id IS NULL OR event.task_id = parameters.task_id)
-           AND (parameters.worker_filter IS NULL OR event.resolved_worker_id = parameters.worker_filter)
+           AND (parameters.worker_filter IS NULL OR event.resolved_worker_id = ANY(parameters.worker_filter))
            AND (parameters.search_filter IS NULL
              OR strpos(lower(concat_ws(' ', event.task_id::text, event.event_type, event.resolved_worker_id, workhorse.dashboard_details_without_stack_v1(event.details, parameters.redact_error_stacks)::text)), lower(parameters.search_filter)) > 0
              OR EXISTS (SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = event.task_id
@@ -26504,8 +26537,8 @@ BEGIN
                 OR event.event_type = ANY (parameters.event_types))
            AND ((parameters.queue_filter IS NULL AND parameters.type_filter IS NULL) OR EXISTS (
              SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = event.task_id
-               AND (parameters.queue_filter IS NULL OR task.queue_name = parameters.queue_filter)
-               AND (parameters.type_filter IS NULL OR task.task_type = parameters.type_filter)
+               AND (parameters.queue_filter IS NULL OR task.queue_name = ANY(parameters.queue_filter))
+               AND (parameters.type_filter IS NULL OR task.task_type = ANY(parameters.type_filter))
            ))
         UNION ALL
         SELECT history.attempt_id
@@ -26514,7 +26547,7 @@ BEGIN
            AND history.occurred_at >= parameters.range_start
            AND history.occurred_at < parameters.range_end
            AND (parameters.task_id IS NULL OR history.task_id = parameters.task_id)
-           AND (parameters.worker_filter IS NULL OR history.worker_id = parameters.worker_filter)
+           AND (parameters.worker_filter IS NULL OR history.worker_id = ANY(parameters.worker_filter))
            AND (parameters.search_filter IS NULL
              OR strpos(lower(concat_ws(' ', history.task_id::text, history.outcome, history.worker_id, history.error->>'message')), lower(parameters.search_filter)) > 0
              OR EXISTS (SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = history.task_id
@@ -26523,8 +26556,8 @@ BEGIN
                 OR history.outcome = ANY (parameters.event_types))
            AND ((parameters.queue_filter IS NULL AND parameters.type_filter IS NULL) OR EXISTS (
              SELECT 1 FROM workhorse.dashboard_task_v1 task WHERE task.id = history.task_id
-               AND (parameters.queue_filter IS NULL OR task.queue_name = parameters.queue_filter)
-               AND (parameters.type_filter IS NULL OR task.task_type = parameters.type_filter)
+               AND (parameters.queue_filter IS NULL OR task.queue_name = ANY(parameters.queue_filter))
+               AND (parameters.type_filter IS NULL OR task.task_type = ANY(parameters.type_filter))
            ))
       ) records
        WHERE (SELECT count_mode FROM parameters) = 'exact'
@@ -26535,6 +26568,9 @@ BEGIN
       'rangeStart', workhorse.dashboard_iso_v1(parameters.range_start),
       'rangeEnd', workhorse.dashboard_iso_v1(parameters.range_end),
       'page', parameters.page, 'pageSize', parameters.page_size,
+      'queues', COALESCE(to_jsonb(parameters.queue_filter), '[]'::jsonb),
+      'workers', COALESCE(to_jsonb(parameters.worker_filter), '[]'::jsonb),
+      'taskTypes', COALESCE(to_jsonb(parameters.type_filter), '[]'::jsonb),
       'count', parameters.count_mode,
       'hasMore', (SELECT count(*) FROM candidates) > parameters.page * parameters.page_size,
       'total', CASE WHEN parameters.count_mode = 'exact' THEN (SELECT count FROM total)
@@ -26848,6 +26884,91 @@ BEGIN
 END;
 $$;
 
+-- One menu of matching filter values: at most 50 values that contain the text, in name order. A menu
+-- asks again for each text, so each source is bounded. The names of queues, task types, and full-tier
+-- workers cost one index seek for each distinct value. The scan stops at 51 matches or after the
+-- first 10,000 names. has_more is true when a scan can have missed a match. The fast
+-- tier has no index on the worker, so the list reads its active tasks and its newest 10,000 outcomes.
+-- The tag list reads the newest 10,000 tasks.
+CREATE OR REPLACE FUNCTION workhorse.dashboard_facet_search_internal_v1(
+  p_facet text, p_search text, p_configured_workers jsonb
+) RETURNS TABLE (names text[], has_more boolean)
+LANGUAGE plpgsql
+STABLE
+SET jit = off
+AS $$
+DECLARE
+  v_search text := lower(btrim(p_search));
+  v_scanned constant integer := 10000;
+BEGIN
+  IF p_facet = 'queues' THEN
+    WITH RECURSIVE name_scan AS (
+      SELECT (SELECT min(query_row.queue_name) FROM workhorse.dashboard_task_query_v1 query_row) AS value,
+             1 AS place
+      UNION ALL
+      SELECT (SELECT min(query_row.queue_name) FROM workhorse.dashboard_task_query_v1 query_row
+               WHERE query_row.queue_name > name_scan.value), name_scan.place + 1
+        FROM name_scan WHERE name_scan.value IS NOT NULL AND name_scan.place < v_scanned
+    ), queue_values AS (
+      (SELECT value FROM name_scan WHERE strpos(lower(value), v_search) > 0 LIMIT 51)
+      UNION SELECT queue_name FROM workhorse.dashboard_queue_control_v1
+    )
+    SELECT array_agg(value ORDER BY value),
+           CASE WHEN count(*) > 50 THEN true ELSE (SELECT max(place) = v_scanned FROM name_scan) END
+      INTO names, has_more
+      FROM (SELECT value FROM queue_values WHERE strpos(lower(value), v_search) > 0 ORDER BY value LIMIT 51) matched;
+  ELSIF p_facet = 'taskTypes' THEN
+    WITH RECURSIVE name_scan AS (
+      SELECT (SELECT min(query_row.task_type) FROM workhorse.dashboard_task_query_v1 query_row) AS value,
+             1 AS place
+      UNION ALL
+      SELECT (SELECT min(query_row.task_type) FROM workhorse.dashboard_task_query_v1 query_row
+               WHERE query_row.task_type > name_scan.value), name_scan.place + 1
+        FROM name_scan WHERE name_scan.value IS NOT NULL AND name_scan.place < v_scanned
+    )
+    SELECT array_agg(value ORDER BY value),
+           CASE WHEN count(*) > 50 THEN true ELSE (SELECT max(place) = v_scanned FROM name_scan) END
+      INTO names, has_more
+      FROM (SELECT value FROM name_scan WHERE strpos(lower(value), v_search) > 0 LIMIT 51) matched;
+  ELSIF p_facet = 'workers' THEN
+    WITH RECURSIVE history_scan AS (
+      SELECT (SELECT min(worker_id) FROM workhorse.attempt_history) AS value, 1 AS place
+      UNION ALL
+      SELECT (SELECT min(history.worker_id) FROM workhorse.attempt_history history
+               WHERE history.worker_id > history_scan.value), history_scan.place + 1
+        FROM history_scan WHERE history_scan.value IS NOT NULL AND history_scan.place < v_scanned
+    ), worker_values AS (
+      SELECT jsonb_array_elements_text(
+               CASE WHEN jsonb_typeof(p_configured_workers) = 'array'
+                    THEN p_configured_workers ELSE '[]'::jsonb END) AS value
+      UNION SELECT worker_id FROM workhorse.dashboard_worker_registry_v1
+      UNION SELECT worker_id FROM workhorse.task_runtime WHERE state = 'active'
+      UNION SELECT worker_id FROM workhorse.fast_task_runtime WHERE state = 'active'
+      UNION SELECT newest.worker_id FROM (
+        SELECT worker_id FROM workhorse.fast_task_outcome ORDER BY finished_at DESC LIMIT 10000
+      ) newest
+      UNION (SELECT value FROM history_scan WHERE strpos(lower(value), v_search) > 0 LIMIT 51)
+    )
+    SELECT array_agg(value ORDER BY value),
+           CASE WHEN count(*) > 50 THEN true ELSE (SELECT max(place) = v_scanned FROM history_scan) END
+      INTO names, has_more
+      FROM (SELECT value FROM worker_values WHERE strpos(lower(value), v_search) > 0 ORDER BY value LIMIT 51) matched;
+  ELSIF p_facet = 'tags' THEN
+    SELECT array_agg(value ORDER BY value) INTO names
+      FROM (
+        SELECT DISTINCT tag.value FROM (
+          SELECT tags FROM workhorse.dashboard_task_v1 ORDER BY created_at DESC, id DESC LIMIT 10000
+        ) newest CROSS JOIN LATERAL unnest(newest.tags) AS tag(value)
+         WHERE strpos(lower(tag.value), v_search) > 0
+         ORDER BY tag.value LIMIT 51
+      ) matched;
+  END IF;
+  has_more := COALESCE(has_more, false) OR COALESCE(cardinality(names), 0) > 50;
+  names := COALESCE(names[1:50], '{}');
+  RETURN NEXT;
+END;
+$$;
+
 -- Filter options for the task listing. Each list costs one index seek per distinct value rather
 -- than a pass over every task or every retained attempt: each scan asks its index for the smallest
 -- value above the one before it and stops when there is none.
@@ -26862,7 +26983,23 @@ DECLARE
   v_workers jsonb := '[]'::jsonb;
   v_task_types jsonb := '[]'::jsonb;
   v_tags jsonb := '[]'::jsonb;
+  v_matches jsonb;
 BEGIN
+  -- A menu that sends a text gets the matching values only. A request without a text keeps the
+  -- complete lists.
+  IF jsonb_typeof(p_input->'search') = 'string' THEN
+    SELECT jsonb_object_agg(facet.name, to_jsonb(matched.names))
+           || jsonb_build_object('hasMore', bool_or(matched.has_more))
+      INTO v_matches
+      FROM unnest(ARRAY['queues', 'workers', 'taskTypes', 'tags']) AS facet(name)
+      -- A null name reads nothing. A join condition is not enough: PostgreSQL checks it after the call.
+      CROSS JOIN LATERAL workhorse.dashboard_facet_search_internal_v1(
+        CASE WHEN v_facet IS NULL OR v_facet = facet.name THEN facet.name END,
+        p_input->>'search', p_input->'configuredWorkers'
+      ) matched;
+    RETURN v_matches;
+  END IF;
+
   IF v_facet IS NULL OR v_facet = 'queues' THEN
     WITH RECURSIVE queue_scan AS (
       SELECT (SELECT min(queue_name) FROM workhorse.dashboard_task_query_v1) AS value
@@ -30637,10 +30774,11 @@ DECLARE
   v_cursor text := 'true';
   v_comparison text;
   v_scope text := '';
-  v_worker boolean := NULLIF(p_input->>'worker', '') IS NOT NULL;
+  v_worker boolean := workhorse.dashboard_filter_values_internal_v1(p_input, 'worker', 'workers') IS NOT NULL;
   v_window text := '';
   v_search record;
   v_search_scope text := '';
+  v_name_scope text;
   v_walk boolean := false;
   v_matches integer;
   v_probe_size integer;
@@ -30664,6 +30802,14 @@ BEGIN
            THEN 'query_row.task_id BETWEEN $5 AND $6' END);
     v_search_scope := ' AND (' || COALESCE(NULLIF(v_search_scope, ''), 'false') || ')';
   END IF;
+  -- One condition on the routing projection for the queues, the task types, and the search.
+  v_name_scope := CASE WHEN workhorse.dashboard_filter_values_internal_v1(p_input, 'queue', 'queues') IS NULL THEN ''
+      ELSE $scope$ AND query_row.queue_name = ANY(
+        workhorse.dashboard_filter_values_internal_v1($1, 'queue', 'queues'))$scope$ END
+    || CASE WHEN workhorse.dashboard_filter_values_internal_v1(p_input, 'taskType', 'taskTypes') IS NULL THEN ''
+      ELSE $scope$ AND query_row.task_type = ANY(
+        workhorse.dashboard_filter_values_internal_v1($1, 'taskType', 'taskTypes'))$scope$ END
+    || v_search_scope;
   v_order := CASE WHEN v_priority THEN 'priority ' || CASE WHEN v_backwards THEN 'ASC, ' ELSE 'DESC, ' END ELSE '' END
     || CASE WHEN v_backwards THEN 'updated_at ASC, id ASC' ELSE 'updated_at DESC, id DESC' END;
   v_comparison := CASE WHEN v_backwards THEN ' > ' ELSE ' < ' END;
@@ -30680,9 +30826,9 @@ WITH parameters AS NOT MATERIALIZED (
            ($1->'cursor'->>'updatedAt')::timestamptz AS cursor_updated_at,
            ($1->'cursor'->>'priority')::integer AS cursor_priority,
            COALESCE(NULLIF($1->>'filter', ''), 'all') AS filter,
-           NULLIF($1->>'queue', '') AS queue_filter,
-           NULLIF($1->>'worker', '') AS worker_filter,
-           NULLIF($1->>'taskType', '') AS type_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'queue', 'queues') AS queue_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers') AS worker_filter,
+           workhorse.dashboard_filter_values_internal_v1($1, 'taskType', 'taskTypes') AS type_filter,
            NULLIF($1->>'priority', '')::integer AS priority_filter,
            workhorse.dashboard_tag_filter_v1($1->'tags') AS tag_filter,
            NULLIF($1->>'search', '') AS search,
@@ -30726,7 +30872,7 @@ __window__
        WHEN 'canceled' THEN task_rows.state = 'canceled'
        ELSE true
      END
-       AND (parameters.queue_filter IS NULL OR task_rows.queue = parameters.queue_filter)
+       AND (parameters.queue_filter IS NULL OR task_rows.queue = ANY(parameters.queue_filter))
        AND (parameters.worker_filter IS NULL OR COALESCE(
          task_rows.current_worker_id,
          CASE WHEN task_rows.wait_name IS NOT NULL THEN (
@@ -30742,8 +30888,8 @@ __window__
             WHERE history.task_id = task_rows.id
             ORDER BY history.attempt DESC LIMIT 1
          )
-       ) = parameters.worker_filter)
-       AND (parameters.type_filter IS NULL OR task_rows.type = parameters.type_filter)
+       ) = ANY(parameters.worker_filter))
+       AND (parameters.type_filter IS NULL OR task_rows.type = ANY(parameters.type_filter))
        AND (parameters.priority_filter IS NULL OR task_rows.priority = parameters.priority_filter)
        AND (cardinality(parameters.tag_filter) = 0 OR task_rows.tags && parameters.tag_filter)__search_filter__
   ), candidates AS MATERIALIZED (
@@ -30812,9 +30958,12 @@ __window__
     'capturedAt', workhorse.dashboard_iso_v1(clock_timestamp()),
     'canCompleteHumanWait', parameters.can_complete_human_wait,
     'filter', parameters.filter,
-    'queue', parameters.queue_filter,
-    'worker', parameters.worker_filter,
-    'taskType', parameters.type_filter,
+    'queue', NULLIF($1->>'queue', ''),
+    'queues', COALESCE(to_jsonb(parameters.queue_filter), '[]'::jsonb),
+    'worker', NULLIF($1->>'worker', ''),
+    'workers', COALESCE(to_jsonb(parameters.worker_filter), '[]'::jsonb),
+    'taskType', NULLIF($1->>'taskType', ''),
+    'taskTypes', COALESCE(to_jsonb(parameters.type_filter), '[]'::jsonb),
     'priority', parameters.priority_filter,
     'sort', parameters.sort,
     'tags', to_jsonb(parameters.tag_filter),
@@ -30869,17 +31018,16 @@ __window__
     ), '[]'::jsonb)
   ) FROM parameters;
 $query$, '__cursor__', v_cursor), '__order__', v_order);
-  -- The scope join reads each task that the search selects before it orders them. That is best for a
+  -- The scope join reads each task that the names select before it orders them. That is best for a
   -- rare name and worst for a common one. If more than 2,000 tasks match, a probe reads the newest
   -- 2,000 tasks in update order. If they do not fill the page and more than 20,000 tasks match, it
-  -- reads the newest 50,000. If one of these reads fills the page, the search stays a filter on the
+  -- reads the newest 50,000. If one of these reads fills the page, the names stay filters on the
   -- ordering walk, which then stops early. The probe is the start of the page query, so it applies
   -- each filter that the page applies. The priority order keeps the scope join, because its walk
-  -- reads each task. A queue or task-type filter keeps its own scope join.
-  IF v_search_scope NOT IN ('', ' AND (false)') AND (v_worker OR NOT v_priority)
-     AND NULLIF(p_input->>'queue', '') IS NULL AND NULLIF(p_input->>'taskType', '') IS NULL THEN
+  -- reads each task.
+  IF v_name_scope <> '' AND v_search_scope <> ' AND (false)' AND (v_worker OR NOT v_priority) THEN
     EXECUTE 'SELECT count(*) FROM (SELECT 1 FROM workhorse.dashboard_task_query_v1 query_row'
-      || ' WHERE true' || v_search_scope || ' LIMIT 20001) matched'
+      || ' WHERE true' || v_name_scope || ' LIMIT 20001) matched'
       INTO v_matches USING p_input, v_page_size,
         v_search.queue_names, v_search.task_types, v_search.id_from, v_search.id_to;
     v_search_filter := replace(replace(replace(v_search_scope,
@@ -30905,8 +31053,9 @@ $probe$, '__cursor__', v_cursor), '__order__', v_order), '__state__',
       '__runtime_scope__', ''), '__outcome_scope__', ''), '__worker_scope__', ''), '__window__', ''),
       '__search_filter__', v_search_filter);
     -- A worker filter has its own bounded reads below. They start from the newest tasks and then from
-    -- the tasks of the worker, so only a rare name also joins its tasks.
-    v_walk := v_worker AND v_matches > 2000;
+    -- the tasks of the worker. A queue or a task type joins its tasks there, because a worker can have
+    -- many tasks and none of them recent in that queue. A common search alone stays a filter.
+    v_walk := v_worker AND v_matches > 2000 AND v_name_scope = v_search_scope;
     -- If fewer than 2,000 tasks remain after the cursor, the walk is short even when it does not fill
     -- the page, for example on the way back to the first page. The count ignores the filters: a rare
     -- state must not look like a short walk.
@@ -30930,18 +31079,14 @@ $probe$, '__cursor__', v_cursor), '__order__', v_order), '__state__',
     END LOOP;
   END IF;
   -- A queue filter, a task-type filter, or a search joins the routing projection so its index prunes
-  -- before the ordering walk reads a task. Absent all three, no join enters the query and the walk
+  -- before the ordering walk reads a task, unless the probe chose the walk. Absent all three, no join enters the query and the walk
   -- stays on the update-time indexes, which already return the page in order.
-  IF NULLIF(p_input->>'queue', '') IS NOT NULL OR NULLIF(p_input->>'taskType', '') IS NOT NULL
-     OR (v_search_scope <> '' AND NOT v_walk) THEN
+  IF v_name_scope <> '' AND NOT v_walk THEN
     v_scope := $scope$      JOIN (
         SELECT query_row.task_id FROM workhorse.dashboard_task_query_v1 query_row
-         WHERE (NULLIF($1->>'queue', '') IS NULL
-                OR query_row.queue_name = NULLIF($1->>'queue', ''))
-           AND (NULLIF($1->>'taskType', '') IS NULL
-                OR query_row.task_type = NULLIF($1->>'taskType', ''))__search_scope__
+         WHERE true__name_scope__
       ) task_scope ON task_scope.task_id = __scope_task__$scope$;
-    v_scope := replace(v_scope, '__search_scope__', v_search_scope);
+    v_scope := replace(v_scope, '__name_scope__', v_name_scope);
   END IF;
   v_query := replace(v_query, '__search_filter__', CASE WHEN v_walk THEN v_search_filter ELSE '' END);
   -- The last worker of a task needs a history lookup for each task. A worker with no recent task
@@ -30980,11 +31125,14 @@ $probe$, '__cursor__', v_cursor), '__order__', v_order), '__state__',
       JOIN worker_scope ON worker_scope.task_id = __scope_task__$scope$;
   END IF;
   v_query := replace(v_query, '__worker_scope__', CASE WHEN v_worker THEN $scope$worker_scope AS MATERIALIZED (
-    SELECT task_id FROM workhorse.dashboard_attempt_history_v1 WHERE worker_id = $1->>'worker'
-    UNION SELECT task_id FROM workhorse.dashboard_task_runtime_v1 WHERE worker_id = $1->>'worker'
+    SELECT task_id FROM workhorse.dashboard_attempt_history_v1
+     WHERE worker_id = ANY(workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers'))
+    UNION SELECT task_id FROM workhorse.dashboard_task_runtime_v1
+     WHERE worker_id = ANY(workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers'))
     UNION SELECT task_id FROM workhorse.dashboard_checkpoint_permit_v1
-           WHERE worker_id = $1->>'worker'
-    UNION SELECT task_id FROM workhorse.dashboard_task_wait_v1 WHERE worker_id = $1->>'worker'
+     WHERE worker_id = ANY(workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers'))
+    UNION SELECT task_id FROM workhorse.dashboard_task_wait_v1
+     WHERE worker_id = ANY(workhorse.dashboard_filter_values_internal_v1($1, 'worker', 'workers'))
   ), $scope$ ELSE '' END);
   v_query := replace(v_query, '__window__', '');
   v_query := replace(v_query, '__runtime_scope__', replace(v_scope, '__scope_task__', 'r.task_id'));
@@ -31498,7 +31646,7 @@ BEGIN
     status := 'already_forked';
   ELSIF v_source.tier = 'fast' THEN
     status := 'fast_queue';
-  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[147] THEN
+  ELSIF ARRAY(SELECT version FROM workhorse.schema_version) <> ARRAY[148] THEN
     status := 'unsupported_schema';
   ELSIF v_source.fork_history_tracked IS NOT TRUE OR v_source.current_attempt <> 1
      OR EXISTS (SELECT FROM workhorse.pending_child_cancellation WHERE child_task_id = p_source_task_id)
@@ -32339,10 +32487,11 @@ INSERT INTO workhorse.schema_migration(version, description) VALUES
   (144, 'keep weighted budget waits separate from exhausted concurrency'),
   (145, 'read the filtered claim window once before task lookups'),
   (146, 'start a worker-filtered task page from the worker'),
-  (147, 'match a dashboard task search to names and task IDs')
+  (147, 'match a dashboard task search to names and task IDs'),
+  (148, 'select several values in a dashboard filter and search its menu')
 ON CONFLICT DO NOTHING;
 
-INSERT INTO workhorse.schema_version(version) VALUES (147) ON CONFLICT DO NOTHING;
+INSERT INTO workhorse.schema_version(version) VALUES (148) ON CONFLICT DO NOTHING;
 
 INSERT INTO workhorse.protocol_version(version) VALUES (5) ON CONFLICT DO NOTHING;
 SELECT workhorse.create_history_day_v1(

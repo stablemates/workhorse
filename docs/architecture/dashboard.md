@@ -982,6 +982,35 @@ function returns the request's `tags` as `text[]`. An inline
 evaluates it once per execution and never folds it into the scan. The scan then could not reach
 `task_tags_gin_idx`.
 
+#### Filters with several values
+
+The queue, worker, and task type filters of `tasks`, `tasksCursor`, and `events` accept several
+values. A task passes a filter when it has any of its values, and it must pass each filter.
+`activity` accepts several queues and workers.
+
+| Filter    | One value  | Several values |
+| --------- | ---------- | -------------- |
+| Queue     | `queue`    | `queues`       |
+| Worker    | `worker`   | `workers`      |
+| Task type | `taskType` | `taskTypes`    |
+
+- Each plural key accepts at most 20 values (`dashboardFilterValuesMax`) of 1 through 200
+  characters. An empty array does not filter. The backends do not trim these values.
+- If a request has both keys of a filter, `dashboard_filter_values_internal_v1` combines their values.
+- The answers of `tasks`, `tasksCursor`, and `events` repeat the values that they applied in
+  `queues`, `workers`, and `taskTypes`.
+
+A schema before version 148 ignores the plural keys and omits these answer fields. Thus the SPA sends
+one value in the single key, which each supported schema applies. If the SPA sent several values and
+the answer does not repeat them, the page shows a warning that the filter was not applied.
+
+The address holds one `queue`, `worker`, or `type` parameter for each value. A value can thus contain
+a comma. An address of an earlier release stays valid.
+
+A bulk redrive selects at most one queue and one task type. If the task list has several of either,
+the SPA disables the bulk redrive and says which filter to narrow. The SPA also disables it while the
+list on the screen does not answer the filters in the address, for example while a new list loads.
+
 #### Task search
 
 The `search` input of `tasks` and `tasksCursor` finds tasks by queue name, task type, or task ID.
@@ -1004,31 +1033,31 @@ large number of distinct names has slower searches. The listing then seeks only 
 matched names and the ID range. If the text selects nothing, the query contains the constant `false`
 and reads no task to find the page.
 
-For a common name and no `worker` filter, `tasksCursor` avoids a read of each matched task. For a
-`worker` filter, see [Query plan](#query-plan).
+For a common name, a queue filter, or a task type filter, `tasksCursor` avoids a read of each matched
+task. For a worker filter, see [Query plan](#query-plan).
 
 1. It counts the matched tasks, up to 20,001. If 2,000 or fewer match, the query seeks them.
-2. Otherwise, it joins the newest 2,000 tasks in update order, after the cursor, to the search. If
+2. Otherwise, it joins the newest 2,000 tasks in update order, after the cursor, to the names. If
    they do not fill the page and more than 20,000 tasks match, it does the same with 50,000 tasks.
-3. If one of these reads fills the page, the search stays a filter on the walk in update order. That
+3. If one of these reads fills the page, the names stay a filter on the walk in update order. That
    walk stops early. Otherwise, the query seeks the matched tasks.
 
 The reads in step 2 apply each filter that the page applies.
 
 If more than 2,000 tasks match, the query also counts the tasks that remain after the cursor,
-without the filters. If fewer than 2,000 remain, the search stays a filter on the walk, because that
+without the filters. If fewer than 2,000 remain, the names stay a filter on the walk, because that
 walk is short. An example is the way back to the first page.
 
-With the priority order, a `queue` filter, or a
-`taskType` filter, the query always seeks the matched tasks.
+With the priority order, the query always seeks the matched tasks.
 
-A search that matches many tasks can still be slow in these cases, because the query then reads each
+A name that matches many tasks can still be slow in these cases, because the query then reads each
 matched task before it orders them:
 
 - The newest tasks do not fill the page. This includes the way back to the first page when 2,000 or
   more newer tasks do not pass a different filter.
 - The request uses the priority order.
-- The request also has a `queue` or `taskType` filter that selects many tasks.
+
+In the first case, the two reads of step 2 add at most about 52,000 tasks to the cost.
 
 #### Enqueued event lookup
 
@@ -1064,23 +1093,24 @@ requests.
   can read both outcome indexes in order and stop after it finds one extra candidate.
 - Workhorse adds no update-time index to live rows, because heartbeats must keep HOT eligibility.
 - It reads the tag filter through `dashboard_tag_filter_v1` for the same reason `tasks` does.
-- A `queue` or `taskType` request adds a join to `dashboard_task_query_v1`. A
-  [`search`](#task-search) request also adds it, unless the name is common and the newest tasks already fill the page. That projection's index
+- A queue, task type, or [`search`](#task-search) request adds a join to `dashboard_task_query_v1`,
+  unless the name is common and the newest tasks already fill the page. That projection's index
   then prunes before the ordering walk reads a task.
 - If the request has none of them, the query omits the join to `dashboard_task_query_v1`.
 
-A `worker` filter compares the last worker of a task, which needs a history lookup for each task.
+A worker filter compares the last worker of a task, which needs a history lookup for each task.
 Since schema 146, the function limits these lookups:
 
 1. In update order without an exact count, it first filters only the newest 5,000 tasks after the
    cursor. If they fill the page and give one extra candidate, it returns that page.
-2. If not, it collects each task that names the worker, then applies the filters to those tasks only.
+2. If not, it collects each task that names one of the workers, then applies the filters to those tasks only.
    `attempt_history_worker_idx` gives the full-tier attempts. The fast tier has no index on the
    worker, so this step also reads the rows of `fast_task_runtime` and `fast_task_outcome`. It reads
    these sources through the dashboard views, so this step needs no new privilege.
 
-With a [search](#task-search), a name that matches more than 2,000 tasks stays a filter in both steps. A
-rarer name also joins its tasks in both steps.
+A queue filter or a task type filter joins its tasks in both steps, so step 1 then reads the newest
+5,000 tasks of that selection. A [search](#task-search) without these filters joins its tasks only if
+it matches at most 2,000 tasks. Otherwise, it stays a filter in both steps.
 
 Priority order and `count: exact` start at step 2. The cost of step 2 increases with the number of
 retained attempts of the worker and with the number of fast-tier rows. `tasks` does not use these
@@ -1173,6 +1203,29 @@ The tag sample walks `task_created_retention_idx` newest first and returns at mo
 values. No index supports a distinct array scan. Thus the bound keeps facet latency independent of
 the full task table.
 
+#### Search a filter menu
+
+With `search`, each list holds at most 50 values that contain the text, in name order.
+`dashboard_facet_search_internal_v1` trims the text and compares it without regard to case. An empty
+text matches each value. The answer then has `hasMore`, which is true when more values can match. The
+wire validator limits the text to 200 code points.
+
+Each menu of the Tasks page and of the Events page sends its text when it opens, and again 250 ms
+after the last key. Thus each source must stay cheap for repeated reads:
+
+| Facet       | Sources with `search`                                                                                                                                                                                    |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queues`    | one index seek for each distinct queue until 51 values match or 10,000 are read, and `dashboard_queue_control_v1`                                                                                        |
+| `taskTypes` | one index seek for each distinct type until 51 values match or 10,000 are read                                                                                                                           |
+| `workers`   | the configured list, the registry, active tasks, the newest 10,000 fast-tier outcomes, and the first 10,000 distinct workers of `attempt_history`, with one index seek for each worker in each partition |
+| `tags`      | the newest 10,000 tasks                                                                                                                                                                                  |
+
+A fast-tier worker that left the registry and has no newer outcome is thus not in the menu. An address
+with its `worker` parameter still filters by it. A request without `search` keeps the complete lists.
+
+A schema before version 148 ignores `search`. The menu then filters the list that it got, so it still
+shows only the values that contain the text.
+
 <a id="activity"></a>
 
 ### Activity chart
@@ -1181,7 +1234,7 @@ the full task table.
 
 1. It maps `period` to its trailing window and bucket width.
 2. It selects tasks whose runtime or outcome changed inside the window.
-3. It applies `filter`, `groupBy`, `tags`, `queue`, and `worker`.
+3. It applies `filter`, `groupBy`, `tags`, and the queues and workers.
 
 On schema 138, PostgreSQL plans the read with the start time of the requested period.
 The chart reads the queue from the runtime or outcome row. For a full-tier outcome without a queue,

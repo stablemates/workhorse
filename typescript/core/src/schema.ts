@@ -1062,6 +1062,13 @@ export const SCHEMA_MIGRATIONS: readonly SchemaMigrationStep[] = [
     description: "match a dashboard task search to names and task IDs",
     kind: "additive",
   },
+  {
+    fromVersion: 147,
+    toVersion: 148,
+    file: "0149-select-several-dashboard-filter-values.sql",
+    description: "select several values in a dashboard filter and search its menu",
+    kind: "additive",
+  },
 ];
 
 /**

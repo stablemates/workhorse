@@ -17,11 +17,24 @@ const query = {
   period: "1h",
   groupBy: "queue",
   tags: [],
-  queue: null,
-  worker: null,
+  queues: [],
+  workers: [],
 } as const;
 
 describe("activity chart state", () => {
+  it("asks for one queue in the field that each supported schema applies", async () => {
+    const { activityRequest } = await import("./charts/activity.js");
+    expect(activityRequest({ ...query, queues: ["billing"], workers: ["w1", "w2"] })).toEqual({
+      filter: "all",
+      period: "1h",
+      groupBy: "queue",
+      tags: [],
+      queue: "billing",
+      worker: null,
+      workers: ["w1", "w2"],
+    });
+  });
+
   it("shows loading instead of another query's bars", async () => {
     const { activityQueryKey, activityView } = await import("./charts/activity.js");
     const before = activityQueryKey(query);

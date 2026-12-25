@@ -9,12 +9,18 @@ import type {
   DashboardEventsWindow,
   DashboardEventTypeFilter,
 } from "@stablemates/workhorse-dashboard-server/wire";
+import {
+  appendFilterValues,
+  noFilterValues,
+  parseFilterValues,
+  type FilterValues,
+} from "./filter-values.js";
 
 const eventPageSizes = [25, 50, 100] as const;
 type EventPageSize = (typeof eventPageSizes)[number];
 type EventsKindFilter = DashboardEventKind | "all";
 
-export interface EventsLocationState {
+export interface EventsLocationState extends FilterValues {
   window: DashboardEventsWindow;
   /** Inclusive custom range bound, or null while a fixed window is active. */
   from: string | null;
@@ -23,9 +29,6 @@ export interface EventsLocationState {
   page: number;
   pageSize: EventPageSize;
   kind: EventsKindFilter;
-  queue: string | null;
-  taskType: string | null;
-  worker: string | null;
   search: string | null;
   /** Restrict the feed to the durable history for one exact task identity. */
   taskId: string | null;
@@ -46,9 +49,7 @@ export const defaultEventsLocation: EventsLocationState = {
   page: 1,
   pageSize: 50,
   kind: "all",
-  queue: null,
-  taskType: null,
-  worker: null,
+  ...noFilterValues,
   search: null,
   taskId: null,
   types: [],
@@ -117,9 +118,7 @@ export function parseEventsLocation(search: string | URLSearchParams): EventsLoc
     window: requestedWindow && windows.has(requestedWindow) ? requestedWindow : "1h",
     ...customRange,
     kind: requestedKind && kinds.has(requestedKind) ? requestedKind : "all",
-    queue: optionalValue(parameters, "queue"),
-    taskType: optionalValue(parameters, "type"),
-    worker: optionalValue(parameters, "worker"),
+    ...parseFilterValues(parameters),
     search: optionalValue(parameters, "q"),
     taskId: requestedTaskId && taskIdentity.test(requestedTaskId) ? requestedTaskId : null,
     types,
@@ -147,9 +146,7 @@ export function eventsLocationHref(state: EventsLocationState): string {
     parameters.set("to", state.to);
   }
   if (state.kind !== "all") parameters.set("source", state.kind);
-  if (state.queue) parameters.set("queue", state.queue);
-  if (state.taskType) parameters.set("type", state.taskType);
-  if (state.worker) parameters.set("worker", state.worker);
+  appendFilterValues(parameters, state);
   if (state.search) parameters.set("q", state.search);
   if (state.taskId) parameters.set("task", state.taskId);
   if (state.types.length > 0) parameters.set("events", state.types.join(","));
@@ -186,10 +183,10 @@ export function eventsListingKey(state: EventsLocationState): string {
     state.page,
     state.pageSize,
     state.kind,
-    state.queue,
-    state.taskType,
+    state.queues,
+    state.taskTypes,
     state.types,
-    state.worker,
+    state.workers,
     state.search,
     state.taskId,
   ]);

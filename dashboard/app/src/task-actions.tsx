@@ -138,11 +138,11 @@ export function useTaskActions({
         setConfirmingRedrive(task);
         return;
       }
-      if (id === "filter-type") return updateLocation({ taskType: task.type });
-      if (id === "filter-queue") return updateLocation({ queue: task.queue });
+      if (id === "filter-type") return updateLocation({ taskTypes: [task.type] });
+      if (id === "filter-queue") return updateLocation({ queues: [task.queue] });
       if (id === "filter-worker") {
         const worker = task.workerId ?? task.lastWorkerId;
-        if (worker !== null) updateLocation({ worker });
+        if (worker !== null) updateLocation({ workers: [worker] });
         return;
       }
       const copying = id === "copy-id" ? "Task ID" : "Input";

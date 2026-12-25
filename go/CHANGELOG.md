@@ -9,6 +9,14 @@ not break a governed surface. The 0.x releases were a public beta, and any 0.x m
 change behaviour. From `0.1.0` the schema upgrades in place: every release ships ordered
 migrations, and inside a major line a migration only adds.
 
+## Unreleased
+
+### Added
+
+- The queue, worker, and task type filters of the embedded dashboard accept several values on the Tasks page and on the Events
+  page. A filter menu reads only the values that contain the text that the operator types.
+  Several values need schema 148.
+
 ## 1.5.0 — 2026-12-18
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

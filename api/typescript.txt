@@ -487,6 +487,7 @@ interface DashboardActivityBucket
 type DashboardActivityGroupBy
 interface DashboardActivityPage
 type DashboardActivityPeriod
+interface DashboardAppliedFilterValues
 type DashboardAttemptOutcome
 interface DashboardBudgetSummary
 type DashboardCancelStatus
@@ -584,6 +585,7 @@ type MaintenanceLoopCadences
 const dashboardAttemptOutcomes
 function dashboardBudgetSummary
 function dashboardConcurrencyPolicySummary
+const dashboardFilterValuesMax
 const dashboardIdempotencyEventDetailKeys
 const dashboardListingCounts
 const dashboardPageMax
@@ -706,6 +708,7 @@ interface DashboardActivityBucket
 type DashboardActivityGroupBy
 interface DashboardActivityPage
 type DashboardActivityPeriod
+interface DashboardAppliedFilterValues
 type DashboardAttemptOutcome
 interface DashboardBudgetSummary
 type DashboardCancelStatus
@@ -803,6 +806,7 @@ type MaintenanceLoopCadences
 const dashboardAttemptOutcomes
 function dashboardBudgetSummary
 function dashboardConcurrencyPolicySummary
+const dashboardFilterValuesMax
 const dashboardIdempotencyEventDetailKeys
 const dashboardListingCounts
 const dashboardPageMax
@@ -1635,6 +1639,12 @@ interface DashboardActivityPage {
 
 type DashboardActivityPeriod = "15m" | "1h" | "6h" | "24h" | "7d";
 
+interface DashboardAppliedFilterValues {
+  queues?: string[];
+  workers?: string[];
+  taskTypes?: string[];
+}
+
 type DashboardAttemptOutcome = (typeof dashboardAttemptOutcomes)[number];
 
 interface DashboardAuditContext {
@@ -1914,7 +1924,7 @@ interface DashboardEventRow {
 
 type DashboardEventTypeFilter = DashboardTaskEventType | DashboardAttemptOutcome;
 
-interface DashboardEventsPage {
+interface DashboardEventsPage extends DashboardAppliedFilterValues {
   capturedAt: string;
   window: DashboardEventsWindow;
   windowSeconds: number;
@@ -3295,6 +3305,11 @@ interface DashboardTaskFacets {
   workers: string[];
   taskTypes: string[];
   tags: string[];
+  /**
+  * True when more values contain the `search` text than the list holds. Only a read with `search`
+  * sets it, on schema 148 or later.
+  */
+  hasMore?: boolean;
 }
 
 interface DashboardTaskFeatureHints {
@@ -3519,7 +3534,7 @@ interface DashboardTasksCursorPage extends Omit<DashboardTasksPage, "total" | "h
   previousCursor: DashboardTaskCursor | null;
 }
 
-interface DashboardTasksPage {
+interface DashboardTasksPage extends DashboardAppliedFilterValues {
   capturedAt: string;
   canCompleteHumanWait: boolean;
   filter: DashboardTaskFilter;
@@ -4045,6 +4060,12 @@ class FastTierUnsupportedError extends WorkhorseError {
   ordinal?: number | undefined);
 }
 
+interface FilterValues {
+  queues: string[];
+  workers: string[];
+  taskTypes: string[];
+}
+
 const HEALTH_HISTORY_SCAN_LIMIT = 100000;
 
 type Handler<TPayload extends Json = Json, TResult extends Json = Json> = (payload: TPayload, context: HandlerContext<TPayload>) => Promise<HandlerResult<TResult>> | HandlerResult<TResult>;
@@ -4253,7 +4274,7 @@ interface LiveProtocolWorker {
 
 const MAXIMUM_PROTOCOL_VERSION = 5;
 
-const MAXIMUM_SCHEMA_VERSION = 147;
+const MAXIMUM_SCHEMA_VERSION = 148;
 
 const MAX_CANCELLATION_REASON_CHARACTERS = 2000;
 
@@ -6036,11 +6057,8 @@ interface TaskListQuery extends TaskListFilter {
   payload?: TaskPayloadProjection;
 }
 
-interface TaskLocationState {
+interface TaskLocationState extends FilterValues {
   filter: DashboardTaskFilter;
-  queue: string | null;
-  worker: string | null;
-  taskType: string | null;
   sort: DashboardTaskSort;
   tags: string[];
   search: string | null;
@@ -6405,7 +6423,7 @@ class VersionedHandlerReplayError extends WorkhorseError {
 
 const WORKHORSE_SCHEMA_BASELINE_VERSION = 6;
 
-const WORKHORSE_SCHEMA_VERSION = 147;
+const WORKHORSE_SCHEMA_VERSION = 148;
 
 const WORKHORSE_VERSION = "1.5.0";
 
@@ -6965,6 +6983,8 @@ const dashboardDemoScenarios: CompleteDashboardOptions<DashboardDemoScenario, ty
 
 const dashboardDemoTaskKinds: CompleteDashboardOptions<DashboardDemoTaskKind, typeof demoTaskKinds>;
 
+const dashboardFilterValuesMax = 20;
+
 const dashboardIdempotencyEventDetailKeys: readonly string[];
 
 const dashboardListingCounts: readonly ["none", "exact"];
@@ -7006,6 +7026,9 @@ const dashboardRouter: {
       page: z.ZodDefault<z.ZodNumber>;
       worker: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       taskType: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+      queues: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      workers: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      taskTypes: z.ZodOptional<z.ZodArray<z.ZodString>>;
       priority: z.ZodDefault<z.ZodNullable<z.ZodNumber>>;
       sort: z.ZodDefault<z.ZodEnum<{
         priority: "priority";
@@ -7047,6 +7070,9 @@ const dashboardRouter: {
         none: "none";
         exact: "exact";
       }>>;
+      queues: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      workers: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      taskTypes: z.ZodOptional<z.ZodArray<z.ZodString>>;
       cursor: z.ZodDefault<z.ZodNullable<z.ZodObject<{
         id: z.ZodUUID;
         updatedAt: z.ZodISODateTime;
@@ -7064,6 +7090,7 @@ const dashboardRouter: {
         workers: "workers";
         taskTypes: "taskTypes";
       }>>>;
+      search: z.ZodOptional<z.ZodNullable<z.ZodString>>;
     }, z.core.$strip>>>, import("@orpc/server").Schema<import("../wire.js").DashboardTaskFacets, import("../wire.js").DashboardTaskFacets>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
     activity: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, z.ZodObject<{
       filter: z.ZodDefault<z.ZodEnum<{
@@ -7094,6 +7121,8 @@ const dashboardRouter: {
       tags: z.ZodDefault<z.ZodArray<z.ZodString>>;
       queue: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       worker: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+      queues: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      workers: z.ZodOptional<z.ZodArray<z.ZodString>>;
     }, z.core.$strip>, import("@orpc/server").Schema<import("../wire.js").DashboardActivityPage, import("../wire.js").DashboardActivityPage>, Record<never, never>, DashboardProcedureMeta & Record<never, never>>;
     events: import("@orpc/server").DecoratedProcedure<import("@orpc/server").MergedInitialContext<DashboardRpcContext & Record<never, never>, DashboardRpcContext & Record<never, never>, DashboardRpcContext>, import("@orpc/server").MergedCurrentContext<DashboardRpcContext, Record<never, never>>, z.ZodObject<{
       window: z.ZodDefault<z.ZodEnum<{
@@ -7118,6 +7147,9 @@ const dashboardRouter: {
       queue: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       taskType: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       worker: z.ZodDefault<z.ZodNullable<z.ZodString>>;
+      queues: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      workers: z.ZodOptional<z.ZodArray<z.ZodString>>;
+      taskTypes: z.ZodOptional<z.ZodArray<z.ZodString>>;
       search: z.ZodDefault<z.ZodNullable<z.ZodString>>;
       types: z.ZodDefault<z.ZodArray<z.ZodEnum<{
         enqueued: "enqueued";
@@ -7643,12 +7675,14 @@ function describeRedriveOutcome(status: DashboardRedriveStatus, context?: {
 
 function describeRedriveSelection(view: {
   filter: DashboardTaskFilter;
-  queue: string | null;
-  taskType: string | null;
-  worker: string | null;
+  queues: readonly string[];
+  taskTypes: readonly string[];
+  workers: readonly string[];
   priority: number | null;
   search: string | null;
   tags: readonly string[];
+  /** False when the listing on the screen does not answer the filters that the operator selected. */
+  current: boolean;
 }): RedriveSelection;
 
 function describeRetryEventSource(source: string | null, policy: RetryPolicy | null): RetryPolicyDescription;

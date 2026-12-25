@@ -3,10 +3,7 @@ import { StatusLabel, StatusText } from "../status-badge.js";
 import type {
   DashboardCancellationRequest,
   DashboardTaskRow,
-  DashboardTaskFacetName,
   DashboardTaskSort,
-  DashboardTasksPage,
-  DashboardTasksCursorPage,
 } from "@stablemates/workhorse-dashboard-server/wire";
 import {
   ActionIcon,
@@ -43,14 +40,10 @@ import {
   Prohibit,
   UserFocus,
 } from "@phosphor-icons/react";
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
-import {
-  createTaskFacetLoader,
-  initialTaskFacetStates,
-  type TaskFacetStates,
-} from "../task-facets.js";
+import { Fragment, type ReactNode } from "react";
+import { FacetSelect, type TaskFacetMenus } from "./facet-select.js";
 import { type TaskLocationState } from "../task-location.js";
-import { Menu, MultiSelect, Select } from "../dropdown-activity.js";
+import { Menu, Select } from "../dropdown-activity.js";
 import type {
   TaskActionTarget,
   TaskRowActionCapabilities,
@@ -63,7 +56,6 @@ import {
   formatRelative,
   useElapsed,
 } from "../preferences.js";
-import { useDashboardClient } from "../core.js";
 import { taskEventsLinkProps } from "../task-events-link.js";
 import { formatCount } from "../count-format.js";
 
@@ -344,110 +336,62 @@ export function EmptyState({ children }: { children: ReactNode }) {
     </Paper>
   );
 }
-export function includeSelectedOption(values: string[], selected: string | null): string[] {
-  return selected && !values.includes(selected) ? [selected, ...values] : values;
-}
 export function includeSelectedOptions(values: string[], selected: readonly string[]): string[] {
   const available = new Set(values);
   const missing = selected.filter((value) => !available.has(value));
   return missing.length > 0 ? [...missing, ...values] : values;
 }
-export function useTaskFacets({
-  queue,
-  worker,
-  taskType,
-  tags,
-}: Pick<DashboardTasksPage, "queue" | "worker" | "taskType" | "tags">) {
-  const client = useDashboardClient();
-  const [states, setStates] = useState<TaskFacetStates>(initialTaskFacetStates);
-  const loader = useMemo(
-    () => createTaskFacetLoader((facet) => client.taskFacets({ facet }), setStates),
-    [client],
-  );
-  useEffect(() => () => loader.detach(), [loader]);
-  return {
-    facets: {
-      queues: includeSelectedOption([...(states.queues.values ?? [])], queue),
-      workers: includeSelectedOption([...(states.workers.values ?? [])], worker),
-      taskTypes: includeSelectedOption([...(states.taskTypes.values ?? [])], taskType),
-      tags: includeSelectedOptions([...(states.tags.values ?? [])], tags),
-    },
-    states,
-    load: loader.load,
-  };
-}
-/** The props that let one filter menu load and report its own value list. */
-export function taskFacetMenuProps(
-  taskFacets: ReturnType<typeof useTaskFacets>,
-  facet: DashboardTaskFacetName,
-  emptyMessage: string,
-) {
-  const state = taskFacets.states[facet];
-  return {
-    onDropdownOpen: () => taskFacets.load(facet),
-    rightSection: state.loading ? <Loader size={14} /> : undefined,
-    nothingFoundMessage: state.loading ? "Loading values…" : (state.error ?? emptyMessage),
-  };
-}
 export function TaskListingFilters({
-  data,
+  selected,
   searchInput,
   setSearchInput,
   taskFacets,
   updateLocation,
 }: {
-  data: DashboardTasksPage | DashboardTasksCursorPage;
+  selected: Pick<TaskLocationState, "tags" | "queues" | "workers" | "taskTypes">;
   searchInput: string;
   setSearchInput: (value: string) => void;
-  taskFacets: ReturnType<typeof useTaskFacets>;
+  taskFacets: TaskFacetMenus;
   updateLocation: (updates: Partial<TaskLocationState>) => void;
 }) {
   return (
-    <Group gap="xs" wrap="wrap">
+    <Box
+      style={{
+        display: "grid",
+        gap: "var(--mantine-spacing-xs)",
+        // Equal columns, so a filter with many values grows down and does not move the others.
+        gridTemplateColumns: "repeat(auto-fit, minmax(min(180px, 100%), 1fr))",
+        alignItems: "start",
+      }}
+    >
       <TextInput
         size="xs"
         value={searchInput}
         onChange={(event) => setSearchInput(event.currentTarget.value)}
         leftSection={<MagnifyingGlass size={14} />}
-        placeholder="Type, queue, or start of ID"
+        placeholder="Type, queue, or task ID"
         aria-label="Search tasks"
-        style={{ flex: "1 1 220px" }}
-      />
-      <MultiSelect
-        size="xs"
-        data={taskFacets.facets.tags}
-        value={data.tags}
-        onChange={(tags) => updateLocation({ tags })}
-        {...taskFacetMenuProps(taskFacets, "tags", "No tags found")}
-        placeholder="Any tag"
-        aria-label="Filter tasks by tags"
-        searchable
-        clearable
-        maxDropdownHeight={240}
-        style={{ flex: "1 1 220px" }}
       />
       {(
         [
-          ["Queue", data.queue, "queues", "queue"],
-          ["Worker", data.worker, "workers", "worker"],
-          ["Task type", data.taskType, "taskTypes", "taskType"],
+          ["tags", "Any tag", "Filter tasks by tags", "No tags found"],
+          ["queues", "Any queue", "Filter tasks by queue", "No queue found"],
+          ["workers", "Any worker", "Filter tasks by worker", "No worker found"],
+          ["taskTypes", "Any task type", "Filter tasks by task type", "No task type found"],
         ] as const
-      ).map(([placeholder, value, facet, key]) => (
-        <Select
-          key={key}
-          size="xs"
-          data={taskFacets.facets[facet]}
-          value={value}
-          onChange={(next) => updateLocation({ [key]: next })}
-          {...taskFacetMenuProps(taskFacets, facet, `No ${placeholder.toLowerCase()} found`)}
+      ).map(([facet, placeholder, label, emptyMessage]) => (
+        <FacetSelect
+          key={facet}
+          menus={taskFacets}
+          facet={facet}
+          value={selected[facet]}
+          onChange={(value) => updateLocation({ [facet]: value })}
           placeholder={placeholder}
-          aria-label={`Filter tasks by ${placeholder.toLowerCase()}`}
-          searchable
-          clearable
-          style={{ flex: "1 1 150px" }}
+          aria-label={label}
+          emptyMessage={emptyMessage}
         />
       ))}
-    </Group>
+    </Box>
   );
 }
 

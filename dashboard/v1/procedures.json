@@ -95,6 +95,33 @@
               }
             ]
           },
+          "queues": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "workers": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "taskTypes": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
           "priority": {
             "default": null,
             "anyOf": [
@@ -222,6 +249,33 @@
                 "type": "null"
               }
             ]
+          },
+          "queues": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "workers": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "taskTypes": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
           },
           "priority": {
             "default": null,
@@ -355,6 +409,17 @@
                     "type": "null"
                   }
                 ]
+              },
+              "search": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "maxLength": 200
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             }
           },
@@ -446,6 +511,24 @@
                 "type": "null"
               }
             ]
+          },
+          "queues": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "workers": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
           }
         }
       },
@@ -574,6 +657,33 @@
                 "type": "null"
               }
             ]
+          },
+          "queues": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "workers": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          },
+          "taskTypes": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
           },
           "search": {
             "default": null,
@@ -3466,6 +3576,24 @@
     "DashboardEventsPage": {
       "type": "object",
       "properties": {
+        "queues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "taskTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "capturedAt": {
           "type": "string"
         },
@@ -8541,6 +8669,9 @@
           "items": {
             "type": "string"
           }
+        },
+        "hasMore": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -9585,6 +9716,24 @@
               "type": "null"
             }
           ]
+        },
+        "queues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "taskTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "required": [
@@ -9714,6 +9863,24 @@
           "type": "array",
           "items": {
             "$ref": "#/$defs/DashboardTaskRow"
+          }
+        },
+        "queues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "workers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "taskTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       },

@@ -40,6 +40,7 @@ import {
   taskDrawerOpened,
   taskDrawerSync,
 } from "../task-drawer.js";
+import { filterRequest } from "../filter-values.js";
 import {
   defaultEventsLocation,
   eventsListingKey,
@@ -441,9 +442,7 @@ export function useDashboardController(
               const listing = listingRef.current;
               const query = {
                 filter: listing.filter,
-                queue: listing.queue,
-                worker: listing.worker,
-                taskType: listing.taskType,
+                ...filterRequest(listing),
                 sort: listing.sort,
                 tags: listing.tags,
                 search: listing.search ?? undefined,
@@ -477,10 +476,8 @@ export function useDashboardController(
                   page: events.page,
                   pageSize: events.pageSize,
                   kind: events.kind,
-                  queue: events.queue,
-                  taskType: events.taskType,
+                  ...filterRequest(events),
                   types: events.types,
-                  worker: events.worker,
                   search: events.search,
                   taskId: events.taskId,
                 }),
@@ -1256,7 +1253,14 @@ export function useDashboardController(
         data={loadState.data.value}
         togglingSchedule={togglingSchedule.value}
         scheduleTasksHref={(queue, taskType) =>
-          mountedHref(basePath, taskLocationHref({ ...parseTaskLocation(""), queue, taskType }))
+          mountedHref(
+            basePath,
+            taskLocationHref({
+              ...parseTaskLocation(""),
+              queues: queue === null ? [] : [queue],
+              taskTypes: [taskType],
+            }),
+          )
         }
         setSchedulePaused={(namespace, name, paused) =>
           void toggleSchedule(namespace, name, paused)

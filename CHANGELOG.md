@@ -24,6 +24,12 @@ adds. Breaking changes are always listed with upgrade steps.
 
 ## Unreleased
 
+### Added
+
+- The queue, worker, and task type filters of the dashboard accept several values on the Tasks page and on the Events
+  page. A filter menu reads only the values that contain the text that the operator types.
+  Apply migration `0149-select-several-dashboard-filter-values.sql`.
+
 ### Fixed
 
 - A full-tier claim could read the same 1,000 ready rows for each task when PostgreSQL statistics reported an empty task table.

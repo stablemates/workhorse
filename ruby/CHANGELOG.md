@@ -3,6 +3,14 @@
 `stablemates-workhorse` gem versions and release notes live here. The gem carries the version the
 other SDKs carry, because every tag names one release of all of them.
 
+## Unreleased
+
+### Added
+
+- The queue, worker, and task type filters of the embedded dashboard accept several values on the Tasks page and on the Events
+  page. A filter menu reads only the values that contain the text that the operator types.
+  Several values need schema 148.
+
 ## 1.5.0 — 2026-12-18
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

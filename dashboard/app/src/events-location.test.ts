@@ -12,16 +12,16 @@ import {
 describe("events location state", () => {
   it("round-trips every shareable filter and the open event", () => {
     const state = parseEventsLocation(
-      "?window=24h&from=2026-08-15T12%3A00%3A00.000Z&to=2026-08-16T12%3A00%3A00.000Z&source=attempt&queue=orders&type=order.process&worker=worker-1&q=invoice&task=3f1c0c8e-0000-4000-8000-000000000001&events=failed,timeout&page=3&per=100&event=attempt:018f0000-0000-7000-8000-000000000042&eventTask=018f0000-0000-7000-8000-000000000007",
+      "?window=24h&from=2026-08-15T12%3A00%3A00.000Z&to=2026-08-16T12%3A00%3A00.000Z&source=attempt&queue=orders&queue=mail%2Ceu&type=order.process&worker=worker-1&q=invoice&task=3f1c0c8e-0000-4000-8000-000000000001&events=failed,timeout&page=3&per=100&event=attempt:018f0000-0000-7000-8000-000000000042&eventTask=018f0000-0000-7000-8000-000000000007",
     );
     expect(state).toEqual({
       window: "24h",
       from: "2026-08-15T12:00:00.000Z",
       to: "2026-08-16T12:00:00.000Z",
       kind: "attempt",
-      queue: "orders",
-      taskType: "order.process",
-      worker: "worker-1",
+      queues: ["orders", "mail,eu"],
+      taskTypes: ["order.process"],
+      workers: ["worker-1"],
       search: "invoice",
       taskId: "3f1c0c8e-0000-4000-8000-000000000001",
       types: ["failed", "timeout"],

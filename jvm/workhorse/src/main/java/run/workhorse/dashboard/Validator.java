@@ -44,6 +44,10 @@ final class Validator {
    */
   private static final String UNTRIMMED = "idempotencyKey";
 
+  /** The values of a filter with several values, which also reach PostgreSQL as sent. */
+  private static final java.util.regex.Pattern UNTRIMMED_VALUES =
+      java.util.regex.Pattern.compile("\\.(?:queues|workers|taskTypes)\\[\\d+\\]$");
+
   private Validator() {}
 
   /** The request schemas by procedure, as the core's JSON tree. */
@@ -402,6 +406,7 @@ final class Validator {
     if (schema.get("minLength") instanceof Long minimum
         && minimum > 0
         && !path.endsWith("." + UNTRIMMED)
+        && !UNTRIMMED_VALUES.matcher(path).find()
         && blank(text)) {
       throw fail(path, "string is too short");
     }

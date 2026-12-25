@@ -245,7 +245,7 @@
       "post": {
         "operationId": "dashboard_tasks",
         "summary": "List tasks, filtered and paged",
-        "description": "Returns one page of tasks matching filter, queue, worker, taskType, priority, tags, and search, sorted by updated or priority. page is 1-based and at most 100; pageSize is 25, 50, or 100. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. Payloads are never included; read one task with taskDetail. canCompleteHumanWait reports whether this deployment can complete human waits.",
+        "description": "Returns one page of tasks matching filter, queue, worker, taskType, priority, tags, and search, sorted by updated or priority. queues, workers, and taskTypes each accept up to 20 values, and a task passes when it has any of them. The answer repeats the values that it applied. page is 1-based and at most 100; pageSize is 25, 50, or 100. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. Payloads are never included; read one task with taskDetail. canCompleteHumanWait reports whether this deployment can complete human waits.",
         "tags": [
           "reads"
         ],
@@ -321,6 +321,33 @@
                           }
                         ]
                       },
+                      "queues": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "workers": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "taskTypes": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
                       "priority": {
                         "default": null,
                         "anyOf": [
@@ -391,14 +418,12 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-filtered.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-space-value.",
                   "value": {
                     "json": {
-                      "filter": "discarded",
-                      "tags": [
-                        "conformance"
-                      ],
-                      "sort": "priority"
+                      "queues": [
+                        " "
+                      ]
                     }
                   }
                 }
@@ -425,25 +450,28 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-filtered.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-space-value.",
                     "value": {
                       "json": {
                         "page": 1,
-                        "sort": "priority",
-                        "tags": [
-                          "conformance"
-                        ],
+                        "sort": "updated",
+                        "tags": [],
                         "count": "none",
                         "queue": null,
                         "tasks": [],
                         "total": 0,
-                        "filter": "discarded",
+                        "filter": "all",
+                        "queues": [
+                          " "
+                        ],
                         "search": null,
                         "worker": null,
                         "hasMore": false,
+                        "workers": [],
                         "pageSize": 50,
                         "priority": null,
                         "taskType": null,
+                        "taskTypes": [],
                         "capturedAt": "2026-01-01T00:00:00.000Z",
                         "canCompleteHumanWait": true
                       }
@@ -550,6 +578,33 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "queues": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "workers": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "taskTypes": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
                       },
                       "priority": {
                         "default": null,
@@ -662,11 +717,16 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: completed-tasks-cursor.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-cursor-several-values.",
                   "value": {
                     "json": {
-                      "queue": "claims",
-                      "filter": "completed"
+                      "queues": [
+                        "conformance-redrive",
+                        "conformance-absent"
+                      ],
+                      "workers": [
+                        "absent"
+                      ]
                     }
                   }
                 }
@@ -693,56 +753,30 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: completed-tasks-cursor.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-cursor-several-values.",
                     "value": {
                       "json": {
                         "page": 1,
                         "sort": "updated",
                         "tags": [],
                         "count": "none",
-                        "queue": "claims",
-                        "tasks": [
-                          {
-                            "id": "00000000-0000-7000-8000-000000000000",
-                            "tags": [],
-                            "type": "send",
-                            "wait": null,
-                            "keyed": false,
-                            "queue": "claims",
-                            "runAt": "2026-01-01T00:00:00.000Z",
-                            "state": "succeeded",
-                            "wakeAt": null,
-                            "attempt": 1,
-                            "priority": 0,
-                            "waitName": null,
-                            "workerId": null,
-                            "createdAt": "2026-01-01T00:00:00.000Z",
-                            "humanWait": null,
-                            "updatedAt": "2026-01-01T00:00:00.000Z",
-                            "durability": null,
-                            "finishedAt": "2026-01-01T00:00:00.000Z",
-                            "signalWait": null,
-                            "enqueueMode": null,
-                            "maxAttempts": 25,
-                            "retryPolicy": null,
-                            "cancellation": null,
-                            "errorMessage": null,
-                            "featureHints": {
-                              "budgetCost": 1,
-                              "budgetName": "vendor"
-                            },
-                            "lastWorkerId": null,
-                            "blockedReason": null,
-                            "prerequisiteTaskIds": []
-                          }
-                        ],
+                        "queue": null,
+                        "tasks": [],
                         "total": null,
-                        "filter": "completed",
+                        "filter": "all",
+                        "queues": [
+                          "conformance-absent",
+                          "conformance-redrive"
+                        ],
                         "search": null,
                         "worker": null,
+                        "workers": [
+                          "absent"
+                        ],
                         "pageSize": 50,
                         "priority": null,
                         "taskType": null,
+                        "taskTypes": [],
                         "capturedAt": "2026-01-01T00:00:00.000Z",
                         "nextCursor": null,
                         "previousCursor": null,
@@ -782,7 +816,7 @@
       "post": {
         "operationId": "dashboard_taskFacets",
         "summary": "List the values the task filters offer",
-        "description": "Returns the distinct queues, workers (including configured workers not yet seen), task types, and tags observed in retained tasks. The optional facet, one of queues, workers, taskTypes, or tags, reads only that list and returns an empty array for each other list. Without facet, all four lists are returned.",
+        "description": "Returns the distinct queues, workers (including configured workers not yet seen), task types, and tags observed in retained tasks. The optional facet, one of queues, workers, taskTypes, or tags, reads only that list and returns an empty array for each other list. Without facet, all four lists are returned. With search, each list holds at most 50 values that contain the text without regard to case, and hasMore reports whether more values match.",
         "tags": [
           "reads"
         ],
@@ -810,6 +844,17 @@
                                   "taskTypes",
                                   "tags"
                                 ]
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          },
+                          "search": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "maxLength": 200
                               },
                               {
                                 "type": "null"
@@ -902,7 +947,7 @@
       "post": {
         "operationId": "dashboard_activity",
         "summary": "Bucket task activity over a period",
-        "description": "Returns time-bucketed counts for one task filter over a period of 15m, 1h, 6h, 24h, or 7d, grouped by queue, worker, task type, or status, optionally narrowed by tags, queue, and worker. bucketSeconds gives the width of each bucket.",
+        "description": "Returns time-bucketed counts for one task filter over a period of 15m, 1h, 6h, 24h, or 7d, grouped by queue, worker, task type, or status, optionally narrowed by tags, queue or queues, and worker or workers. bucketSeconds gives the width of each bucket.",
         "tags": [
           "reads"
         ],
@@ -989,6 +1034,24 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "queues": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "workers": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
                       }
                     }
                   }
@@ -1000,11 +1063,18 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: activity.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: activity-several-values.",
                   "value": {
                     "json": {
                       "period": "1h",
-                      "groupBy": "task"
+                      "groupBy": "queue",
+                      "queues": [
+                        "absent",
+                        "absent-too"
+                      ],
+                      "workers": [
+                        "absent"
+                      ]
                     }
                   }
                 }
@@ -1031,24 +1101,11 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: activity.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: activity-several-values.",
                     "value": {
                       "json": {
                         "filter": "all",
-                        "groups": [
-                          "conformance.cancel-target",
-                          "conformance.fail",
-                          "conformance.group-member",
-                          "conformance.human",
-                          "conformance.preserve",
-                          "conformance.purge",
-                          "conformance.ready",
-                          "conformance.redrive.batch",
-                          "conformance.redrive.one",
-                          "conformance.scheduled",
-                          "conformance.signal",
-                          "conformance.succeed"
-                        ],
+                        "groups": [],
                         "period": "1h",
                         "buckets": [
                           {
@@ -1172,7 +1229,7 @@
                             "bucketStart": "2026-01-01T00:00:00.000Z"
                           }
                         ],
-                        "groupBy": "task",
+                        "groupBy": "queue",
                         "capturedAt": "2026-01-01T00:00:00.000Z",
                         "bucketSeconds": 120
                       }
@@ -1210,7 +1267,7 @@
       "post": {
         "operationId": "dashboard_events",
         "summary": "List task events and attempts in a time range",
-        "description": "Returns one page of task events and attempt outcomes within a fixed window of 15m, 1h, 6h, or 24h, or between an inclusive rangeStart instant and exclusive rangeEnd instant. The feed is filterable by kind (event, attempt, or all), queue, taskType, event types, and one taskId. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. retention reports how far back events and attempts are kept.",
+        "description": "Returns one page of task events and attempt outcomes within a fixed window of 15m, 1h, 6h, or 24h, or between an inclusive rangeStart instant and exclusive rangeEnd instant. The feed is filterable by kind (event, attempt, or all), queue, taskType, event types, and one taskId. queues, workers, and taskTypes each accept up to 20 values. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. retention reports how far back events and attempts are kept.",
         "tags": [
           "reads"
         ],
@@ -1340,6 +1397,33 @@
                           }
                         ]
                       },
+                      "queues": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "workers": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
+                      "taskTypes": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        }
+                      },
                       "search": {
                         "default": null,
                         "anyOf": [
@@ -1432,13 +1516,17 @@
               "examples": {
                 "conformance": {
                   "summary": "Request",
-                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: permit-events.",
+                  "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: events-several-values.",
                   "value": {
                     "json": {
-                      "taskId": "00000000-0000-7000-8000-000000000000",
-                      "types": [
-                        "checkpoint_permit_scheduled",
-                        "checkpoint_permit_elapsed"
+                      "window": "1h",
+                      "queues": [
+                        "conformance",
+                        "absent"
+                      ],
+                      "taskTypes": [
+                        "conformance.absent",
+                        "absent"
                       ]
                     }
                   }
@@ -1466,45 +1554,30 @@
                 "examples": {
                   "conformance": {
                     "summary": "Response",
-                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: permit-events.",
+                    "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: events-several-values.",
                     "value": {
                       "json": {
                         "page": 1,
                         "count": "none",
-                        "total": 1,
-                        "events": [
-                          {
-                            "id": "string",
-                            "kind": "event",
-                            "type": "checkpoint_permit_scheduled",
-                            "queue": "permit",
-                            "taskId": "00000000-0000-7000-8000-000000000000",
-                            "attempt": 1,
-                            "details": {
-                              "cost": 3,
-                              "name": "translate",
-                              "budget": "provider",
-                              "wake_at": "2026-01-01T00:00:00.000Z",
-                              "fence_token": "15",
-                              "denial_count": 1
-                            },
-                            "recordId": "00000000-0000-7000-8000-000000000000",
-                            "taskType": "translate",
-                            "workerId": null,
-                            "durationMs": null,
-                            "fenceToken": null,
-                            "occurredAt": "2026-01-01T00:00:00.000Z",
-                            "errorMessage": null
-                          }
+                        "total": 0,
+                        "events": [],
+                        "queues": [
+                          "absent",
+                          "conformance"
                         ],
                         "window": "1h",
                         "hasMore": false,
+                        "workers": [],
                         "pageSize": 50,
                         "rangeEnd": "2026-01-01T00:00:00.000Z",
                         "retention": {
                           "taskEventDays": 14,
                           "attemptHistoryDays": 14
                         },
+                        "taskTypes": [
+                          "absent",
+                          "conformance.absent"
+                        ],
                         "capturedAt": "2026-01-01T00:00:00.000Z",
                         "rangeStart": "2026-01-01T00:00:00.000Z",
                         "windowSeconds": 3600
@@ -3483,7 +3556,7 @@
                         },
                         "generatedAt": "2026-01-01T00:00:00.000Z",
                         "exportVersion": 1,
-                        "schemaVersion": 147
+                        "schemaVersion": 148
                       }
                     }
                   }
@@ -8816,6 +8889,24 @@
       "DashboardEventsPage": {
         "type": "object",
         "properties": {
+          "queues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "taskTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
           "capturedAt": {
             "type": "string"
           },
@@ -13891,6 +13982,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "hasMore": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -14935,6 +15029,24 @@
                 "type": "null"
               }
             ]
+          },
+          "queues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "taskTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -15064,6 +15176,24 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DashboardTaskRow"
+            }
+          },
+          "queues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "taskTypes": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
@@ -15392,7 +15522,7 @@
             "examples": {
               "validation": {
                 "summary": "Input rejected by the schema",
-                "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: task-groups-search-too-long.",
+                "description": "Taken from conformance.json. Generated identifiers, timestamps, and measurements are replaced by placeholders: 00000000-0000-7000-8000-000000000000 stands for a UUID, 2026-01-01T00:00:00.000Z for a timestamp, 0 and \"string\" for a measured number or text. Fixture: tasks-too-many-values.",
                 "value": {
                   "json": null
                 }

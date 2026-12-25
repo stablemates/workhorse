@@ -75,13 +75,24 @@ describe("search for a common name", () => {
        SELECT task_id, 2, 1, 'walker', 'succeeded', now(), now(), now(), now()
          FROM workhorse.task_outcome ORDER BY updated_at DESC LIMIT 100`,
     );
+    // One worker ran every other task, so its own tasks are no short list.
+    await database.pool.query(
+      `INSERT INTO workhorse.attempt_history(
+         task_id, attempt, fence_token, worker_id, outcome,
+         started_at, claimed_at, finished_at, occurred_at
+       )
+       SELECT task_id, 2, 1, 'walker-heavy', 'succeeded', now(), now(), now(), now()
+         FROM workhorse.task_outcome ORDER BY updated_at DESC OFFSET 100`,
+    );
     await database.pool.query(
       "ANALYZE workhorse.attempt_history; ANALYZE workhorse.task; ANALYZE workhorse.task_query; ANALYZE workhorse.task_outcome",
     );
   });
 
   afterAll(async () => {
-    await database.pool.query("DELETE FROM workhorse.attempt_history WHERE worker_id = 'walker'");
+    await database.pool.query(
+      "DELETE FROM workhorse.attempt_history WHERE worker_id LIKE 'walker%'",
+    );
     await database.pool.query("DELETE FROM workhorse.task_outcome WHERE queue_name = 'walk'");
     await database.pool.query("DELETE FROM workhorse.task WHERE queue_name = 'walk'");
   });
@@ -137,6 +148,25 @@ describe("search for a common name", () => {
     const request = { search: "walk.", ...filters };
     expect((await page(request)).tasks).toHaveLength(25);
     expect(await blocksRead(request)).toBeLessThan(commonNameBlocks);
+  });
+
+  it.each([
+    { queue: "walk" },
+    { queues: ["walk", "absent"] },
+    { taskType: "walk.even" },
+    { taskTypes: ["walk.even", "walk.odd"] },
+  ])("does not read each task of a common filter value with %j", async (request) => {
+    expect((await page(request)).tasks).toHaveLength(25);
+    expect(await blocksRead(request)).toBeLessThan(commonNameBlocks);
+  });
+
+  it.each([
+    { taskTypes: ["walk.retired"], worker: "walker-heavy" },
+    { queues: ["walk"], taskTypes: ["walk.even"], worker: "walker" },
+  ])("joins the names before it looks up the worker with %j", async (request) => {
+    // Without the join, the first request looks up the worker of each task: 1,000,000 blocks.
+    expect((await page(request)).tasks).toHaveLength(25);
+    expect(await blocksRead(request)).toBeLessThan(5_000);
   });
 
   it("counts live tasks as the newest tasks", async () => {

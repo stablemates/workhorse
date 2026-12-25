@@ -90,22 +90,22 @@ export const procedureDocs: Record<ProcedureName, ProcedureDoc> = {
   tasks: {
     summary: "List tasks, filtered and paged",
     description:
-      "Returns one page of tasks matching filter, queue, worker, taskType, priority, tags, and search, sorted by updated or priority. page is 1-based and at most 100; pageSize is 25, 50, or 100. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. Payloads are never included; read one task with taskDetail. canCompleteHumanWait reports whether this deployment can complete human waits.",
+      "Returns one page of tasks matching filter, queue, worker, taskType, priority, tags, and search, sorted by updated or priority. queues, workers, and taskTypes each accept up to 20 values, and a task passes when it has any of them. The answer repeats the values that it applied. page is 1-based and at most 100; pageSize is 25, 50, or 100. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. Payloads are never included; read one task with taskDetail. canCompleteHumanWait reports whether this deployment can complete human waits.",
   },
   taskFacets: {
     summary: "List the values the task filters offer",
     description:
-      "Returns the distinct queues, workers (including configured workers not yet seen), task types, and tags observed in retained tasks. The optional facet, one of queues, workers, taskTypes, or tags, reads only that list and returns an empty array for each other list. Without facet, all four lists are returned.",
+      "Returns the distinct queues, workers (including configured workers not yet seen), task types, and tags observed in retained tasks. The optional facet, one of queues, workers, taskTypes, or tags, reads only that list and returns an empty array for each other list. Without facet, all four lists are returned. With search, each list holds at most 50 values that contain the text without regard to case, and hasMore reports whether more values match.",
   },
   activity: {
     summary: "Bucket task activity over a period",
     description:
-      "Returns time-bucketed counts for one task filter over a period of 15m, 1h, 6h, 24h, or 7d, grouped by queue, worker, task type, or status, optionally narrowed by tags, queue, and worker. bucketSeconds gives the width of each bucket.",
+      "Returns time-bucketed counts for one task filter over a period of 15m, 1h, 6h, 24h, or 7d, grouped by queue, worker, task type, or status, optionally narrowed by tags, queue or queues, and worker or workers. bucketSeconds gives the width of each bucket.",
   },
   events: {
     summary: "List task events and attempts in a time range",
     description:
-      "Returns one page of task events and attempt outcomes within a fixed window of 15m, 1h, 6h, or 24h, or between an inclusive rangeStart instant and exclusive rangeEnd instant. The feed is filterable by kind (event, attempt, or all), queue, taskType, event types, and one taskId. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. retention reports how far back events and attempts are kept.",
+      "Returns one page of task events and attempt outcomes within a fixed window of 15m, 1h, 6h, or 24h, or between an inclusive rangeStart instant and exclusive rangeEnd instant. The feed is filterable by kind (event, attempt, or all), queue, taskType, event types, and one taskId. queues, workers, and taskTypes each accept up to 20 values. total counts only what the page proves unless count is exact, and hasMore reports whether another page exists. retention reports how far back events and attempts are kept.",
   },
   eventDetail: {
     summary: "Read one event or attempt",
