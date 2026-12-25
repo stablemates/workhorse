@@ -4405,6 +4405,7 @@
       "dashboard_task_event_limit_v1",
       "dashboard_task_feature_hints_v1",
       "dashboard_task_live_hints_v1",
+      "dashboard_task_search_internal_v1",
       "deadline_envelope_v1",
       "deliver_child_cancellations_internal_v1",
       "dependency_counter_drift_v1",

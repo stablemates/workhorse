@@ -9,13 +9,14 @@ upgrade keeps. Each changelog states the full changes of its release.
 
 ## Upgrade from 1.5.0 to the next release
 
-Run `workhorse schema migrate` with the new build. The command applies migrations 0146 through 0147 and leaves the schema at version 146.
+Run `workhorse schema migrate` with the new build. The command applies migrations 0146 through 0148 and leaves the schema at version 147.
 This change does not raise the floor, so it stays 143. SQL protocol 5 does not change.
 
 | Migration                                          | Schema | Change                                                          |
 | -------------------------------------------------- | ------ | --------------------------------------------------------------- |
 | `0146-bound-filtered-claim-lookups.sql`            | 145    | Read the filtered claim window only once.                       |
 | `0147-start-worker-task-pages-from-the-worker.sql` | 146    | Start a worker-filtered task page from the tasks of the worker. |
+| `0148-match-a-task-search-to-names-and-ids.sql`    | 147    | Match the dashboard task search to names and IDs.               |
 
 When PostgreSQL statistics report an empty `task` table, a full-tier worker could read the same
 1,000 ready rows for each task. Migration 0146 fixes the lookup for all SDKs. You do not need to
@@ -26,6 +27,10 @@ Migration 0147 fixes the list for the dashboard host of each SDK.
 
 The new function keeps its `EXECUTE` grants and reads no table or view that the old function did not read.
 You do not need to change the grants of a dashboard role.
+
+Migration 0148 changes the search of the dashboard task list. The search finds a task by its type,
+its queue, its full ID, or the start of its ID. It no longer finds a text in the middle or at the end
+of an ID. The change also applies to the `search` input of the `tasks` and `tasksCursor` procedures.
 
 ## Upgrade from 1.4.2 to 1.5.0
 

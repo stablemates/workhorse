@@ -149,7 +149,10 @@ describe("dashboard cursor pages", () => {
       const predicate = position
         ? "(updated_at, id) < (($1->'cursor'->>'updatedAt')::timestamptz, ($1->'cursor'->>'id')::uuid)"
         : "true";
-      const bound = query.replace("__cursor__", predicate).replaceAll("$1", "$1::jsonb");
+      const bound = query
+        .replace("__search_filter__", "")
+        .replace("__cursor__", predicate)
+        .replaceAll("$1", "$1::jsonb");
       const plan = await database.pool.query<{
         "QUERY PLAN": Array<{ Plan: { "Shared Hit Blocks": number } }>;
       }>(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${bound}`, [

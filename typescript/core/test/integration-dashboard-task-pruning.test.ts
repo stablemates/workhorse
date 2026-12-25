@@ -8,11 +8,21 @@ const grownBy = 45_000;
 const rareQueue = "pruning-rare";
 const rareType = "pruning.rare";
 const rareTag = "pruning:rare";
+const rareId = "7e57ab1e-0000-4000-8000-00000000cafe";
 const procedures = ["dashboard_tasks_v1", "dashboard_tasks_cursor_v1"] as const;
 const probes = {
   tag: { tags: [rareTag] },
   queue: { queue: rareQueue },
   "task type": { taskType: rareType },
+  "queue search": { search: "RUNING-ra*e" },
+  "task type search": { search: "ning.rar" },
+  "full ID search": { search: rareId },
+  "ID prefix search": { search: rareId.slice(0, 20).toUpperCase() },
+} as const;
+/** Searches that select no task. Each must read no more as the table grows. */
+const misses = {
+  "missing name": { search: "no-such-name" },
+  "end of an ID": { search: rareId.slice(-12) },
 } as const;
 
 describe("dashboard task pruning", () => {
@@ -20,7 +30,7 @@ describe("dashboard task pruning", () => {
     await database.setup();
     // One task apart from the rest on each filterable column, so a request that names one of them
     // selects a single task however large the table grows around it.
-    await seedTasks(1, rareQueue, rareType, rareTag);
+    await seedTasks(1, rareQueue, rareType, rareTag, rareId);
     await seedTasks(seededTasks);
   });
 
@@ -38,7 +48,7 @@ describe("dashboard task pruning", () => {
     const grown = await measureProbes();
 
     for (const procedure of procedures) {
-      for (const name of Object.keys(probes)) {
+      for (const name of [...Object.keys(probes), ...Object.keys(misses)]) {
         const probe = `${procedure} ${name}`;
         // Three times, not once, because a larger table deepens every index a request seeks and
         // because how much the returned page costs to enrich varies with what it holds.
@@ -64,13 +74,15 @@ describe("dashboard task pruning", () => {
 async function measureProbes(): Promise<Record<string, number>> {
   const measured: Record<string, number> = {};
   for (const procedure of procedures) {
-    for (const [name, input] of Object.entries(probes)) {
+    for (const [name, input] of Object.entries({ ...probes, ...misses })) {
       const request = { ...input, pageSize: 25 };
       const tasks = await database.pool.query<{ total: number }>(
         `SELECT jsonb_array_length(workhorse.${procedure}($1::jsonb)->'tasks') AS total`,
         [JSON.stringify(request)],
       );
-      expect(tasks.rows[0]!.total, `${procedure} found no task to prune to`).toBe(1);
+      expect(tasks.rows[0]!.total, `${procedure} ${name} selected the wrong tasks`).toBe(
+        name in misses ? 0 : 1,
+      );
       measured[`${procedure} ${name}`] = await blocksRead(procedure, request);
     }
     measured[`${procedure} unfiltered`] = await blocksRead(procedure, { pageSize: 25 });
@@ -120,11 +132,12 @@ async function seedTasks(
   queue = "pruning-bulk",
   type = "pruning.bulk",
   tag = "pruning:bulk",
+  id: string | null = null,
 ): Promise<void> {
   await database.pool.query(
     `WITH seeded AS (
-       INSERT INTO workhorse.task(queue_name, task_type, payload, tags, max_attempts)
-       SELECT $2, $3, '{}'::jsonb, ARRAY[$4], 1 FROM generate_series(1, $1)
+       INSERT INTO workhorse.task(id, queue_name, task_type, payload, tags, max_attempts)
+       SELECT COALESCE($5::uuid, gen_random_uuid()), $2, $3, '{}'::jsonb, ARRAY[$4], 1 FROM generate_series(1, $1)
        RETURNING id
      )
      INSERT INTO workhorse.task_runtime(
@@ -133,7 +146,7 @@ async function seedTasks(
      SELECT id, $2, 'ready', 1, clock_timestamp(), clock_timestamp(),
             nextval('workhorse.ready_sequence_seq')
        FROM seeded`,
-    [count, queue, type, tag],
+    [count, queue, type, tag, id],
   );
   await database.pool.query(`ANALYZE workhorse.task;
      ANALYZE workhorse.task_query;
