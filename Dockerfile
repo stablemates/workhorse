@@ -166,7 +166,23 @@ COPY typescript/typeorm/package.json typescript/typeorm/
 COPY typescript/prisma/prisma/schema.prisma typescript/prisma/prisma/
 COPY typescript/adapter-conformance/prisma/schema.prisma typescript/adapter-conformance/prisma/
 RUN pnpm install --frozen-lockfile
-COPY . .
+# Leave out the directories that no step below reads, so a commit that changes only these does not
+# build the demo again. The language workers have their own stages, which copy their own sources.
+COPY --exclude=.github \
+     --exclude=benchmarks \
+     --exclude=docs \
+     --exclude=dotnet \
+     --exclude=go \
+     --exclude=jvm \
+     --exclude=ops \
+     --exclude=python \
+     --exclude=ruby \
+     --exclude=rust \
+     --exclude=site \
+     --exclude=typescript/adapter-conformance/test \
+     --exclude=typescript/core/test \
+     --exclude=typescript/frameworks \
+     . .
 # Links the sources the first install did not have. It downloads nothing.
 RUN pnpm install --frozen-lockfile --offline
 RUN pnpm build:runtime && pnpm --filter @stablemates/workhorse-demo build
