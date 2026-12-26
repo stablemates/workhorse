@@ -174,7 +174,12 @@ RUN pnpm build:runtime && pnpm --filter @stablemates/workhorse-demo build
 # dashboard facade is one, and core's optional peer on it would ship the facade with Vite and the
 # React UI libraries. The image serves the prebuilt bundle, so remove the devDependencies first.
 RUN cd typescript/demo && npm pkg delete devDependencies
-RUN pnpm --filter @stablemates/workhorse-demo deploy --prod --legacy /opt/workhorse-demo
+# By default, pnpm makes a hard link to each file in its store. The store is in an earlier image
+# layer, so overlayfs first copies the file to the new layer and flushes it to the disk. For 15,000
+# files on a hard disk, this step took 15 to 19 minutes. With `copy`, pnpm writes new files, without
+# that flush. Workspace packages still use hard links.
+RUN pnpm --filter @stablemates/workhorse-demo deploy --prod --legacy \
+    --config.package-import-method=copy /opt/workhorse-demo
 
 FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS runtime
 
