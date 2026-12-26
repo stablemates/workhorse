@@ -78,6 +78,10 @@ not from the machine. Concurrent compilers on a small build machine can then ask
 than it has. If a build genuinely needs more, raise `NODE_OPTIONS` at build time. Only the build
 stages set it, so neither published image carries the ceiling.
 
+Both builds need the Dockerfile frontend 1.19 or later, because `COPY --exclude` leaves out the files
+that a build never reads. BuildKit 0.34 and Docker Engine 29.9 include it. An older builder stops with
+`unknown flag: --exclude`.
+
 Both builds keep the Go build and module caches in BuildKit cache mounts, which persist in the
 builder between image builds. The site build compiles every Go documentation example as a gate, and
 the demo build compiles its Go worker; with a warm cache, each recompiles only what changed. The demo
