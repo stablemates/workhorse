@@ -34,9 +34,10 @@ describe.each(["Dockerfile", "Dockerfile.site"])("%s", (dockerfile) => {
       readFile(resolve(repositoryRoot, dockerfile), "utf8"),
       workspaceManifests(),
     ]);
-    const checkout = source.indexOf("\nCOPY . .\n");
+    // The copy names what it leaves out, so a commit that changes only those files builds nothing.
+    const checkout = source.search(/\nCOPY (?:--exclude=\S+ \\\n {5})+\. \.\n/);
     const install = source.indexOf("\nRUN pnpm install --frozen-lockfile\n");
-    expect(checkout).toBeGreaterThan(-1);
+    expect(checkout, "no `COPY --exclude=... . .` of the checkout").toBeGreaterThan(-1);
     expect(install).toBeGreaterThan(-1);
     expect(install).toBeLessThan(checkout);
 

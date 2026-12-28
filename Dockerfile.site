@@ -50,7 +50,20 @@ COPY typescript/typeorm/package.json typescript/typeorm/
 COPY typescript/prisma/prisma/schema.prisma typescript/prisma/prisma/
 COPY typescript/adapter-conformance/prisma/schema.prisma typescript/adapter-conformance/prisma/
 RUN pnpm install --frozen-lockfile
-COPY . .
+# Leave out the code that the site build never reads, so a commit that changes only the demo or the
+# DevTools does not build the site again. The example checks read the README files, `docs`, and the
+# sources of each language SDK, so do not add those here.
+COPY --exclude=.github/workflows \
+     --exclude=typescript/adapter-conformance/**/*.ts \
+     --exclude=typescript/core/test \
+     --exclude=typescript/demo/**/*.ts \
+     --exclude=typescript/devtools/**/*.ts \
+     --exclude=typescript/devtools-extension/**/*.ts \
+     --exclude=typescript/devtools-extension/**/*.tsx \
+     --exclude=typescript/devtools-extension/**/*.css \
+     --exclude=typescript/devtools-extension/**/*.html \
+     --exclude=typescript/frameworks/**/*.ts \
+     . .
 # Links the sources the first install did not have. It downloads nothing.
 RUN pnpm install --frozen-lockfile --offline
 
