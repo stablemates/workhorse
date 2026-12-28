@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   createExecutionPlan,
   normalizeComparativeOptions,
+  runChurnWorkers,
   stringifyComparativeResult,
   summarizeComparativeRuns,
   summarizePairedRuns,
@@ -176,6 +177,43 @@ describe("summaries", () => {
     expect(paired.throughputPerSecond.difference.mean).toBe(75);
     expect(paired.totalDurationMs.ratio.mean).toBe(1);
     expect(paired.walBytes.difference.mean).toBe(1_250);
+  });
+});
+
+describe("runChurnWorkers", () => {
+  it("claims the last batch when an empty claim overlaps the end of production", async () => {
+    const progress = { completedTasks: 0, claimLatencySamplesMs: [], producerRunning: true };
+    const ready: string[] = [];
+    let finishOverlappingClaim!: (task: null) => void;
+    const overlappingClaim = new Promise<null>((resolve) => {
+      finishOverlappingClaim = resolve;
+    });
+    let claims = 0;
+    const workers = runChurnWorkers(
+      {
+        design: "conventional",
+        schema: "unused",
+        claimSql: "unused",
+        enqueueMany: () => Promise.reject(new Error("The workers must not enqueue tasks.")),
+        claim: () => {
+          claims += 1;
+          return claims === 1 ? overlappingClaim : Promise.resolve(ready.shift() ?? null);
+        },
+        complete: () => Promise.resolve(true),
+      },
+      1,
+      "churn",
+      progress,
+    );
+
+    // The first claim read an empty queue. The producer commits its last batch and stops before
+    // the worker receives that result.
+    ready.push("last-1", "last-2");
+    progress.producerRunning = false;
+    finishOverlappingClaim(null);
+    await workers;
+
+    expect(progress.completedTasks).toBe(2);
   });
 });
 

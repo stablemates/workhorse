@@ -539,7 +539,7 @@ async function runWorkers(
   return { completedTasks, claimLatencySamplesMs };
 }
 
-async function runChurnWorkers(
+export async function runChurnWorkers(
   adapter: QueueAdapter,
   concurrency: number,
   workerPrefix: string,
@@ -549,11 +549,14 @@ async function runChurnWorkers(
     Array.from({ length: concurrency }, async (_, workerIndex) => {
       const workerId = `${workerPrefix}-${workerIndex + 1}`;
       while (true) {
+        // A claim that overlaps the last enqueue can miss the tasks of that enqueue. Only an empty
+        // claim that started after the producer stopped proves that no task is left to claim.
+        const producerStopped = !progress.producerRunning;
         const claimStarted = performance.now();
         const task = await adapter.claim(workerId);
         const claimDurationMs = performance.now() - claimStarted;
         if (task === null) {
-          if (!progress.producerRunning) return;
+          if (producerStopped) return;
           await delay(1);
           continue;
         }
