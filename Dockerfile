@@ -166,26 +166,48 @@ COPY typescript/typeorm/package.json typescript/typeorm/
 COPY typescript/prisma/prisma/schema.prisma typescript/prisma/prisma/
 COPY typescript/adapter-conformance/prisma/schema.prisma typescript/adapter-conformance/prisma/
 RUN pnpm install --frozen-lockfile
-# Leave out the directories that no step below reads, so a commit that changes only these does not
-# build the demo again. The language workers have their own stages, which copy their own sources.
+# The install above links the workspace packages from their manifests. Keep the
+# manifests and schemas, but omit the sources that these build steps do not read.
+# The language workers copy their own sources. The demo source comes after deploy.
 COPY --exclude=.github \
+     --exclude=*.md \
+     --exclude=Cargo.lock \
+     --exclude=Cargo.toml \
+     --exclude=Dockerfile* \
+     --exclude=api \
      --exclude=benchmarks \
      --exclude=docs \
      --exclude=dotnet \
      --exclude=go \
      --exclude=jvm \
+     --exclude=mise.toml \
      --exclude=ops \
+     --exclude=protocol \
      --exclude=python \
      --exclude=ruby \
      --exclude=rust \
      --exclude=site \
-     --exclude=typescript/adapter-conformance/test \
+     --exclude=support.json \
+     --exclude=typescript/adapter-conformance \
+     --exclude=typescript/core/benchmarks \
      --exclude=typescript/core/test \
+     --exclude=typescript/demo/*.md \
+     --exclude=typescript/demo/devtools \
+     --exclude=typescript/demo/src \
+     --exclude=typescript/demo/test \
+     --exclude=typescript/devtools \
+     --exclude=typescript/devtools-extension \
      --exclude=typescript/frameworks \
+     --exclude=typescript/knex \
+     --exclude=typescript/kysely \
+     --exclude=typescript/prisma \
+     --exclude=typescript/typeorm \
      . .
-# Links the sources the first install did not have. It downloads nothing.
-RUN pnpm install --frozen-lockfile --offline
-RUN pnpm build:runtime && pnpm --filter @stablemates/workhorse-demo build
+# The dashboard build includes core, the server, and the facade types for the demo.
+# Only Drizzle and OpenTelemetry are also necessary for the demo.
+RUN pnpm build:dashboard \
+    && pnpm --filter @stablemates/workhorse-drizzle --filter @stablemates/workhorse-otel \
+        --workspace-concurrency="$BUILD_CONCURRENCY" -r run build
 # `--prod` drops the demo's devDependencies but still lets them satisfy optional peers. The
 # dashboard facade is one, and core's optional peer on it would ship the facade with Vite and the
 # React UI libraries. The image serves the prebuilt bundle, so remove the devDependencies first.
@@ -196,6 +218,10 @@ RUN cd typescript/demo && npm pkg delete devDependencies
 # that flush. Workspace packages still use hard links.
 RUN pnpm --filter @stablemates/workhorse-demo deploy --prod --legacy \
     --config.package-import-method=copy /opt/workhorse-demo
+
+# A change to the demo source can reuse the production packages above.
+COPY typescript/demo/src/ typescript/demo/src/
+RUN pnpm --filter @stablemates/workhorse-demo build
 
 FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS runtime
 
@@ -235,6 +261,8 @@ ARG ALPINE_PYTHON_VERSION
 # the Python worker reads timestamps in UTC.
 RUN apk add --no-cache libpq python3=${ALPINE_PYTHON_VERSION} ruby ruby-bundler tzdata
 
+COPY --from=build /workhorse/typescript/demo/dist/ ./dist/
+
 USER node
 # The image build stops here if the runtime contract breaks: the interpreter is not the pinned
 # version, a worker cannot load its SDK, the time zone database is missing, or the node user can
@@ -243,10 +271,14 @@ USER node
 # bytecode into the layer.
 RUN set -eu \
   && python3 -B -c "import platform, sys; expected = sys.argv[1].split('-r')[0]; actual = platform.python_version(); sys.exit(0 if actual == expected else f'python3 is {actual}, the pin is {expected}')" "${ALPINE_PYTHON_VERSION}" \
+  && test -r dist/index.js && test -r dist/worker.js && test -r dist/prepare-schema.js \
+  && test -r node_modules/@stablemates/workhorse-dashboard-server/dist/app/index.html \
+  && test -r node_modules/@stablemates/workhorse/dist/src/cli/workhorse.js \
   && python3 -B -c "import workhorse._contracts" \
   && python3 -B -c "import zoneinfo; zoneinfo.ZoneInfo('America/New_York')" \
   && BUNDLE_GEMFILE=/opt/workhorse-ruby/Gemfile ruby -rbundler/setup -e 'require "stablemates/workhorse"' \
-  && node -e 'import("@stablemates/workhorse").then(() => import("@stablemates/workhorse-dashboard-server"))' \
+  && node --input-type=module -e 'import "@stablemates/workhorse"; import "@stablemates/workhorse-dashboard-server";' \
+  && node --input-type=module -e 'import "@stablemates/workhorse-drizzle"; import "@stablemates/workhorse-otel";' \
   && /opt/java/openjdk/bin/java --dry-run -cp '/opt/workhorse-jvm/*' run.workhorse.examples.programs.DemoWorkerProgram \
   && dotnet_check="$(/usr/share/dotnet/dotnet /opt/workhorse-dotnet/Workhorse.DemoWorker.dll 2>&1 || true)" \
   && if [ "$dotnet_check" != "DATABASE_URL_PRIMARY is required" ]; then echo "The .NET worker did not start: $dotnet_check" >&2; exit 1; fi \

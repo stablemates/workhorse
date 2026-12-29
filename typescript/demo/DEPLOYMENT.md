@@ -152,9 +152,15 @@ disagree. Both runtimes are Alpine builds, so they run on the musl C library of 
 Before the build finishes, a check loads the JVM worker's main class and starts the .NET worker until
 it asks for its database URL.
 
-The demo image carries only what the container runs. `pnpm deploy` copies the files that
-`files` in `typescript/demo/package.json` names, so a new file the container loads at runtime must
-be added there. The demo depends on `@stablemates/workhorse-dashboard-server`, which serves the
+The demo image reuses production packages when only the demo source changes.
+Put each standalone runtime script next to `typescript/demo/package.json`, for example
+`typescript/demo/preload.mjs`. Add its filename to the `files` list in that manifest.
+
+`pnpm deploy` copies the production packages and scripts before Docker copies `src/`.
+A `files` entry for `src/preload.mjs` cannot include that script in the image.
+Only the compiled output in `dist/` reaches the runtime image from `src/`.
+
+The demo depends on `@stablemates/workhorse-dashboard-server`, which serves the
 prebuilt dashboard. The dashboard facade, with Vite and the React UI libraries, stays a development
 dependency, and the build removes development dependencies before `pnpm deploy`.
 
