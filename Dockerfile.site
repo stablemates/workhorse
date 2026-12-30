@@ -50,12 +50,13 @@ COPY typescript/typeorm/package.json typescript/typeorm/
 COPY typescript/prisma/prisma/schema.prisma typescript/prisma/prisma/
 COPY typescript/adapter-conformance/prisma/schema.prisma typescript/adapter-conformance/prisma/
 RUN pnpm install --frozen-lockfile
-# Leave out the code that the site build never reads, so a commit that changes only the demo or the
-# DevTools does not build the site again. The example checks read the README files, `docs`, and the
-# sources of each language SDK, so do not add those here.
+# Copy only the files that the site needs before it compiles. The example checks read the
+# README files, `docs`, and the sources of each language SDK. Keep those files in this copy.
 COPY --exclude=.github/workflows \
+     --exclude=Dockerfile \
      --exclude=typescript/adapter-conformance/**/*.ts \
      --exclude=typescript/core/test \
+     --exclude=typescript/demo/DEPLOYMENT.md \
      --exclude=typescript/demo/**/*.ts \
      --exclude=typescript/devtools/**/*.ts \
      --exclude=typescript/devtools-extension/**/*.ts \
@@ -76,6 +77,9 @@ ENV GOMODCACHE=/root/go/pkg/mod
 RUN --mount=type=cache,target=/root/.cache/go-build \
     --mount=type=cache,target=/root/go/pkg/mod \
     pnpm build:core && pnpm docs:build
+# Only the image check reads the demo deployment guide. It keeps images that the guide loads
+# from the public site. A change to the guide must repeat this check, but not compile the site.
+COPY typescript/demo/DEPLOYMENT.md typescript/demo/
 # The site build copies all of site/public. Some diagram PNGs there serve only the repository's
 # Markdown, so the image would ship files that no page uses (SM-1673). This step removes them and
 # fails if a built page still names one.
