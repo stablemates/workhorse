@@ -4,7 +4,7 @@ go 1.26.0
 
 toolchain go1.26.12
 
-require github.com/jackc/pgx/v5 v5.13.0
+require github.com/jackc/pgx/v5 v5.14.0
 
 require (
 	github.com/google/uuid v1.6.0
@@ -15,7 +15,7 @@ require (
 	go.opentelemetry.io/otel/sdk/metric v1.48.0
 	go.opentelemetry.io/otel/trace v1.48.0
 	go.uber.org/goleak v1.3.0
-	golang.org/x/sys v0.50.0
+	golang.org/x/sys v0.51.0
 )
 
 require (
@@ -24,7 +24,7 @@ require (
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/puddle/v2 v2.2.3 // indirect
+	github.com/jackc/puddle/v2 v2.2.4 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.2 // indirect
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
