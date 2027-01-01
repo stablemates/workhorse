@@ -80,14 +80,14 @@
     "@mantine/notifications": "^9.8.2",
     "@phosphor-icons/react": "^2.1.10",
     "@stablemates/workhorse-dashboard-server": "workspace:*",
-    "recharts": "^3.11.1"
+    "recharts": "^3.11.3"
   },
   "devDependencies": {
     "@stablemates/workhorse": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "typescript": "^5.8.3",
-    "vite": "^8.3.8"
+    "vite": "^8.4.6"
   },
   "peerDependencies": {
     "@stablemates/workhorse": ">=1.0.0 <2.0.0",
