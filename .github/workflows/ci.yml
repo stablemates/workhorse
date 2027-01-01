@@ -965,9 +965,9 @@ jobs:
       - run: pnpm jvm:verification-metadata:check
 
   spring-boot:
-    name: Spring Boot 4.1 starter (Java ${{ fromJSON(needs.plan.outputs.jvm).include[0].java }})
-    # The jvm job tests the starter on the Spring Boot 4.0 floor. This job runs the same
-    # floor-compiled starter on Spring Boot 4.1 (ADR 0103, "Floors").
+    name: Spring Boot 4.2 starter (Java ${{ fromJSON(needs.plan.outputs.jvm).include[0].java }})
+    # The jvm job tests the starter on the Spring Boot 4.1 floor. This job runs the same
+    # floor-compiled starter on Spring Boot 4.2 (ADR 0103, "Floors").
     needs: plan
     if: fromJSON(needs.plan.outputs.lanes)['spring-boot']
     runs-on: depot-ubuntu-24.04
@@ -1023,7 +1023,7 @@ jobs:
           distribution: temurin
           java-version: ${{ fromJSON(needs.plan.outputs.jvm).include[0].java }}
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec tsx scripts/with-env.ts gradle -p jvm :workhorse-kotlin:test :workhorse-spring-boot-starter:test -Pworkhorse.springBoot=4.1
+      - run: pnpm exec tsx scripts/with-env.ts gradle -p jvm :workhorse-kotlin:test :workhorse-spring-boot-starter:test -Pworkhorse.springBoot=4.2
 
   spring-boot-snapshot:
     name: Spring Boot snapshot starter (non-blocking)

@@ -84,7 +84,8 @@ Runtime processes verify compatibility instead of changing the schema. Call
 Requires Java 21 or newer and PostgreSQL 15 through 18.
 
 The core needs PgJDBC 42.7.15 or newer and JSpecify. The Kotlin module needs Kotlin 2.2 or newer.
-The starter needs Spring Boot 4.0 or newer. If Spring Boot selects an older driver, override
+Starter 1.5.0 accepts Spring Boot 4.0. The next minor release requires Spring Boot 4.1 or newer.
+If Spring Boot selects an older driver, override
 `org.postgresql:postgresql` with 42.7.15 or newer. With the Spring Boot Maven parent, set
 `postgresql.version`. With the Spring Boot and `io.spring.dependency-management` plugins, set
 `extra["postgresql.version"] = "42.7.15"` in `build.gradle.kts` or `ext['postgresql.version'] = '42.7.15'`

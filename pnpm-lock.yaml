@@ -8,7 +8,8 @@ overrides:
   '@prisma/config>effect': 3.22.4
   deepmerge-ts: ^8.0.0
   gcp-metadata@8>gaxios: ^7.1.4
-  js-yaml@4: ^4.3.2
+  js-yaml@4: ^4.3.3
+  ws@8: ^8.23.4
   prisma@7.10.1>mysql2: 3.27.0
   htmlparser2@10>domutils: 4.1.2
 
@@ -382,7 +383,7 @@ importers:
         version: 1.16.5(@opentelemetry/api@1.9.1)
       '@orpc/server':
         specifier: 1.16.5
-        version: 1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.2)
+        version: 1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.4)
       '@stablemates/workhorse-dashboard-contract':
         specifier: workspace:*
         version: link:../dashboard-contract
@@ -425,7 +426,7 @@ importers:
         version: 1.16.5(@opentelemetry/api@1.9.1)
       '@orpc/server':
         specifier: 1.16.5
-        version: 1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.2)
+        version: 1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.4)
       '@stablemates/workhorse':
         specifier: workspace:*
         version: link:../core
@@ -1588,7 +1589,7 @@ packages:
     resolution: {integrity: sha512-+WHUeb3ISJmbQCp4pCwCfhX7gxdkI7WKFRhEWOmky68MwV/7o8/EDUp/bOwwvKDnQiCYZPp3RbZDjMnDvZiasA==}
     peerDependencies:
       crossws: '>=0.3.4'
-      ws: '>=8.18.1'
+      ws: ^8.23.4
     peerDependenciesMeta:
       crossws:
         optional: true
@@ -4657,8 +4658,8 @@ packages:
   js-tokens@4.0.0:
     resolution: {integrity: sha512-RdJUflcE3cUzKiMqQgsCu06FPu9UdIJO0beYbPhHN4k6apgJtifcoCtT9bcxOpYBtpD2kCM6Sbzg4CausW/PKQ==}
 
-  js-yaml@4.3.2:
-    resolution: {integrity: sha512-SFNOvSJ+Dgf/9An904Yx+CgSlIPCkIpao4qo51lpee25TIRejdH3rhR4EZMGoNx3/TP3O+wzWuiTFl4sqbltzA==}
+  js-yaml@4.3.3:
+    resolution: {integrity: sha512-Ba8qCsNXxvfnGJyExbqwstn5IFwq8XC2HkzWmJasttDy0B+wDPhZ6CfwcSpSUcgjChic8VBPQG0yumFhofT0rQ==}
     hasBin: true
 
   jsesc@3.1.0:
@@ -6267,8 +6268,8 @@ packages:
     resolution: {integrity: sha512-42AtmgqjV+X1VpdOfyTGOYRi0/zsoLqtXQckTmqTeybT+BDIbM/Guxo7x3pE2vtpr1ok6xRqM9OpBe+Jyoqyww==}
     engines: {node: '>=18'}
 
-  ws@8.23.2:
-    resolution: {integrity: sha512-k8Zc7HsqpROHbKpQHKLrwhmxCjtQjinQaM0+9KTmMvwl+kKvLKS3DZWvJYcBVcc1bRX0lo9T0zgVwmmclQ9V7g==}
+  ws@8.23.4:
+    resolution: {integrity: sha512-fCvBW950sCPQdxt9hnxMvBNfEuoVX+yoX47AfFV1lrNkH2UVa51ek9M44MbNYqJ8yL6akB3JNdzSYGjeDv3DMw==}
     engines: {node: '>=10.0.0'}
     peerDependencies:
       bufferutil: ^4.0.1
@@ -7542,7 +7543,7 @@ snapshots:
 
   '@orpc/interop@1.16.5': {}
 
-  '@orpc/server@1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.2)':
+  '@orpc/server@1.16.5(@opentelemetry/api@1.9.1)(ws@8.23.4)':
     dependencies:
       '@orpc/client': 1.16.5(@opentelemetry/api@1.9.1)
       '@orpc/contract': 1.16.5(@opentelemetry/api@1.9.1)
@@ -7556,7 +7557,7 @@ snapshots:
       '@orpc/standard-server-peer': 1.16.5(@opentelemetry/api@1.9.1)
       cookie: 1.1.1
     optionalDependencies:
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - '@opentelemetry/api'
       - fastify
@@ -10102,7 +10103,7 @@ snapshots:
       buffer-image-size: 0.6.4
       entities: 7.0.1
       whatwg-mimetype: 3.0.0
-      ws: 8.23.2
+      ws: 8.23.4
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
@@ -10279,7 +10280,7 @@ snapshots:
 
   js-tokens@4.0.0: {}
 
-  js-yaml@4.3.2:
+  js-yaml@4.3.3:
     dependencies:
       argparse: 2.0.1
 
@@ -12249,7 +12250,7 @@ snapshots:
       string-width: 7.2.0
       strip-ansi: 7.2.0
 
-  ws@8.23.2: {}
+  ws@8.23.4: {}
 
   wxt@0.21.5(esbuild@0.28.2)(oxc-parser@0.156.0)(rolldown@1.5.1)(typescript@5.9.3)(vite@8.4.5(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1)):
     dependencies:
@@ -12302,7 +12303,7 @@ snapshots:
       '@oozcitak/dom': 2.0.2
       '@oozcitak/infra': 2.0.2
       '@oozcitak/util': 10.0.0
-      js-yaml: 4.3.2
+      js-yaml: 4.3.3
 
   xmlchars@2.2.0: {}
 

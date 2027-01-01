@@ -21,8 +21,8 @@
  *    `scripts/jvm-verification-metadata/resolve.init.gradle.kts`. It also runs the tasks that
  *    resolve detached configurations: `assemble`, `spotlessCheck`, `lint -Pworkhorse.lint`, and the
  *    two `:api-snapshot` tasks.
- * 2. The second run resolves every configuration again with `-Pworkhorse.springBoot=4.1`, the
- *    versions of the Spring Boot 4.1 CI lane.
+ * 2. The second run resolves every configuration again with `-Pworkhorse.springBoot=4.2`, the
+ *    versions of the Spring Boot 4.2 CI lane.
  *
  * The snapshot lane (`-Pworkhorse.springBoot=snapshot`) is not in the file. A snapshot changes
  * without notice, so the starter and the Kotlin module turn verification off only for their two
@@ -96,7 +96,7 @@ const passes: readonly (readonly string[])[] = [
     ":api-snapshot:kotlinApi",
     "-Pworkhorse.lint",
   ],
-  ["resolveAllConfigurations", "-Pworkhorse.springBoot=4.1"],
+  ["resolveAllConfigurations", "-Pworkhorse.springBoot=4.2"],
 ];
 
 /** The comment that opens the committed file. An XML comment cannot hold two hyphens in a row. */
