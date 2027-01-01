@@ -6,7 +6,7 @@
 # typescript/demo/DEPLOYMENT.md describes.
 ARG ALPINE_PYTHON_VERSION=3.14.11-r0
 
-FROM golang:1.26.12-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS go-build
+FROM golang:1.26.12-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS go-build
 
 WORKDIR /workhorse/go
 ARG BUILD_CONCURRENCY=4
@@ -38,7 +38,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 # The Ruby worker runs on the runtime stage's Alpine Ruby, so its gems install on that same base. The
 # lockfile pins every gem and its checksum. pg's prebuilt musl gem carries libpq, so nothing compiles.
-FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS ruby-build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS ruby-build
 
 RUN apk add --no-cache ruby ruby-bundler
 WORKDIR /opt/workhorse-ruby
@@ -97,7 +97,7 @@ FROM ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d
 # The dependencies install on the runtime stage's base and its pinned python3, not on a Python
 # image, so the build and the runtime use one interpreter. uv leaves its install lock in the target
 # directory, and anyone can write that file, so the step removes it.
-FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS python-build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS python-build
 
 ARG ALPINE_PYTHON_VERSION
 RUN apk add --no-cache python3=${ALPINE_PYTHON_VERSION}
@@ -123,7 +123,7 @@ RUN uv export \
   && rm /opt/workhorse-python/.lock
 COPY python/src/workhorse/ /opt/workhorse-python/workhorse/
 
-FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS build
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=$PNPM_HOME:$PATH
@@ -223,7 +223,7 @@ RUN pnpm --filter @stablemates/workhorse-demo deploy --prod --legacy \
 COPY typescript/demo/src/ typescript/demo/src/
 RUN pnpm --filter @stablemates/workhorse-demo build
 
-FROM node:24-alpine@sha256:06d7adf3e0ef61a13f1d28682726366f97a15aa1888c934d3ecec86c33918b53 AS runtime
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS runtime
 
 ENV NODE_ENV=production
 ENV PORT=3000
