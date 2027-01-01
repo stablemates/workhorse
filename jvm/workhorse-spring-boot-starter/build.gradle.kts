@@ -8,18 +8,18 @@ evaluationDependsOn(":workhorse")
 
 val coreTests = project(":workhorse").the<SourceSetContainer>()["test"].output
 
-// The Spring Boot line of the test class paths: `4.0` (the floor), `4.1`, or `snapshot`. The main
+// The Spring Boot line of the test class paths: `4.1` (the floor), `4.2`, or `snapshot`. The main
 // sources always compile against the floor, so a newer line tests the floor-compiled jar.
-val springBootLine = providers.gradleProperty("workhorse.springBoot").getOrElse("4.0")
+val springBootLine = providers.gradleProperty("workhorse.springBoot").getOrElse("4.1")
 val springBootTestVersion =
   the<VersionCatalogsExtension>()
     .named("libs")
     .findVersion(
       when (springBootLine) {
-        "4.0" -> "spring-boot"
-        "4.1" -> "spring-boot-4-1"
+        "4.1" -> "spring-boot"
+        "4.2" -> "spring-boot-4-2"
         "snapshot" -> "spring-boot-snapshot"
-        else -> throw GradleException("workhorse.springBoot must be 4.0, 4.1, or snapshot")
+        else -> throw GradleException("workhorse.springBoot must be 4.1, 4.2, or snapshot")
       }
     )
     .get()
@@ -100,7 +100,7 @@ dependencies {
 
 // Each published variant takes the version that the compile class path resolves. The Spring Boot
 // floor gives the version of each optional module that names none. jackson-databind names its
-// floor, 3.1.7, which is above the version of the Spring Boot floor (ADR 0103, "Amendment: the JVM
+// floor, which is above the version of the Spring Boot floor (ADR 0103, "Amendment: the JVM
 // floors rise past their known advisories").
 extensions.configure<PublishingExtension> {
   publications.named<MavenPublication>("maven") {

@@ -33,19 +33,19 @@ evaluationDependsOn(":workhorse")
 
 val coreTests = project(":workhorse").the<SourceSetContainer>()["test"].output
 
-// The Spring Boot line of the Spring tests, as in the starter: `4.0` (the floor), `4.1`, or
+// The Spring Boot line of the Spring tests, as in the starter: `4.1` (the floor), `4.2`, or
 // `snapshot`. `SuspendTransactionTest` calls the suspend wrappers inside a Spring transaction. The
 // Spring modules are test dependencies only, so the published POM names none of them.
-val springBootLine = providers.gradleProperty("workhorse.springBoot").getOrElse("4.0")
+val springBootLine = providers.gradleProperty("workhorse.springBoot").getOrElse("4.1")
 val springBootTestVersion =
   the<VersionCatalogsExtension>()
     .named("libs")
     .findVersion(
       when (springBootLine) {
-        "4.0" -> "spring-boot"
-        "4.1" -> "spring-boot-4-1"
+        "4.1" -> "spring-boot"
+        "4.2" -> "spring-boot-4-2"
         "snapshot" -> "spring-boot-snapshot"
-        else -> throw GradleException("workhorse.springBoot must be 4.0, 4.1, or snapshot")
+        else -> throw GradleException("workhorse.springBoot must be 4.1, 4.2, or snapshot")
       }
     )
     .get()
@@ -73,7 +73,7 @@ dependencies {
   testImplementation(libs.spring.boot.starter.jdbc)
   testImplementation(libs.spring.boot.jackson)
   // The jackson-databind floor of the starter's `jackson` feature, above the version of each tested
-  // BOM. Without it, the tests run on the 3.1.5 of the Spring Boot BOM (SM-2096).
+  // BOM. Without it, the tests take the older version from the Spring Boot BOM (SM-2096).
   testImplementation(libs.jackson.databind)
 }
 

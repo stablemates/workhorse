@@ -45,7 +45,7 @@ class AutoConfigurationTest {
   @Test
   void runsOnTheSelectedSpringBootLine() {
     // The build passes -Pworkhorse.springBoot to the tests, so each CI job proves its line.
-    String line = System.getProperty("workhorse.springBoot", "4.0");
+    String line = System.getProperty("workhorse.springBoot", "4.1");
     String version = SpringBootVersion.getVersion();
     if (line.equals("snapshot")) {
       assertThat(version).endsWith("-SNAPSHOT");

@@ -4,26 +4,21 @@
 pgjdbc = "42.7.15"
 jspecify = "1.0.1"
 # The OpenTelemetry API that the core compiles against, an optional dependency (ADR 0103,
-# "Telemetry"). 1.67.0 is the first release that fixes GHSA-ccrj-gw8r-854m. No Spring Boot BOM
-# manages it yet: 4.1.2 manages 1.62.0, and the Spring Boot floor manages 1.55.0.
+# "Telemetry"). 1.67.0 is the first release that fixes GHSA-ccrj-gw8r-854m.
+# Spring Boot 4.1.4 manages 1.62.0, and Spring Boot 4.2.1 manages 1.68.0.
 opentelemetry = "1.68.0"
 # The dashboard backend compiles against the Jakarta Servlet floor of ADR 0103.
 jakarta-servlet = "6.0.0"
-# The servlet container for the dashboard tests: the Tomcat that Spring Boot 4.1.1, the newest 4.1
-# release, manages as `tomcat.version` in spring-boot-dependencies-4.1.1.pom on Maven Central.
-tomcat = "11.0.29"
-# The connection pool of the core's pool tests (SM-1569) and of the JVM demo worker (SM-1832): the
-# HikariCP that Spring Boot 4.0.8 manages, which the connection budget probe also resolves. HikariCP
-# asks for slf4j-api 2.0.17, and the tests and the demo worker take the 2.0.18 that the same BOM
-# manages instead. The demo worker sends the HikariCP log to java.util.logging with slf4j-jdk14.
+# The dashboard tests use the Tomcat version from spring-boot-dependencies-4.2.1.pom.
+tomcat = "11.0.30"
+# The core pool tests (SM-1569) and the JVM demo worker (SM-1832) use HikariCP and SLF4J
+# from the Spring Boot 4.2.1 BOM. The demo worker sends the HikariCP log to java.util.logging.
 hikaricp = "7.1.0"
 slf4j = "2.0.20"
 kotlin = "2.4.21"
 kotlin-core-libraries = "2.2.21"
-spring-boot = "4.0.8"
-# The jackson-databind floor of the starter's `jackson` feature: the first Jackson 3 release that
-# fixes the seven advisories of SM-1467. No Spring Boot BOM manages it yet: 4.0.8 and 4.1.1 manage
-# 3.1.5. jackson-databind 3.1.7 requires jackson-core 3.1.7.
+spring-boot = "4.1.4"
+# The starter's jackson feature uses a newer jackson-databind than the 3.1.9 in both BOMs.
 jackson = "3.3.0"
 junit = "6.1.3"
 errorprone = "2.53.0"
@@ -34,10 +29,10 @@ spotless = "8.12.0"
 google-java-format = "1.36.1"
 # The Kotlin formatter: the default of Spotless 8.10.4 (plugin-gradle/CHANGES.md, "8.10.4").
 ktfmt = "0.65"
-# The Spring Boot lines the starter tests run on besides the 4.0 floor (ADR 0103, "Floors").
-# `-Pworkhorse.springBoot=4.1` or `=snapshot` selects one for the starter's test class paths.
-spring-boot-4-1 = "4.1.1"
-spring-boot-snapshot = "4.2.0-SNAPSHOT"
+# The Spring Boot lines the starter tests run on besides the 4.1 floor (ADR 0103, "Floors").
+# `-Pworkhorse.springBoot=4.2` or `=snapshot` selects one for the starter's test class paths.
+spring-boot-4-2 = "4.2.1"
+spring-boot-snapshot = "4.2.2-SNAPSHOT"
 # The kotlinx-coroutines floor of the Kotlin module (ADR 0103, "Floors"). 1.10.2 is the newest
 # release that requires kotlin-stdlib 2.1.0, so a Kotlin 2.2 caller resolves no newer standard
 # library through it. 1.11.0 requires kotlin-stdlib 2.2.20.

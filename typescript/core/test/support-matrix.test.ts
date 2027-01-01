@@ -649,14 +649,18 @@ describe("supported version constants", () => {
     // the `spring-boot` job tests the newest line with the floor-compiled jar.
     expect(springBoot.tested[0]).toBe(springBoot.minimum);
     // The floor line selects the `spring-boot` catalogue version, and each newer line selects its
-    // own, such as `spring-boot-4-1`. The floor is also the line a build uses by default.
-    expect(starterBuild).toContain(
-      `providers.gradleProperty("workhorse.springBoot").getOrElse("${springBoot.minimum}")`,
-    );
+    // own, such as `spring-boot-4-2`. Both modules use the floor by default.
+    for (const build of [starterBuild, kotlinBuild]) {
+      expect(build).toContain(
+        `providers.gradleProperty("workhorse.springBoot").getOrElse("${springBoot.minimum}")`,
+      );
+    }
     for (const [index, line] of springBoot.tested.entries()) {
       const key = index === 0 ? "spring-boot" : `spring-boot-${line.replace(".", "-")}`;
       expect(minor(catalogue.versions[key])).toBe(line);
-      expect(starterBuild).toContain(`"${line}" -> "${key}"\n`);
+      for (const build of [starterBuild, kotlinBuild]) {
+        expect(build).toContain(`"${line}" -> "${key}"\n`);
+      }
     }
     const newestSpringBoot = springBoot.tested.at(-1);
     expect(workflow).toContain(`name: Spring Boot ${newestSpringBoot} starter`);

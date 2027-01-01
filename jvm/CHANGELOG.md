@@ -18,6 +18,12 @@ migrations, and inside a major line a migration only adds.
   page. A filter menu reads only the values that contain the text that the operator types.
   Several values need schema 148.
 
+### Changed
+
+- The starter requires Spring Boot 4.1 or newer. Spring Boot 4.0 reached the end of open-source
+  support on 2026-12-31. Upgrade Spring Boot before you install the next minor release of the starter.
+  CI tests the starter on Spring Boot 4.1 and 4.2.
+
 ## 1.5.0 — 2026-12-18
 
 The npm packages, Python distribution, Go module, Rust crate, Ruby gem, JVM artifacts, and .NET

@@ -26,6 +26,9 @@ This boundary is about correctness only. It is not a performance claim; see
 A supported runtime is not the same as a supported release. [`SECURITY.md`](../SECURITY.md) states
 which released versions receive fixes.
 
+The table shows the versions that CI tests today. The Spring Boot minimum applies to the next
+minor release of the starter. Starter 1.5.0 still accepts the previous Spring Boot line.
+
 ## Supported versions
 
 | Runtime      | Supported         | Minimum | End of life                                                    | Notes                                                                                           |
@@ -38,7 +41,7 @@ which released versions receive fixes.
 | Active Job   | 8.1               | 8.1     | 8.1: 2027-10-10                                                | The Rails adapter. Rails dates are the end of security support.                                 |
 | Java         | 21, 25, 27        | 21      | 21: 2029-12, 25: 2031-09, 27: 2027-03                          | Every JVM module compiles with `--release 21`. The dates are Temurin support.                   |
 | Kotlin       | 2.2 and newer     | 2.2     | No date; the Kotlin compiler drops a language version          | `workhorse-kotlin` sets language and API version 2.2. kotlinx-coroutines 1.10.2 is the minimum. |
-| Spring Boot  | 4.0, 4.1          | 4.0     | 4.0: 2026-12-31, 4.1: 2027-07-31                               | The starter. The dates are the end of open-source support.                                      |
+| Spring Boot  | 4.1, 4.2          | 4.1     | 4.1: 2027-07-31, 4.2: 2027-12-31                               | The starter. The dates are the end of open-source support.                                      |
 | PgJDBC       | 42.7.15 and newer | 42.7.15 | No date; the dependency range rule applies                     | The JDBC driver of every JVM module.                                                            |
 | .NET         | 10, 11            | 10      | 10: 2028-11-14, 11: not announced                              | Every package targets `net10.0`. `Microsoft.Extensions.*` 10.0.0 is the minimum.                |
 | Npgsql       | 10.0.3 and newer  | 10.0.3  | No date; the dependency range rule applies                     | The driver of every .NET package.                                                               |
@@ -120,10 +123,10 @@ floor. The `spring-boot` CI job tests the same jar on the newest tested Spring B
 CI job tests it on the next Spring Boot snapshot. That CI job does not block a release.
 
 The JVM floors exclude the releases with the advisories that ADR 0103 lists. The core and the
-starter declare the OpenTelemetry API 1.67.0 as an optional dependency. The `jackson` feature of the
-starter declares `jackson-databind` 3.1.7.
+starter declare the OpenTelemetry API 1.68.0 as an optional dependency. The `jackson` feature of the
+starter declares `jackson-databind` 3.3.0.
 
-Spring Boot 4.0.8 manages PgJDBC 42.7.13. If dependency management selects a driver below
+Spring Boot 4.1.4 and 4.2.1 manage PgJDBC 42.7.15. If dependency management selects a driver below
 42.7.15, override `org.postgresql:postgresql` with 42.7.15 or later:
 
 - With the Spring Boot Maven parent, set `postgresql.version`.
@@ -455,7 +458,7 @@ and the Ruby gem on RubyGems. The Go module, the Rust crate, the three JVM artif
 | `workhorse` (crate)                           | Rust clients, workers, schema command, and Axum dashboard   | None; optional `sqlx`, `opentelemetry`, and `dashboard` features                                              |
 | `run.workhorse:workhorse`                     | Java clients, workers, and Servlet dashboard                | None; includes PgJDBC >= 42.7.15                                                                              |
 | `run.workhorse:workhorse-kotlin`              | Kotlin coroutine extensions                                 | `run.workhorse:workhorse`, Kotlin >= 2.2                                                                      |
-| `run.workhorse:workhorse-spring-boot-starter` | Spring Boot auto-configuration and dashboard                | `run.workhorse:workhorse`, Spring Boot >= 4.0                                                                 |
+| `run.workhorse:workhorse-spring-boot-starter` | Spring Boot auto-configuration and dashboard                | `run.workhorse:workhorse`, Spring Boot >= 4.0 for starter 1.5.0, >= 4.1 for the next minor release            |
 | `Workhorse`                                   | .NET clients and workers                                    | None; includes Npgsql >= 10.0.3                                                                               |
 | `Workhorse.Hosting`                           | Generic Host worker integration                             | `Workhorse`, `Microsoft.Extensions.Hosting.Abstractions` >= 10.0.0                                            |
 | `Workhorse.EntityFrameworkCore`               | EF Core DbContext transaction provider                      | `Workhorse`, `Microsoft.EntityFrameworkCore.Relational` >= 10.0.0                                             |
