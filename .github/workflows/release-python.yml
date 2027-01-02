@@ -127,7 +127,7 @@ jobs:
           path: python/dist
       # Keep this pin and the publish job's pin the same. A new pin can need a newer uv, so move it
       # only with a passing rehearsal.
-      - uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
+      - uses: astral-sh/attest-action@feb3cb0c981e24ce823147a4d0027be06c8276d5 # v0.0.8
         with:
           paths: python/dist/*
       - run: node scripts/check-attestation-upload.ts python/dist
@@ -151,7 +151,7 @@ jobs:
           name: python-distributions
           path: python/dist
       # The same pin as attestation-rehearsal, which proves it with the pinned uv.
-      - uses: astral-sh/attest-action@39b6ce43875c196a579e31635b11aa2a2036384a # v0.0.7
+      - uses: astral-sh/attest-action@feb3cb0c981e24ce823147a4d0027be06c8276d5 # v0.0.8
         with:
           paths: python/dist/*
       - run: uv publish --trusted-publishing always python/dist/*
