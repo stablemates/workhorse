@@ -143,7 +143,7 @@ async function selectedRuns(files: readonly string[]): Promise<string[]> {
       { cwd: directory, encoding: "utf8", env },
     );
     if (result.status !== 0) throw new Error(`lefthook failed: ${result.stderr}`);
-    return [...result.stdout.matchAll(/^selected-(\d+)$/gm)].map(
+    return [...result.stdout.matchAll(/^ *selected-(\d+)$/gm)].map(
       (match) => commands[Number(match[1])]!,
     );
   } finally {

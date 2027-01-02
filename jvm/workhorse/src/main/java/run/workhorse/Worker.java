@@ -2127,12 +2127,12 @@ public final class Worker implements AutoCloseable {
     }
     int claimLimit = Math.min(limit, fastLimit);
     if (claimLimit <= 0) {
-      return List.of();
+      return new ArrayList<>();
     }
     if (!knownFast) {
       String tier = readTier(run, name);
       if (tier == null) {
-        return List.of();
+        return new ArrayList<>();
       }
       if (!"fast".equals(tier)) {
         markFullTier(name, probeAt);
@@ -2177,7 +2177,7 @@ public final class Worker implements AutoCloseable {
       permit.release();
     }
     if (withdrawn.get()) {
-      return List.of();
+      return new ArrayList<>();
     }
     markFastTier(name);
     // A claim that finds nothing still returns one row, with every claim column null.
