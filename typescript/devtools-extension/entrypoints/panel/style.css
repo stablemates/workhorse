@@ -452,7 +452,7 @@ dialog::backdrop {
   max-width: none;
   max-height: 85vh;
   border-radius: 8px 8px 0 0;
-  padding-inline: max(14px, calc((100vw - 850px)/2));
+  padding-inline: max(14px, calc((100vw - 850px) / 2));
 }
 .task-sheet::backdrop {
   background: rgb(0 0 0 / 18%);

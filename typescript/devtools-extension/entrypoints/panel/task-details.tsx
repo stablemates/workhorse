@@ -13,7 +13,7 @@ type Details = {
   history?: HistoryRead;
 };
 
-export function Outcomes({ links, id }: { links: Links; id: string }) {
+function Outcomes({ links, id }: { links: Links; id: string }) {
   if (!links.actions) return [...(links.outcomes.get(id) ?? [])].join(", ") || "Not linked";
   return (
     links.actions.get(id)?.map(({ action, outcome }, index) => (

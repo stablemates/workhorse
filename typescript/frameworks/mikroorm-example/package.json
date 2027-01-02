@@ -3,9 +3,9 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "@mikro-orm/core": "7.2.13",
-    "@mikro-orm/postgresql": "7.2.13",
+    "@mikro-orm/core": "7.2.16",
+    "@mikro-orm/postgresql": "7.2.16",
     "@stablemates/workhorse-kysely": "link:../../kysely",
-    "kysely": "0.29.9"
+    "kysely": "0.29.10"
   }
 }
