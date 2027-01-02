@@ -4,6 +4,6 @@
   "type": "module",
   "devDependencies": {
     "@stablemates/workhorse": "link:../../core",
-    "stripe": "23.2.0"
+    "stripe": "23.4.0"
   }
 }

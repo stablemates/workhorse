@@ -69,7 +69,7 @@
     "recharts": "^3.11.3"
   },
   "devDependencies": {
-    "@orpc/client": "1.16.5",
+    "@orpc/client": "1.17.4",
     "@stablemates/workhorse": "workspace:*",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
