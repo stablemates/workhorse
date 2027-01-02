@@ -1174,13 +1174,13 @@ pnpm exec tsx scripts/with-env.ts sh -c \
 - session flush, savepoints, and structured idempotency errors;
 - cancellation and pool reuse.
 
-The example uses SQLAlchemy `2.1.1`, Psycopg `3.3.9`, and greenlet `3.5.6` in a separate environment.
+The example uses SQLAlchemy `2.1.10`, Psycopg `3.3.11`, and greenlet `3.5.6` in a separate environment.
 The Python SDK does not install SQLAlchemy. Applications install their own ORM and driver.
 
 ### Do not use the asyncpg dialect of SQLAlchemy
 
 Workhorse does not support the asyncpg dialect of SQLAlchemy. A test, the discriminator, shows two
-separate problems. It uses SQLAlchemy `2.1.1` and asyncpg `0.32.0`.
+separate problems. It uses SQLAlchemy `2.1.10` and asyncpg `0.32.0`.
 
 The first problem is the transaction. A logical `connection.begin()` does not start the physical
 transaction of asyncpg. If you get the driver connection before an ORM statement,

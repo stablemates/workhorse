@@ -13,9 +13,9 @@ This is an application recipe, not a Workhorse checkpointer or an SDK adapter.
 
 [`python/examples/langgraph_approval.py`](langgraph_approval.py) uses a separate [lockfile](../frameworks/langgraph/uv.lock):
 
-- `langgraph==1.2.25`
+- `langgraph==1.3.6`
 - `langgraph-checkpoint-postgres==3.3.0`
-- `langgraph-checkpoint==4.3.0`
+- `langgraph-checkpoint==4.4.2`
 
 The recipe uses `StateGraph.compile(checkpointer=...)`, `PostgresSaver.setup()`, `interrupt`,
 `StateSnapshot.interrupts`, `Interrupt.id`, and `Command(resume={interrupt_id: decision})`.
