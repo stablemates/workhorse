@@ -55,7 +55,7 @@ jobs:
       # /usr/bin, the action puts /usr/bin first on the PATH, where /usr/bin/go is an older Go. Each
       # later setup step puts its own directory ahead of /usr/bin, so the pinned tools stay first
       # (SM-1484).
-      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: 9.8.2 # Pinned to the gradle version in mise.toml.
           cache-disabled: true
@@ -69,14 +69,14 @@ jobs:
         with:
           node-version: 22
           package-manager-cache: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: 1.89.0 # Pinned to the rust version in mise.toml.
           components: rustfmt, clippy
           cache: false
       # Not `bundler-cache`: the release check installs the gem's own bundle, and a cache restored
       # into the job that builds the published artifacts would let an earlier run decide its gems.
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: 3.4.11 # Pinned to the ruby version in mise.toml.
       # The JVM release check builds and signs the three artifacts. Not the Gradle cache: a cache
@@ -220,7 +220,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: 1.89.0 # Pinned to the rust version in mise.toml.
           cache: false
@@ -287,7 +287,7 @@ jobs:
           persist-credentials: false
       # No `bundler-cache`, for the same reason as the publish job: this job can mint a RubyGems
       # token, so the lockfile alone decides what runs beside it.
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: 3.4.11 # Pinned to the ruby version in mise.toml.
       - name: Compare the gem version with the tag
@@ -458,7 +458,7 @@ jobs:
       # later setup step puts its own directory ahead of /usr/bin, so the pinned tools stay first
       # (SM-1484).
       - if: steps.version.outputs.publish == 'true'
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           gradle-version: 9.8.2 # Pinned to the gradle version in mise.toml.
           cache-disabled: true
