@@ -1,4 +1,10 @@
-import { DEFAULT_THEME, MantineProvider } from "@mantine/core";
+import {
+  DEFAULT_THEME,
+  MantineProvider,
+  NavLink,
+  UnstyledButton,
+  useMantineTheme,
+} from "@mantine/core";
 import { readdirSync, readFileSync } from "node:fs";
 import { createElement, type ComponentType } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -205,13 +211,27 @@ describe("task and event drawers", () => {
   });
 });
 
+function CursorControls() {
+  expect(useMantineTheme().cursorType).toBe("pointer");
+  return (
+    <>
+      <NavLink href="/tasks" label="Tasks" />
+      <UnstyledButton>Refresh</UnstyledButton>
+    </>
+  );
+}
+
 describe("pointer cursor on controls", () => {
   it("sets the Mantine cursor type to pointer for navigation links and buttons", async () => {
     vi.stubGlobal("window", { matchMedia: () => ({ matches: false }) });
     const { WorkhorseThemeProvider } = await import("./theme.js");
-    const html = renderToStaticMarkup(createElement(WorkhorseThemeProvider, null, null));
-    // Mantine 9.8.3 and later give a NavLink, an UnstyledButton, and other controls this cursor.
-    expect(html).toContain("--mantine-cursor-type: pointer");
+    const html = renderToStaticMarkup(
+      <WorkhorseThemeProvider>
+        <CursorControls />
+      </WorkhorseThemeProvider>,
+    );
+    expect(html).toMatch(/<a [^>]*href="\/tasks"[^>]*>.*Tasks.*<\/a>/);
+    expect(html).toMatch(/<button [^>]*type="button"[^>]*>Refresh<\/button>/);
   });
 });
 

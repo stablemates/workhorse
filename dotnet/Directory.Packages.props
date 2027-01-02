@@ -21,4 +21,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.3" />
   </ItemGroup>
+  <ItemGroup Label="Example dependencies" Condition="'$(MSBuildProjectName)' == 'Workhorse.Examples'">
+    <PackageVersion Update="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+  </ItemGroup>
 </Project>

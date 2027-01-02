@@ -114,8 +114,8 @@ actual command run verifies the executable, not only a copied snippet.
 | ---------------------- | --------------------------------- |
 | GORM                   | `v1.31.2`                         |
 | PostgreSQL dialector   | `v1.6.3`                          |
-| pgx                    | `v5.13.0`, through `database/sql` |
-| PostgreSQL (local run) | `18.6`                            |
+| pgx                    | `v5.14.0`, through `database/sql` |
+| PostgreSQL (local run) | `18.7`                            |
 
 CI runs the fixture in the Go and PostgreSQL lane of the repository. The fixture runs with both
 `*sql.Tx` and the GORM `*gorm.PreparedStmtTX`, which `PrepareStmt` enables.

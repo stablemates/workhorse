@@ -21,7 +21,7 @@ spring-boot = "4.1.4"
 # The starter's jackson feature uses a newer jackson-databind than the 3.1.9 in both BOMs.
 jackson = "3.3.0"
 junit = "6.1.3"
-errorprone = "2.53.0"
+errorprone = "2.54.0"
 errorprone-plugin = "5.2.0"
 nullaway = "0.14.4"
 spotless = "8.12.0"
@@ -39,7 +39,7 @@ spring-boot-snapshot = "4.2.2-SNAPSHOT"
 kotlinx-coroutines = "1.10.2"
 # The documentation engine for the KDoc of `workhorse-kotlin`. Its HTML goes into the module's
 # `-javadoc.jar`, because the module has no Java sources for the javadoc tool (SM-1507).
-dokka = "2.3.0"
+dokka = "2.3.1"
 # Build-only floors (SM-2096). Plugins load these libraries into the Gradle build that signs the
 # release. Each floor is the first release past the advisories that OSV reports for the version that
 # a plugin asks for. `build.gradle.kts` makes each floor a dependency constraint, so it only raises a
@@ -49,7 +49,7 @@ dokka = "2.3.0"
 # - Bouncy Castle, which the Kotlin plugin loads at 1.84: GHSA-9pwp-9qqc-pr26, GHSA-qp49-qgx5-5m26.
 # - Guava, which google-java-format and ktfmt load at 32.1.3-jre and 33.5.0-jre:
 #   GHSA-xxph-c9ww-hj94. 33.8.0-jre is the version that the rest of the build resolves.
-floor-jackson2 = "2.23.0"
+floor-jackson2 = "2.23.1"
 floor-bouncycastle = "1.87"
 floor-guava = "33.8.0-jre"
 
