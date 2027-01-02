@@ -47,8 +47,8 @@ importers:
         specifier: link:../../core
         version: link:../../core
       stripe:
-        specifier: 23.2.0
-        version: 23.2.0
+        specifier: 23.4.0
+        version: 23.4.0
 
 packages:
 
@@ -285,8 +285,8 @@ packages:
     resolution: {integrity: sha512-UcjcJOWknrNkF6PLX83qcHM6KHgVKNkV62Y8a5uYDVv9ydGQVwAHMKqHdJje1VTWpljG0WYpCDhrCdAOYH4TWg==}
     engines: {node: '>= 10.x'}
 
-  stripe@23.2.0:
-    resolution: {integrity: sha512-0W0J4yA9qFO2rnF61v8Y62OiO2SmAR+Cv04VJaFUMpCxiq8lG5bxEYbeSMSpMDR9ofFZGd+Z/iUIgSFbOolmUw==}
+  stripe@23.4.0:
+    resolution: {integrity: sha512-9TCSxe0M1pQheiq1CwF0at7AOLZn3FWQma5KOk3k239jNZRMbknTsMeNPQO2xCxXEzDAoYn9LNznScfroZq91A==}
     engines: {node: '>=20'}
     peerDependencies:
       '@types/node': '>=20'
@@ -492,7 +492,7 @@ snapshots:
 
   split2@4.2.0: {}
 
-  stripe@23.2.0: {}
+  stripe@23.4.0: {}
 
   supports-preserve-symlinks-flag@1.0.0: {}
 
