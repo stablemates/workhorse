@@ -17,7 +17,7 @@ const connection = knex({ client: "pg", connection: databaseUrl, pool: { min: 0,
 const adapter = createKnexAdapter(connection);
 const lexicalStatement = [
   "SELECT $2::text AS second, $1::text AS first, $2::text AS repeated, '$9 ? ??' AS literal,",
-  "E'\\\'$8 ?' AS escaped, 1 AS \"$7 ?\", $tag$ $6 ? $$ $tag$ AS tagged, $$ $5 ? $$ AS body,",
+  "E'\\'$8 ?' AS escaped, 1 AS \"$7 ?\", $tag$ $6 ? $$ $tag$ AS tagged, $$ $5 ? $$ AS body,",
   "'{\"key\":1}'::jsonb ? 'key' AS exists, '{\"key\":1}'::jsonb ?| ARRAY['key'] AS any_key,",
   "'{\"key\":1}'::jsonb ?& ARRAY['key'] AS all_keys -- $4 ?",
   "/* $3 ? /* $2 ?? */ ? */",

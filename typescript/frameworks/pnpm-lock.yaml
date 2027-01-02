@@ -11,17 +11,17 @@ importers:
   mikroorm-example:
     devDependencies:
       '@mikro-orm/core':
-        specifier: 7.2.13
-        version: 7.2.13
+        specifier: 7.2.16
+        version: 7.2.16
       '@mikro-orm/postgresql':
-        specifier: 7.2.13
-        version: 7.2.13(@mikro-orm/core@7.2.13)
+        specifier: 7.2.16
+        version: 7.2.16(@mikro-orm/core@7.2.16)
       '@stablemates/workhorse-kysely':
         specifier: link:../../kysely
         version: link:../../kysely
       kysely:
-        specifier: 0.29.9
-        version: 0.29.9
+        specifier: 0.29.10
+        version: 0.29.10
 
   objection-example:
     devDependencies:
@@ -52,8 +52,8 @@ importers:
 
 packages:
 
-  '@mikro-orm/core@7.2.13':
-    resolution: {integrity: sha512-KvSwvt3sHVh0tmd2cxfXcDdR4zDMKZR4daInDSRftODQAmcH42lkFhsDxrnM6MWAV2lsQgGDB5pRc3vTJNbm+A==}
+  '@mikro-orm/core@7.2.16':
+    resolution: {integrity: sha512-l+Ts8DrJGc4tVC3dFJsAvvTI8VfaHQkRya8V/C2Brz3p9Hzh6KVBqMVHyu5nXSzXVQEHieS72v1USzjs6ncNag==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
       dataloader: 2.2.3
@@ -61,17 +61,17 @@ packages:
       dataloader:
         optional: true
 
-  '@mikro-orm/postgresql@7.2.13':
-    resolution: {integrity: sha512-BSO860Mrzvmu7WCMNIvWFORD++Vrbn0DuCjqJVprCQyRexGBl/m9IhByAh6nodg1ZXYGq3RnguxdPlE7eZG9Lw==}
+  '@mikro-orm/postgresql@7.2.16':
+    resolution: {integrity: sha512-ank46jN5TD2FvFHBbQs0ThHV9KBKAxldp3qvMYq4fxzuM5unzaNY9RX7lBzj/1XEHU3riq+IBymLA7+/z9HAeA==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
-      '@mikro-orm/core': 7.2.13
+      '@mikro-orm/core': 7.2.16
 
-  '@mikro-orm/sql@7.2.13':
-    resolution: {integrity: sha512-xoRl9kfpH+sIdg0Zen7C9L5DMAS4jzIaSjwt26p5aJ63fZZLuQ1lHsZceZaIxw6dJ6RuWBIuVnsaFJQhLAsUcQ==}
+  '@mikro-orm/sql@7.2.16':
+    resolution: {integrity: sha512-GNPt2/3GESMbQcq87Ad7rDTGtbsG8voRNYflbk4gv/EFJtXDCt7xIf6QPgLv7bedmG50T8GInNRb5zlDoUdKCw==}
     engines: {node: '>= 22.17.0'}
     peerDependencies:
-      '@mikro-orm/core': 7.2.13
+      '@mikro-orm/core': 7.2.16
 
   ajv-formats@3.0.1:
     resolution: {integrity: sha512-8iUql50EUR+uUcdRQ3HDqa6EVyo3docL8g5WJ3FNcWmu62IbkGUue/pEyLBW8VGKKucTPgqeks4fIU1DA4yowQ==}
@@ -175,8 +175,8 @@ packages:
       tedious:
         optional: true
 
-  kysely@0.29.9:
-    resolution: {integrity: sha512-K48ErswC3MlIcBqR0pYIIEl+n9rIgwxgzaM1FxKHMXn7egxr1NHj7bCeF98mXl9A3/QoL5I7mo5S/mLXgeDgGA==}
+  kysely@0.29.10:
+    resolution: {integrity: sha512-iA90P/U8gpUd2LNn3rm4Y+aZnOdBkN+AWzHHgBPe8tVNC3BtOvmMY1uYngwFSK/bZ71a9b6EXY8hoEwAt2rgNA==}
     engines: {node: '>=22.0.0'}
 
   lodash@4.18.1:
@@ -260,8 +260,8 @@ packages:
     resolution: {integrity: sha512-9ZhXKM/rw350N1ovuWHbGxnGh/SNJ4cnxHiM0rxE4VN41wsg8P8zWn9hv/buK00RP4WvlOyr/RBDiptyxVbkZQ==}
     engines: {node: '>=0.10.0'}
 
-  postgres-interval@4.1.0:
-    resolution: {integrity: sha512-nJLACcOHi2iyRuMJeW6CuIA0Dc0i1YEpRr26XDyHAfxPjYUJOFxwZjmOc5oFFctTTh/OlRAMlnlXEJvr170fJg==}
+  postgres-interval@4.1.1:
+    resolution: {integrity: sha512-5aTyRq8JEMsJ3vxIObeQVcUNmpfaDm6dL8lmhuDYqx7ZActRedLkUM/lcPn71gN6sTUy2TmZ0Itc7QI2CsS8Lg==}
     engines: {node: '>=12'}
 
   rechoir@0.8.0:
@@ -312,26 +312,26 @@ packages:
 
 snapshots:
 
-  '@mikro-orm/core@7.2.13': {}
+  '@mikro-orm/core@7.2.16': {}
 
-  '@mikro-orm/postgresql@7.2.13(@mikro-orm/core@7.2.13)':
+  '@mikro-orm/postgresql@7.2.16(@mikro-orm/core@7.2.16)':
     dependencies:
-      '@mikro-orm/core': 7.2.13
-      '@mikro-orm/sql': 7.2.13(@mikro-orm/core@7.2.13)
-      kysely: 0.29.9
+      '@mikro-orm/core': 7.2.16
+      '@mikro-orm/sql': 7.2.16(@mikro-orm/core@7.2.16)
+      kysely: 0.29.10
       pg: 8.23.1
       pg-connection-string: 2.14.1
       pg-cursor: 2.22.1(pg@8.23.1)
       postgres-array: 3.0.4
       postgres-date: 2.1.0
-      postgres-interval: 4.1.0
+      postgres-interval: 4.1.1
     transitivePeerDependencies:
       - pg-native
 
-  '@mikro-orm/sql@7.2.13(@mikro-orm/core@7.2.13)':
+  '@mikro-orm/sql@7.2.16(@mikro-orm/core@7.2.16)':
     dependencies:
-      '@mikro-orm/core': 7.2.13
-      kysely: 0.29.9
+      '@mikro-orm/core': 7.2.16
+      kysely: 0.29.10
 
   ajv-formats@3.0.1:
     dependencies:
@@ -403,7 +403,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  kysely@0.29.9: {}
+  kysely@0.29.10: {}
 
   lodash@4.18.1: {}
 
@@ -473,7 +473,7 @@ snapshots:
     dependencies:
       xtend: 4.0.2
 
-  postgres-interval@4.1.0: {}
+  postgres-interval@4.1.1: {}
 
   rechoir@0.8.0:
     dependencies:
