@@ -26,6 +26,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- Microsoft.AspNetCore.App brings the Generic Host. The EF Core snippet uses the Npgsql provider. -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Relational" />
     <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" />
   </ItemGroup>
 </Project>
